@@ -97,6 +97,49 @@ All of the following are **planned work, not implemented.**
 | `DetectionBuilder` | Emit a candidate detection rule |
 | `DetectionValidator` | Test the rule against known-good and known-bad data |
 
+### Runtime flow (generic harness)
+
+One turn of the loop — **design only, not implemented**:
+
+```mermaid
+flowchart TD
+    CLI --> AL[AgentLoop]
+    AL --> CA[ContextAssembler]
+    CA --> P[Provider]
+    P -->|stream events| AL
+
+    AL -->|tool_use| TR[ToolRuntime]
+    TR --> PC[PermissionCoordinator]
+    PC --> HC[HardConstraints]
+    PC --> PE[PermissionEngine]
+    PC -->|ALLOW| TE[Tool execute]
+    PC -->|DENY| RES[ToolResult]
+    TE --> RES
+
+    RES --> TX[Transcript]
+    TX --> AL
+
+    AL -->|no tool_use| DONE[Completion]
+```
+
+`Provider` is the **only vendor-aware component**. DeepSeek is the first adapter; another
+provider plugs in by implementing the same interface, without touching `AgentLoop`.
+
+Three things the shape makes explicit:
+
+- **`Permission` is not a peer of `ToolRuntime`.** `ToolRuntime` invokes
+  `PermissionCoordinator`, which consults `HardConstraints` (never overridable) and the
+  `PermissionEngine` (pure policy, no I/O).
+- **Both `ALLOW` and `DENY` produce a `ToolResult`.** A denied tool still yields a result with
+  `isError: true`, so every `tool_use` is answered — the model is never left with a dangling
+  call. (A tool that crashes is likewise synthesized into a result.)
+- **The return path runs through the `Transcript`**, not straight back into the provider.
+  `ContextAssembler` rebuilds the model-visible payload at the top of the next turn, which is
+  why the `AgentLoop → ContextAssembler` edge is traversed on every iteration.
+
+Not shown: `CompactionEngine`, which sits between turns and reduces the transcript when the
+context budget is approached.
+
 ---
 
 ## Knowledge Plane vs Evidence Plane
