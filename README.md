@@ -2,9 +2,15 @@
 
 **SplunkTH is an experimental AI harness for enterprise threat hunting and detection engineering.**
 
-> ⚠️ **Status: design stage.** The generic harness is currently a **specification**, not an
-> implementation. No runtime code exists yet. Everything described below as *planned* is a design
-> goal, not a working feature.
+> ⚠️ **Status: the generic harness core is IMPLEMENTED and tested offline.**
+> The Splunk threat-hunting specialization below is **still design-stage** — no Splunk domain code
+> exists in this repository. See [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for what actually
+> runs, and what is verified versus unverified.
+>
+> **Runtime-verified:** the agent loop, tool runtime, permission subsystem, fake provider, and a
+> deterministic multi-turn lifecycle — 67 offline tests, strict typecheck clean.
+> **Not verified:** live DeepSeek connectivity (no credential was available; the adapter is written
+> against the documented API contract and covered offline, but has never called the real service).
 
 ---
 
@@ -58,25 +64,60 @@ one-shot query generation: a hypothesis is iterated against what the telemetry a
 
 ---
 
-## Planned architecture
+## Quick start
 
-### Generic Harness Core
+Requires **Node.js ≥ 23.6** (developed on Node 26). **Zero runtime dependencies** — TypeScript is
+executed natively by Node's type stripping, so `typescript` and `@types/node` are the only
+devDependencies.
 
-Provider-independent. No Splunk knowledge, no vendor-specific request types outside the provider
-adapter.
+```bash
+npm install
+npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
+npm test               # 67 offline tests, no network, no credentials
+npm start              # the CLI
+```
 
-| Component | Responsibility |
-|---|---|
-| `AgentLoop` | Turn state machine and transition decisions |
-| `Provider` | Model transport; the only vendor-aware component |
-| `SessionState` | Durable session identity and lifecycle |
-| `Transcript` | Append-only conversation record |
-| `ContextAssembler` | Builds the model-visible payload |
-| `ToolRegistry` | Tool registration and lazy discovery |
-| `ToolRuntime` | Validation, scheduling, execution, result shaping |
-| `PermissionEngine` | Deterministic policy evaluation |
-| `CompactionEngine` | Context reduction under a token budget |
-| `EventBus` | Decouples the loop from any UI |
+The CLI needs a DeepSeek key for real use:
+
+```bash
+cp .env.example .env   # then fill in DEEPSEEK_API_KEY
+export DEEPSEEK_API_KEY=...
+node src/cli/main.ts --profile ask "explain what src/ does"
+```
+
+It also runs fully offline against the scripted provider, which is how the test suite works:
+
+```bash
+node src/cli/main.ts --provider fake --prompt "hello"
+```
+
+Permission postures (`--profile`): `ask`, `allow-edits`, `plan`, `deny-prompts`, `trusted`. All
+five still **deny any write outside the workspace root** — that boundary is a hard constraint and
+no profile, approval, or remembered rule can override it.
+
+---
+
+## What is implemented
+
+The generic harness core (milestones M0–M3, plus an unverified M4 adapter):
+
+| Component | Status | Notes |
+|---|---|---|
+| `AgentLoop` | **working** | turns, retries, six transitions, usage accumulation |
+| `Provider` (interface) | **working** | the only vendor-aware seam |
+| `FakeProvider` | **working** | first-class, drives the whole offline suite |
+| `DeepSeekProvider` | **implemented, not live-verified** | written against the documented API contract |
+| `SessionManager` / `SessionState` | **working** | owns the transcript commit point |
+| `Transcript` | **working** | append-only, monotonic `seq` |
+| `ContextAssembler` | **working, partial** | see gaps in IMPLEMENTATION.md |
+| `ToolRegistry` | **working** | refuses to register a tool without a permission adapter |
+| `ToolRuntime` | **working** | batching, barriers, one result per call, always |
+| `PermissionEngine` | **working** | pure — no `node:fs`, enforced by test |
+| `PermissionCoordinator` | **working** | the only I/O in the permission path |
+| `CompactionEngine` | **not implemented** | deliberately deferred |
+| `EventBus` | **working** | the CLI subscribes; the loop never prints |
+
+Tools: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`.
 
 ### Planned SplunkTH specialization
 
@@ -99,7 +140,7 @@ All of the following are **planned work, not implemented.**
 
 ### Runtime flow (generic harness)
 
-One turn of the loop — **design only, not implemented**:
+One turn of the loop — **this is the implemented path**:
 
 ```mermaid
 flowchart TD
@@ -152,6 +193,10 @@ These are side paths, not part of the core loop. `CompactionEngine` reduces the 
 the context budget is approached; provider errors are classified into retry or abort rather than
 ending the turn outright.
 
+**Implementation note:** the retry half of that diagram is live — a provider error is classified
+into five retry causes with a bounded budget. The `CompactionEngine` half is **not implemented**;
+`CONTEXT_TOO_LONG` is recognized as a compaction signal, but no compaction path exists yet.
+
 ---
 
 ## Knowledge Plane vs Evidence Plane
@@ -199,11 +244,24 @@ Design goals for the future query layer — **not** current implementation claim
 ## Repository layout
 
 ```
-design/         Independent harness design documents
+src/
+  types/          Shared type definitions (no behaviour beyond small pure helpers)
+  core/           AgentLoop, SessionManager, Transcript, ToolRuntime, ContextAssembler
+  permissions/    PermissionEngine (pure), coordinator, profiles, constraints, approval
+  providers/      Provider adapters — fake, deepseek, and the selection factory
+  tools/          Read, Write, Edit, Glob, Grep, Bash
+  cli/            The only terminal-facing code
+  util/           glob, walk, secret redaction
+tests/            Offline test suite (node:test), 67 tests
+scripts/          Opt-in live provider smoke test
+design/           Independent harness design documents
+docs/             IMPLEMENTATION.md — what actually runs
 ```
 
-The design documents describe the generic harness layer: goals, architecture, message model,
-agent loop, provider contract, tool contract, and the permission subsystem.
+`design/` documents describe the generic harness layer: goals, architecture, message model, agent
+loop, provider contract, tool contract, and the permission subsystem. `docs/IMPLEMENTATION.md`
+records what was built against them, including every place the implementation had to depart from
+the design and why.
 
 ---
 
@@ -211,11 +269,20 @@ agent loop, provider contract, tool contract, and the permission subsystem.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Generic harness design | in progress |
-| 1 | Generic harness implementation | not started |
+| 0 | Generic harness design | **complete** |
+| 1 | Generic harness implementation | **M0–M3 complete; M4 implemented, not live-verified** |
 | 2 | Splunk specialization design | not started |
 | 3 | Splunk tooling and query layer | not started |
 | 4 | Threat hunting pipeline | not started |
+
+M4 is deliberately **not** marked complete. The DeepSeek adapter is covered by 13 offline tests
+that assert the request body, the SSE reassembly of fragmented tool calls, the error mapping, and
+key hygiene — but it has never called the live API, because no credential was available. Marking it
+complete would claim something that was not verified. To close it:
+
+```bash
+DEEPSEEK_API_KEY=... npm run live:deepseek
+```
 
 ---
 
