@@ -182,19 +182,29 @@ export class SessionManager {
     )
 
     // L4: the loop does not write the transcript. This is the commit point.
-    const result = await loop.run(initialMessages, {
-      ...options,
-      onEvent: (event) => {
-        if (event.kind === "assistant_message") {
-          this.state.transcript.append(stripSeq(event.message))
-        }
-        options.onEvent?.(event)
-      },
-    })
+    const result = await loop.run(initialMessages, options)
 
-    for (const message of result.toolResultMessages) {
-      this.state.transcript.append(stripSeq(message))
-    }
+    // Committed from the loop's CAUSAL stream, not from the event stream and not
+    // as a batch appended after the run. Committing here, in the order the loop
+    // produced the messages, is what makes the transcript causally ordered:
+    // `assistant(tool_use)` is stored before the `tool_result` message, which is
+    // stored before the assistant turn generated from that result.
+    //
+    // A turn that ends in ERROR still commits what it genuinely produced: those
+    // assistant turns were sent to the provider and would be replayed on resume,
+    // so they belong in the transcript. Nothing partial is committed — the loop
+    // only ever hands back messages it completed.
+    //
+    // The caller's own prompt is committed FIRST, in the same pass. It was sent
+    // to the provider as part of this run's history, so it belongs in the
+    // transcript that describes what the model was shown. The transcript assigns
+    // the `seq` when it commits, so the placeholder `seq` on these messages is
+    // discarded — the committed entries carry real sequence numbers and the
+    // conversation stays gapless across turns.
+    const promptMessages = initialMessages.filter(
+      (message) => message.visibility === "MODEL",
+    )
+    this.state.transcript.appendAll([...promptMessages, ...result.committedMessages].map(stripSeq))
 
     return result
   }

@@ -71,6 +71,122 @@ function exists(path: string): boolean {
 }
 
 /**
+ * The path a containment decision is made against (PERMISSIONS.md §14).
+ *
+ * WHY THIS EXISTS, stated carefully, because the obvious version of the story is
+ * WRONG and was tested rather than assumed:
+ *
+ * `resolvedPath` is documented as "symlinks in EXISTING ancestors are resolved;
+ * the non-existent tail is appended verbatim", and the tempting conclusion is
+ * that a symlink in the appended tail escapes containment. It does not. The
+ * climb stops at the deepest EXISTING component, and `exists()` is a `statSync`
+ * that FOLLOWS symlinks — so a symlinked directory is either the component the
+ * climb realpaths, or it is above it. Exhaustive probing (see
+ * `tests/write-boundary-canonical.test.ts`) found no path shape where
+ * `resolvedPath` reports "inside" while the write lands outside.
+ *
+ * What it is, then: not a fix for a known escape, but the removal of a
+ * structural dependency. Containment previously reasoned ABOUT a general-purpose
+ * field — one also used for glob matching, whose contract is about the tool's
+ * REQUEST rather than about the resolved destination. That happens to be
+ * canonical today, and would stop being canonical the moment anyone reuses it,
+ * optimizes the climb, or changes `exists()`. A security decision should not
+ * rest on another feature's implementation detail.
+ *
+ * So the boundary now asks for the canonical DESTINATION directly, and reports
+ * `undefined` — a denial — when the walk cannot resolve one.
+ *
+ * MEASURED BEHAVIOURAL DIFFERENCE. Across 18 path shapes covering existing
+ * targets, missing targets, deep missing tails, directory targets, relative
+ * escapes, `..` segments, symlinks at every depth, and absolute links, the old
+ * anchor and this one agree on all but ONE case:
+ *
+ *   `loop/child.txt`, where `loop` is a symlink to itself.
+ *
+ * The old rule read the lexical `resolvedPath` as inside the workspace and
+ * allowed it. This rule reports `undefined` and the boundary denies. A write
+ * there cannot actually escape — the unresolvable component is the final one, so
+ * nothing is reachable below it — so this is a hardening rather than a fix, and
+ * the honest description is "one case is now denied that used to be allowed,
+ * and no case is allowed that used to be denied". That single disagreement is
+ * pinned by `tests/write-boundary-canonical.test.ts`.
+ *
+ * Returns `undefined` when the canonical target cannot be established. Callers
+ * MUST treat that as a denial: a path whose real destination is unknown cannot
+ * be certified as inside anything.
+ */
+export function canonicalContainmentTarget(
+  resource: FileResourceAccess,
+): string | undefined {
+  // Target exists: the full canonical path is already known.
+  if (resource.canonicalPath !== undefined) return resource.canonicalPath
+
+  // Target does not exist. Re-resolve the recomputed target through the
+  // filesystem: `realpath` resolves the deepest existing component and reports
+  // ENOENT below it. The resolved prefix is the canonical destination of
+  // everything that exists, and the missing remainder cannot contain a link
+  // because it does not exist.
+  const prefix = realpathPrefix(resource.resolvedPath)
+  if (prefix !== undefined) return prefix
+
+  // No prefix resolved, or the walk hit an unresolvable component (a symlink
+  // loop). The destination is unknowable, so the caller must fail closed.
+  // `canonicalParentPath` is deliberately NOT used as a fallback: it is derived
+  // from `dirname(resolvedPath)`, which skips the final component and for a
+  // one-component path names a directory OUTSIDE the workspace.
+  return undefined
+}
+
+/**
+ * The longest existing canonical prefix of `path`.
+ *
+ * Walks outward from the full path; the first component that resolves is the
+ * answer. The walk stops at the first component whose failure means "this path
+ * cannot be resolved", as distinct from "this component is not there yet":
+ *
+ *   - `ENOENT` — the component does not exist. That is the ordinary case on a
+ *     create path; keep walking outward.
+ *   - `ENOTDIR` — a component is a file where a directory is needed. The path
+ *     cannot be traversed, so nothing below it exists either; keep walking is
+ *     still correct, because the resolved prefix cannot contain the target.
+ *   - `ELOOP` — a symlink loop. The destination is genuinely UNKNOWABLE: some
+ *     component resolves, but not to anything this walk can reach. Resolving
+ *     further outward would silently substitute a shallower directory for the
+ *     real destination, so this reports failure and the caller fails closed.
+ *
+ * `undefined` means no prefix resolved at all, or the walk hit an unresolvable
+ * component.
+ */
+function realpathPrefix(path: string): string | undefined {
+  let candidate = path
+  for (;;) {
+    const attempt = tryRealpath(candidate)
+    if (attempt.kind === "resolved") return attempt.path
+    if (attempt.kind === "unresolvable") return undefined
+    const parent = dirname(candidate)
+    if (parent === candidate) return undefined
+    candidate = parent
+  }
+}
+
+type RealpathAttempt =
+  | { kind: "resolved"; path: string }
+  | { kind: "missing" }
+  | { kind: "unresolvable" }
+
+function tryRealpath(path: string): RealpathAttempt {
+  try {
+    return { kind: "resolved", path: realpathSync(path) }
+  } catch (error) {
+    const code = (error as { code?: string }).code
+    // ELOOP is the one that matters for safety: the path exists in some sense,
+    // but its destination is not reachable by resolution.
+    if (code === "ELOOP") return { kind: "unresolvable" }
+    return { kind: "missing" }
+  }
+}
+
+/**
  * Canonicalize one file access (PERMISSIONS.md §14.2).
  *
  * Climbs to the nearest EXISTING ancestor rather than assuming the immediate
@@ -138,6 +254,30 @@ export function canonicalizeFileAccess(
     canonicalPath: undefined,
     canonicalParentPath: safeRealpath(dirname(resolvedTarget)) ?? realAncestor,
   }
+}
+
+/**
+ * Whether `candidate` may receive a mutation, judged by COMPONENT boundary
+ * against the canonical workspace root.
+ *
+ * Equality with the root is handled explicitly: a target that canonicalizes to
+ * the workspace root itself is inside it. That is not the "direct file in the
+ * root" case (`<ws>/file.txt` is strictly inside and is handled by `isInside`)
+ * — it is the target BEING the root, which happens when the root is a symlink
+ * and the requested path is the link's own name. Treating it as an escape would
+ * reject the workspace's own directory.
+ *
+ * Never a string prefix: `isInside`/`isInsideOrEqual` compare `sep`-split path
+ * components, so `/repo-evil` is not inside `/repo` (PERMISSIONS.md §14.3).
+ */
+export function isWriteInsideWorkspace(
+  resource: FileResourceAccess,
+  workspaceRootRealPath: string,
+): boolean {
+  const target = canonicalContainmentTarget(resource)
+  // Fail closed: an unresolvable destination is never certified as inside.
+  if (target === undefined) return false
+  return isInsideOrEqual(target, workspaceRootRealPath)
 }
 
 /** Canonicalize every filesystem resource; process resources pass through. */

@@ -28,7 +28,12 @@ import { SessionManager } from "../src/core/session.ts"
 import { FakeProvider } from "../src/providers/fake.ts"
 import { ScriptedApprovalResolver } from "../src/permissions/approval.ts"
 import { builtinTools } from "../src/tools/index.ts"
-import { isToolResultBlock, isToolUseBlock, toolResultText } from "../src/types/message.ts"
+import {
+  firstTranscriptOrderViolation,
+  isToolResultBlock,
+  isToolUseBlock,
+  toolResultText,
+} from "../src/types/message.ts"
 import type { AgentEvent } from "../src/types/events.ts"
 import type { InternalMessage, SystemInstruction } from "../src/types/message.ts"
 
@@ -152,32 +157,44 @@ test("a tool_use round trip: Read executes, its result reaches the next request,
     assert.equal(result.usage.outputTokens, 30)
     assert.equal(result.usage.requestCount, 2)
 
-    // ── the caller owns the transcript (L4) ─────────────────────────────────
-    // The loop never writes here; `SessionManager` commits at its boundary.
-    // Assistant turns are committed as they stream past, and the tool_result
-    // message is appended after `loop.run` resolves — so the result lands LAST,
-    // after the final assistant answer, not interleaved before it.
-    //
-    // That ordering is not causal (the model answered with the result in hand,
-    // yet the transcript shows the answer first), but the wire request is
-    // correct — `provider.requests[1]` above carries the pairing properly. The
-    // transcript order is a known M0 gap recorded in docs/IMPLEMENTATION.md;
-    // this test pins the behaviour so a later fix is a deliberate change.
+    // ── the committed transcript is CAUSALLY ordered (T1) ───────────────────
+    // The loop never writes here; `SessionManager` commits at its boundary from
+    // the loop's causal commit stream. The order below is the whole point of
+    // that design: the prompt the run was given, then the assistant's tool_use,
+    // then the tool_result message, then the assistant turn that was generated
+    // from it. A `tool_result` landing after the answer it produced would mean
+    // the model answered a question it had not yet been given the answer to.
     const entries = session.state.transcript.entries()
     assert.deepEqual(
       entries.map((entry) => entry.role),
-      ["ASSISTANT", "ASSISTANT", "USER"],
+      ["USER", "ASSISTANT", "USER", "ASSISTANT"],
     )
+    assert.deepEqual(
+      entries.map((entry) => entry.content.map((block) => block.type)),
+      [["text"], ["text", "tool_use"], ["tool_result"], ["text"]],
+    )
+    // The invariant itself, asserted as a property rather than as a shape, so it
+    // holds for every transcript this suite produces, not just this one.
+    assert.equal(
+      firstTranscriptOrderViolation(entries),
+      undefined,
+      "the committed transcript satisfies the causal ordering invariant",
+    )
+
     // The committed tool_result is the one paired with the call, and it is not
-    // marked as an error.
+    // marked as an error. It sits BETWEEN the call and the answer.
     const committedResult = entries[2]?.content[0]
     assert.ok(isToolResultBlock(committedResult as never))
     assert.equal((committedResult as { toolUseId: string }).toolUseId, "call_1")
+    const committedUse = entries[1]?.content.find(isToolUseBlock)
+    assert.ok(committedUse !== undefined, "the assistant's tool_use is committed")
+    assert.equal(committedUse.toolUseId, "call_1")
+
     // Sequence numbers are monotonic and assigned by the transcript, not by the
     // caller (the loop's messages carry no meaningful `seq`).
     assert.deepEqual(
       entries.map((entry) => entry.seq),
-      [1, 2, 3],
+      [1, 2, 3, 4],
     )
   } finally {
     workspace.cleanup()
@@ -237,7 +254,7 @@ test("the loop is deterministic: the same script yields identical requests", asy
     const build = () =>
       new FakeProvider({
         script: [
-          { kind: "tools", toolCalls: [{ id: "c1", name: "Read", input: { file_path: "a.c" } }] },
+          { kind: "tools", toolCalls: [{ name: "Read", input: { file_path: "a.c" } }] },
           { kind: "text", text: "done" },
         ],
       })
@@ -270,7 +287,7 @@ test("maxTurns stops the loop but leaves it in a reportable state (L7)", async (
     // A script that would tool-call forever; without a cap it never ends.
     const provider = new FakeProvider({
       script: [
-        { kind: "tools", toolCalls: [{ id: "c1", name: "Read", input: { file_path: "a.c" } }] },
+        { kind: "tools", toolCalls: [{ name: "Read", input: { file_path: "a.c" } }] },
       ],
     })
 

@@ -145,6 +145,72 @@ export function isTextBlock(block: ContentBlock): block is TextBlock {
   return block.type === "text"
 }
 
+/**
+ * The causal ordering rule for a tool call, in ONE place.
+ *
+ * This is the rule the transcript, the `AgentLoop` and `SessionManager` all
+ * obey and assert against. It is pure and lives in the type layer so that the
+ * producer and every checker derive from the same definition rather than from
+ * three copies that can drift apart.
+ *
+ * For each tool_use in message order:
+ *   1. the `ToolUseBlock` has NOT already been seen;
+ *   2. the message carrying it is an ASSISTANT message;
+ *   3. every `ToolResultBlock` in the same message is answered *within that
+ *      message* — an assistant turn never carries a result.
+ *
+ * For each tool_result in message order:
+ *   4. its `toolUseId` refers to a `ToolUseBlock` seen EARLIER in the sequence;
+ *   5. it has not already been answered;
+ *   6. the message carrying it is a USER message.
+ *
+ * A `tool_result` with no earlier `tool_use` is the exact defect this rule
+ * exists to make impossible: the model was handed an answer to a question it
+ * had not yet asked.
+ */
+export function firstTranscriptOrderViolation(
+  entries: readonly InternalMessage[],
+): string | undefined {
+  const open = new Set<string>()
+  const answered = new Set<string>()
+
+  for (const entry of entries) {
+    for (const block of entry.content) {
+      if (isToolUseBlock(block)) {
+        if (entry.role !== "ASSISTANT") {
+          return `tool_use ${block.toolUseId} appears in a ${entry.role} message (seq ${entry.seq})`
+        }
+        if (open.has(block.toolUseId) || answered.has(block.toolUseId)) {
+          return `tool_use ${block.toolUseId} is declared twice (seq ${entry.seq})`
+        }
+        open.add(block.toolUseId)
+        continue
+      }
+
+      if (!isToolResultBlock(block)) continue
+
+      if (entry.role !== "USER") {
+        return `tool_result ${block.toolUseId} appears in a ${entry.role} message (seq ${entry.seq})`
+      }
+      if (answered.has(block.toolUseId)) {
+        return `tool_result ${block.toolUseId} is answered twice (seq ${entry.seq})`
+      }
+      if (!open.has(block.toolUseId)) {
+        return `tool_result ${block.toolUseId} has no earlier tool_use (seq ${entry.seq})`
+      }
+      open.delete(block.toolUseId)
+      answered.add(block.toolUseId)
+    }
+  }
+
+  return undefined
+}
+
+/** True when the sequence satisfies {@link firstTranscriptOrderViolation}. */
+export function isCausallyOrdered(entries: readonly InternalMessage[]): boolean {
+  return firstTranscriptOrderViolation(entries) === undefined
+}
+
 /** Flatten a tool_result payload to text for the transcript/UI. */
 export function toolResultText(block: ToolResultBlock): string {
   if (typeof block.content === "string") return block.content

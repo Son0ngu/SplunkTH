@@ -7,23 +7,33 @@
  * which would give them a way to hard-code a tool name (invariant P8).
  */
 
+import { canonicalContainmentTarget, isWriteInsideWorkspace } from "./path-safety.ts"
 import type {
   HardConstraint,
   HardConstraintResult,
   PermissionFacts,
   PermissionPreparationContext,
 } from "../types/permission.ts"
-import { isInsideOrEqual } from "./path-safety.ts"
 
 /**
  * A write, create or delete must land inside the workspace.
  *
- * Two decisions matter:
+ * Four decisions matter:
  *
  * 1. It iterates `facts.resources` — it never asks "is this tool a writer?".
  *    That is what keeps `Read`/`Write`/`Edit` names out of the safety logic.
  * 2. It SKIPS `operation === "read"`. Reading outside the workspace is legal at
  *    MVP; a policy that wants to block it is a RULE, not a hard constraint.
+ * 3. It judges the canonical DESTINATION, via `canonicalContainmentTarget`. The
+ *    previous anchor was `resolvedPath` — a general-purpose field shared with
+ *    glob matching, whose contract describes the tool's request rather than the
+ *    resolved destination. Probing found no path shape where that produced a
+ *    wrong answer, so this is not a fix for a known escape; it removes the
+ *    security decision's dependency on another feature's implementation detail,
+ *    and makes the fallback strictly more conservative. See the note on
+ *    `canonicalContainmentTarget` for the one case that genuinely differs.
+ * 4. An unresolvable destination is a DENY, not a pass. Failing open on the one
+ *    check that cannot be overridden would be the worst possible default.
  *
  * This is a DENY, not an ASK (§7.2): a hard constraint cannot be bypassed by
  * clicking "allow". Writing outside the workspace means restarting the harness
@@ -44,8 +54,8 @@ export class WorkspaceWriteBoundary implements HardConstraint {
       if (resource.operation === "read") continue
 
       // `write` | `create` | `delete` all carry the same boundary.
-      const target = resource.resolvedPath
-      if (!isInsideOrEqual(target, root)) {
+      if (!isWriteInsideWorkspace(resource, root)) {
+        const target = canonicalContainmentTarget(resource) ?? resource.resolvedPath
         return { kind: "deny", reason: `write outside workspace: ${target}` }
       }
     }

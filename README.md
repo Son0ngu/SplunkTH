@@ -8,7 +8,7 @@
 > runs, and what is verified versus unverified.
 >
 > **Runtime-verified:** the agent loop, tool runtime, permission subsystem, fake provider, and a
-> deterministic multi-turn lifecycle — 67 offline tests, strict typecheck clean.
+> deterministic multi-turn lifecycle — 93 offline tests, strict typecheck clean.
 > **Not verified:** live DeepSeek connectivity (no credential was available; the adapter is written
 > against the documented API contract and covered offline, but has never called the real service).
 
@@ -73,7 +73,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 67 offline tests, no network, no credentials
+npm test               # 93 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -252,7 +252,7 @@ src/
   tools/          Read, Write, Edit, Glob, Grep, Bash
   cli/            The only terminal-facing code
   util/           glob, walk, secret redaction
-tests/            Offline test suite (node:test), 67 tests
+tests/            Offline test suite (node:test), 93 tests
 scripts/          Opt-in live provider smoke test
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs

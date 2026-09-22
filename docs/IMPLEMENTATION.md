@@ -64,6 +64,29 @@ by convention:
 | No wire type escapes the adapter (I1) | `tests/deepseek-provider.test.ts` |
 | Writing outside the workspace is DENIED for every profile | `tests/permission-boundary.test.ts` |
 | One tool_result per tool_use, always | `tests/tool-runtime.test.ts` |
+| `assistant(tool_use)` precedes its `tool_result`, which precedes the turn that consumed it | `tests/transcript-order.test.ts` |
+| Containment judges the canonical destination; the two rules differ in exactly one case | `tests/write-boundary-canonical.test.ts` |
+| An adapter cannot nominate its own canonical path | `tests/adapter-trust-boundary.test.ts` |
+
+### The transcript invariant
+
+The transcript is append-only and is never re-sorted, so an out-of-order commit
+is not a state that can be repaired afterwards — it has to be impossible. Three
+things hold it in place:
+
+1. **One definition.** `firstTranscriptOrderViolation` (`src/types/message.ts`)
+   is the rule: for each tool_use, the `ToolUseBlock` must precede its
+   `ToolResultBlock`, and that result must precede any later `AssistantMessage`
+   produced from the request that consumed it. It is pure, so the producer, the
+   storage layer and every test check against the same code.
+2. **One enforcement point.** `Transcript.append` throws `TranscriptOrderError`
+   on a `tool_result` whose `tool_use` was never committed, or on a second answer
+   to the same call. A failed append leaves no trace — the transcript is never
+   half-written.
+3. **One causal model.** `TurnResult.committedMessages` is the sequence the loop
+   already maintains in `history` for the next provider request.
+   `SessionManager` commits from it, so the wire request and the persisted
+   transcript derive from the same model rather than from two that can drift.
 
 ### Modules
 
@@ -85,7 +108,7 @@ by convention:
 
 ### Test suite
 
-67 tests across 9 files, all offline and deterministic. The central one is
+93 tests across 12 files, all offline and deterministic. The central one is
 `tests/multi-turn.test.ts`: it drives `FakeProvider → AgentLoop → ToolRuntime →
 PermissionCoordinator → Read → tool_result → the NEXT provider request → final
 answer`, and asserts that the `tool_result` genuinely reaches the second request
@@ -99,22 +122,55 @@ The instruction was not to reopen architecture, and not to invent it silently.
 These are the places where the design as written could not be implemented
 literally, with the minimum correction and the reason.
 
-### 1. `WorkspaceWriteBoundary` anchors on the resolved **target**
+### 1. `WorkspaceWriteBoundary` judges the canonical **destination**
 
-`design/PERMISSIONS.md` §7 describes `isInside(anchor, workspaceRoot)` where
-`anchor = canonicalParentPath ?? canonicalPath`. Implemented literally that
+The design (`design/PERMISSIONS.md` §7) describes `isInside(anchor, workspaceRoot)`
+where `anchor = canonicalParentPath ?? canonicalPath`. Implemented literally that
 **falsely denies a write to a file directly inside the workspace root**:
-`<ws>/file.txt` and `<ws>` have the same length, so a strictly-inside check
-fails on the boundary case.
+`<ws>/file.txt` and `<ws>` have the same length, so a strictly-inside check fails
+on the boundary case.
 
-Correction: `isInsideOrEqual` (`src/permissions/path-safety.ts`), anchored on
-`resource.resolvedPath`. This subsumes the original intent and adds symlink
-escape defence, because `resolvedPath` already has symlinks resolved in every
-existing ancestor. `isInside` is kept as the strict form and is used where a
-component boundary genuinely must exclude equality.
+Correction: `isInsideOrEqual` (`src/permissions/path-safety.ts`), which handles
+equality with the root explicitly and compares `sep`-split path COMPONENTS, never
+string prefixes — so `/repo-evil` is not inside `/repo` (§14.3).
 
-This is the one change that alters a *safety-relevant* message rather than merely
-a mechanism, so it is the one worth reviewing most closely.
+**The anchor has since moved, and the reason is worth stating precisely.** The
+first implementation anchored on `resource.resolvedPath`, justified in an earlier
+version of this document by "resolvedPath already has symlinks resolved in every
+existing ancestor" — described as symlink escape defence. **That justification
+does not survive testing, and the claim has been withdrawn.**
+
+`resolvedPath` resolves symlinks in existing ancestors but appends a
+non-existent tail verbatim, which reads like an escape. It is not one: the climb
+in `canonicalizeFileAccess` stops at the deepest EXISTING component, and
+`exists()` is a `statSync` that FOLLOWS symlinks, so a symlinked directory is
+always either the component the climb realpaths or one above it. Across 18 path
+shapes — existing targets, missing targets, deep missing tails, directory
+targets, `..` escapes, symlinks at every depth, absolute links — the old anchor
+and the new one **disagree on exactly one**: a symlink loop, where the old rule
+allowed the write and the new rule denies it.
+
+So the containment decision now asks for the canonical destination directly
+(`canonicalContainmentTarget`). Three things follow:
+
+- The decision no longer depends on a field shared with glob matching, whose
+  contract describes the tool's REQUEST rather than the resolved destination.
+  That field happens to be canonical today; a security decision should not rest
+  on another feature's implementation detail.
+- An unresolvable destination (a loop: `ELOOP`) returns `undefined`, and the
+  boundary FAILS CLOSED. This is the single measured behavioural difference, and
+  it is stricter, never looser.
+- `canonicalParentPath` is deliberately NOT used as a fallback: it is derived
+  from `dirname(resolvedPath)`, which skips the final component.
+
+`tests/write-boundary-canonical.test.ts` pins all of the above, including a test
+that asserts the two rules disagree in exactly the one case — so this paragraph
+is enforced rather than merely claimed. The adversarial half of the boundary
+(an adapter may not nominate its own canonical path) is in
+`tests/adapter-trust-boundary.test.ts`.
+
+This remains the change that alters a *safety-relevant* judgement rather than
+merely a mechanism, so it is the one worth reviewing most closely.
 
 ### 2. `match.tool` is rejected at compile time, not ignored
 
@@ -164,15 +220,26 @@ calls** decides the mapping, not the finish reason.
 
 These are real and deliberate; none is a placeholder pretending to be finished.
 
-1. **Transcription order of a tool_result message.** `SessionManager` commits
-   assistant turns as they stream past and appends the tool_result message after
-   `loop.run` resolves. The transcript therefore reads `assistant`, `assistant`,
-   `tool_result` — not causally interleaved. **The wire request is correct** (the
-   second provider request carries the pairing properly); only the persisted
-   transcript order is off. `tests/multi-turn.test.ts` pins the current
-   behaviour with a comment, so a fix is a deliberate change rather than a silent
-   drift. Real fix: have the loop hand back commit points, or have the manager
-   interleave tool_result messages as they complete.
+1. **~~Transcription order of a tool_result message~~ — FIXED.** This was a real
+   defect and is recorded here rather than deleted, because the failure mode is
+   worth remembering. `SessionManager` committed assistant turns as they streamed
+   past (inside the event callback) and appended `result.toolResultMessages` only
+   after `loop.run` resolved, so the persisted transcript read `assistant`,
+   `assistant`, `tool_result` — the model's answer stored ahead of the answer it
+   answered. The wire request was always correct, which is what made it easy to
+   miss.
+
+   The fix is an ownership change, not a re-sort. `TurnResult` now carries
+   `committedMessages`: the causal sequence the loop already maintained in
+   `history` for the next request. `SessionManager` commits from that stream in
+   order, together with the caller's prompt, instead of deriving commit order
+   from the event stream. **The transcript and the provider request now derive
+   from one causal model** rather than from two representations that could drift.
+   The invariant is defined once (`firstTranscriptOrderViolation` in
+   `src/types/message.ts`), enforced at the commit point (`Transcript.append`
+   throws `TranscriptOrderError`), and pinned by T1–T6 in
+   `tests/transcript-order.test.ts`. Reverting `src/core/session.ts` alone fails
+   all seven of those tests.
 
 2. **`ContextAssembler` constructs three things rather than harvesting them.**
    The system prompt, the `tool_result` user messages, and the (empty) compaction
@@ -184,7 +251,8 @@ These are real and deliberate; none is a placeholder pretending to be finished.
    a COMPACT signal, but the loop has no compaction path, so a context overflow
    surfaces as an error rather than a summarization. `AgentLoop.run` takes a
    `purpose` parameter that is always `"conversation"` at present, kept so the
-   call site need not change when compaction lands.
+   call site need not change when compaction lands. **Deferred deliberately; it
+   does not block the Splunk specialisation.**
 
 4. **No persistent rule store.** Approvals are per-session in memory. The default
    resolver is `DenyAllApprovalResolver`; nothing auto-approves.
@@ -202,7 +270,7 @@ These are real and deliberate; none is a placeholder pretending to be finished.
 
 | Milestone | Status | Note |
 |---|---|---|
-| M0 — scaffold, types, purity boundaries | **complete** | 67 offline tests green, strict typecheck clean |
+| M0 — scaffold, types, purity boundaries | **complete** | 93 offline tests green, strict typecheck clean |
 | M1 — FakeProvider + AgentLoop | **complete** | text and tool-call scripts, retries, transitions |
 | M2 — tool runtime + permissions | **complete** | Read/Write/Edit/Glob/Grep/Bash, fail-closed coordinator |
 | M3 — multi-turn lifecycle | **complete** | the deterministic end-to-end test passes |

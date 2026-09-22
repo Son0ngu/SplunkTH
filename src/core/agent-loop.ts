@@ -173,6 +173,26 @@ export interface TurnResult {
   reason?: string
   assistantMessages: AssistantMessage[]
   toolResultMessages: InternalMessage[]
+  /**
+   * The CAUSAL commit stream: every message this run produced, in the order the
+   * transcript must store them (see `firstTranscriptOrderViolation`).
+   *
+   * This exists because the event stream is not a commit stream. Events are
+   * published for the UI's benefit and their order is a presentation concern;
+   * the transcript's order is a correctness concern. Deriving the commit order
+   * from the event stream is what let a `tool_result` land after the assistant
+   * turn that had already consumed it.
+   *
+   * `committedMessages` is the same causal state model the loop feeds into
+   * `history` for the next provider request — the transcript and the wire
+   * request derive from one sequence of messages, not from two representations
+   * that can drift apart.
+   *
+   * The caller's `initialMessages` are NOT included: those messages belong to
+   * the transcript BEFORE this run, and how they were committed is the caller's
+   * business. The run contributes what the run produced.
+   */
+  committedMessages: InternalMessage[]
   usage: UsageAccumulator
   turnCount: number
 }
@@ -205,6 +225,9 @@ export class AgentLoop {
     const history: InternalMessage[] = [...initialMessages]
     const assistantMessages: AssistantMessage[] = []
     const toolResultMessages: InternalMessage[] = []
+    // The causal commit stream. Pushed in the same breath as `history`, so the
+    // two can never disagree about order.
+    const committedMessages: InternalMessage[] = []
     const usage: UsageAccumulator = { inputTokens: 0, outputTokens: 0, requestCount: 0 }
     const retryBudget = new RetryBudget(this.#config.maxRetries ?? 3)
 
@@ -367,6 +390,7 @@ export class AgentLoop {
       const assistant = requestStateFinal.finalMessage
       assistantMessages.push(assistant)
       history.push(assistant)
+      committedMessages.push(assistant)
       emit({ kind: "assistant_message", message: assistant })
 
       const toolUses = assistant.content.filter(isToolUseBlock)
@@ -419,6 +443,10 @@ export class AgentLoop {
       }
       toolResultMessages.push(resultMessage)
       history.push(resultMessage)
+      // Committed here, BEFORE the next turn's assistant message can be — which
+      // is the whole point: the model's answer to a result must never be stored
+      // ahead of the result it answered (T2/T6).
+      committedMessages.push(resultMessage)
 
       // ── 7. decide ──────────────────────────────────────────────────────────
       const decision = this.#decide(
@@ -441,6 +469,7 @@ export class AgentLoop {
       ...(reason !== undefined ? { reason } : {}),
       assistantMessages,
       toolResultMessages,
+      committedMessages,
       usage,
       turnCount,
     }
