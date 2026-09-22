@@ -118,8 +118,8 @@ gắn MCP — nhưng **MVP không cài đặt** MCP.
 
 | # | câu hỏi | chặn gì |
 |---|---|---|
-| O1 | Ngôn ngữ cài đặt | E13 |
+| O1 | Ngôn ngữ cài đặt | |
 | O2 | Prompt hệ thống cho DeepSeek | **prompt riêng, prompt của tham chiếu là DEFERRED** |
 | O3 | Cửa sổ context chính xác của DeepSeek 4.1 Flash | ngưỡng compaction |
-| O4 | Cơ chế prompt cache của DeepSeek | ảnh hưởng thứ tự lắp ghép (E9) |
-| O5 | Định dạng tool-call của DeepSeek | E6 |
+| O4 | Cơ chế prompt cache của DeepSeek | ảnh hưởng thứ tự lắp ghép |
+| O5 | Định dạng tool-call của DeepSeek | |

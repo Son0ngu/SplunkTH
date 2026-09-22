@@ -133,7 +133,7 @@ sẽ ghi secret vào file cấu hình.
 | F5 | khớp rule ném | rule có `pathPattern` hỏng | **DENY** |
 | F6 | `tool.validateInput` ném | input sai kiểu | **DENY** |
 | F7 | ⭐ lỗi xảy ra **sau** khi một rule ALLOW đã khớp | rule ALLOW + `selectWinner` ném | **DENY** — lỗi **không bao giờ** ⇒ ALLOW |
-| F8 | `AbortSignal` đã abort | `signal.aborted == true` | **DENY** (hoặc ném `AbortError` — chốt ở E17) |
+| F8 | `AbortSignal` đã abort | `signal.aborted == true` | **DENY** (hoặc ném `AbortError`) |
 
 ⭐⭐ **F7 là ca bắt lỗi fail-open.** Bất kỳ đường mã nào biến lỗi thành ALLOW đều bị F7 phát hiện.
 

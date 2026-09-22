@@ -77,7 +77,7 @@ flowchart TB
 | | |
 |---|---|
 | **Trách nhiệm** | lưu trữ chuỗi entry; cung cấp truy vấn |
-| **State sở hữu** | chuỗi entry (xem E4) |
+| **State sở hữu** | chuỗi entry |
 | **Input** | `append(entry)`, `appendRun(entries)` |
 | **Output** | `entries()`, `since(uuid)`, `modelVisible()` |
 | **Phụ thuộc** | `Storage` |
@@ -109,7 +109,7 @@ Lý do: chuỗi liên kết phục vụ rewind/grafting — tính năng **không
 | | |
 |---|---|
 | **Trách nhiệm** | vòng lặp lượt; tiêu thụ provider; điều phối công cụ |
-| **State sở hữu** | `AgentState`, `TurnState`, `RequestState` (xem E5) |
+| **State sở hữu** | `AgentState`, `TurnState`, `RequestState` |
 | **Input** | `AgentInput` (messages, context, tools, config) |
 | **Output** | `AsyncIterable<AgentEvent>` + `TurnResult` |
 | **Phụ thuộc** | `ContextAssembler`, `Provider`, `ToolRuntime`, `CompactionEngine`, `EventBus` |
