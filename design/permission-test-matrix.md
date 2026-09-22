@@ -1,6 +1,6 @@
 # Ma trận kiểm thử quyền
 
-**65 ca.** Mọi ca có **hành vi mong đợi** tường minh. Chạy **hoàn toàn ngoại tuyến** (E16).
+**65 ca.** Mọi ca có **hành vi mong đợi** tường minh. Chạy **hoàn toàn ngoại tuyến**.
 
 ```
 Bối cảnh chung cho mọi ca:
@@ -204,7 +204,7 @@ một bản mà không sửa bản kia.
 
 | # | luật |
 |---|---|
-| 1 | **Mọi ca chạy ngoại tuyến** — `FakeToolDescriptor`, `FakeFileSystem`. Không gọi mạng (E16) |
+| 1 | **Mọi ca chạy ngoại tuyến** — `FakeToolDescriptor`, `FakeFileSystem`. Không gọi mạng |
 | 2 | **B, C chạy với mảng rule bị hoán vị** — khẳng định kết quả không đổi (P7) |
 | 3 | **C chạy hai lần**: một lần qua profile, một lần với rule đã biên dịch — kết quả phải **giống hệt** (P8) |
 | 4 | ⭐ **Mọi ca DENY phải khẳng định `reason` khác rỗng** (P4) |

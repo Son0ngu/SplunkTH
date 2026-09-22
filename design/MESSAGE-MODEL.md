@@ -139,7 +139,7 @@ interface Usage {
 }
 ```
 
-⚠️ `parentUuid` **có** nhưng **chỉ để hiển thị**. Việc dựng lại dùng `seq` (xem E11).
+⚠️ `parentUuid` **có** nhưng **chỉ để hiển thị**. Việc dựng lại dùng `seq`.
 Đây là khác biệt có chủ đích so với chuỗi liên kết cha-con.
 
 ---
@@ -263,7 +263,7 @@ khi stream đứt hoặc người dùng huỷ.
 | M7 | Mô hình nội bộ **không** chứa trường đặc thù provider nào |
 
 ⭐ **M5 quan trọng:** lịch sử có thể chứa nhiều mốc compact. Harness này đơn
-giản hơn — mỗi lần compact thay thế summary cũ. Lịch sử gốc vẫn trên đĩa (E10).
+giản hơn — mỗi lần compact thay thế summary cũ. Lịch sử gốc vẫn trên đĩa.
 
 ---
 

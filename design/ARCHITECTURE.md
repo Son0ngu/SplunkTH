@@ -65,7 +65,7 @@ flowchart TB
 | | |
 |---|---|
 | **Trách nhiệm** | tạo/nạp/lưu phiên; sở hữu `SessionState` |
-| **State sở hữu** | `SessionState` (xem E11) |
+| **State sở hữu** | `SessionState` |
 | **Input** | `sessionId?`, `workingDirectory`, `model`, cấu hình |
 | **Output** | `Session` handle |
 | **Phụ thuộc** | `Storage`, `Transcript`, `Provider` (để lấy năng lực) |

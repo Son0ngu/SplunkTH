@@ -24,7 +24,7 @@
 | G-E | **Biên an toàn bất khả xâm phạm** — không rule, không tool nào vượt được |
 | G-F | **Mở rộng được an toàn** — tool ngoài không tự chứng nhận mình vô hại |
 
-⭐ Liên hệ `GOALS.md`: G-A/G-D phục vụ **G2** (tất định) và **E16** (test ngoại tuyến); G-B phục vụ
+⭐ Liên hệ `GOALS.md`: G-A/G-D phục vụ **G2** (tất định) và **test ngoại tuyến**; G-B phục vụ
 **G3/G5** (minh bạch, quyền tường minh).
 
 ---

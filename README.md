@@ -137,8 +137,20 @@ Three things the shape makes explicit:
   `ContextAssembler` rebuilds the model-visible payload at the top of the next turn, which is
   why the `AgentLoop → ContextAssembler` edge is traversed on every iteration.
 
-Not shown: `CompactionEngine`, which sits between turns and reduces the transcript when the
-context budget is approached.
+Control paths are kept out of the diagram above so it stays the primary path:
+
+```mermaid
+flowchart LR
+    AL[AgentLoop] -->|normal| P[Provider]
+    AL -->|context pressure| CE[CompactionEngine]
+    CE --> AL
+    AL -->|provider error| RP[Retry / fallback policy]
+    RP --> AL
+```
+
+These are side paths, not part of the core loop. `CompactionEngine` reduces the transcript when
+the context budget is approached; provider errors are classified into retry or abort rather than
+ending the turn outright.
 
 ---
 
