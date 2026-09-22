@@ -10,8 +10,8 @@ Adapter provider **phải** dịch `InternalMessage ↔ ProviderMessage`.
 | # | nguyên tắc | lý do |
 |---|---|---|
 | P1 | **Nội dung là mảng khối có kiểu** | một message có thể chứa text + thinking + tool_use cùng lúc |
-| P2 | **Mọi entry có `seq` tăng đơn điệu** | thay `parentUuid` của Claude (không cần rewind) |
-| P3 | **`visibility` là trường hạng nhất** | bài học D3: transcript-visible ≠ model-visible |
+| P2 | **Mọi entry có `seq` tăng đơn điệu** | thay chuỗi liên kết cha-con (không cần rewind) |
+| P3 | **`visibility` là trường hạng nhất** | transcript-visible ≠ model-visible |
 | P4 | **`origin` phân biệt thật/tổng hợp** | tool_result tổng hợp, summary, attachment |
 | P5 | **Không có trường nào chỉ phục vụ một provider** | adapter tự thêm khi dịch |
 | P6 | **Lỗi là trạng thái của ToolResult, không phải message riêng** | đơn giản hơn |
@@ -41,8 +41,8 @@ enum Origin {
 }
 ```
 
-⭐⭐ **`Visibility` là ba giá trị, không phải hai.** Claude chỉ có nhị phân (gửi/không gửi)
-nhưng thực tế có ba nhu cầu: gửi model, lưu mà không gửi, và chỉ hiện UI.
+⭐⭐ **`Visibility` là ba giá trị, không phải hai.** Cách tiếp cận nhị phân (gửi/không gửi)
+bỏ sót một nhu cầu thực tế: gửi model, lưu mà không gửi, và chỉ hiện UI.
 
 ---
 
@@ -101,8 +101,8 @@ interface ImageBlock extends ContentBlock {
 | T4 | Tool bị từ chối quyền **vẫn** sinh `ToolResultBlock` với `isError: true` |
 | T5 | Nếu tool crash, harness **tổng hợp** `ToolResultBlock` (`origin: SYNTHETIC`) |
 
-⭐⭐ **T4 và T5 là quan trọng nhất.** Claude làm điều này (D4: cặp tool_use/tool_result dở dang
-là trạng thái không dựng lại được). Harness này **bảo đảm** không bao giờ có cặp dở dang.
+⭐⭐ **T4 và T5 là quan trọng nhất.** Một cặp `tool_use`/`tool_result` dở dang là trạng thái
+không dựng lại được. Harness này **bảo đảm** không bao giờ có cặp dở dang.
 
 ---
 
@@ -140,7 +140,7 @@ interface Usage {
 ```
 
 ⚠️ `parentUuid` **có** nhưng **chỉ để hiển thị**. Việc dựng lại dùng `seq` (xem E11).
-Đây là khác biệt có chủ đích so với chuỗi liên kết của Claude.
+Đây là khác biệt có chủ đích so với chuỗi liên kết cha-con.
 
 ---
 
@@ -188,16 +188,16 @@ interface CompactMetadata {
   trigger: "auto" | "manual"
   preTokens: number
   postTokens: number
-  cumulativeDroppedTokens: number   // ⭐ tích luỹ (bài học D7)
+  cumulativeDroppedTokens: number   // ⭐ tích luỹ qua mọi lần compact
   createdAt: Timestamp
   summarizerModel: string
 }
 ```
 
 ⭐⭐ **`CompactSummary` giữ `replacesFromSeq`/`replacesToSeq`** — biên giới bị thay là **dữ liệu**,
-không phải suy luận. Claude dùng `compact_boundary` + `Vi()` để cắt; harness này ghi thẳng khoảng.
+không phải suy luận. Harness này **ghi thẳng khoảng** thay vì suy ra từ một mốc đánh dấu.
 
-⭐ **`cumulativeDroppedTokens`** lấy trực tiếp từ bài học D7 — nó cho biết tổng lượng ngữ cảnh
+⭐ **`cumulativeDroppedTokens`** — nó cho biết tổng lượng ngữ cảnh
 đã mất qua **mọi** lần compact, hữu ích cho chẩn đoán.
 
 ---
@@ -262,7 +262,7 @@ khi stream đứt hoặc người dùng huỷ.
 | M6 | Thứ tự khối trong một message được giữ nguyên khi dịch |
 | M7 | Mô hình nội bộ **không** chứa trường đặc thù provider nào |
 
-⭐ **M5 quan trọng:** Claude có thể có nhiều `compact_boundary` trong lịch sử. Harness này đơn
+⭐ **M5 quan trọng:** lịch sử có thể chứa nhiều mốc compact. Harness này đơn
 giản hơn — mỗi lần compact thay thế summary cũ. Lịch sử gốc vẫn trên đĩa (E10).
 
 ---

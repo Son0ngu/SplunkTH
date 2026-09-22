@@ -83,13 +83,12 @@ interface CacheHint {
 }
 ```
 
-⭐⭐ **`system` là MẢNG, không phải chuỗi.** Claude làm điều này (`KAs` chia thành khối có
-`cache_control` riêng — D8). Giữ dạng mảng cho phép adapter gắn cache hint **theo khối**, và
-cho phép `/context --dump` hiển thị chính xác ranh giới khối.
+⭐⭐ **`system` là MẢNG, không phải chuỗi.** Giữ dạng mảng cho phép adapter gắn cache hint
+**theo khối**, và cho phép `/context --dump` hiển thị chính xác ranh giới khối.
 
 ⭐ **`metadata.purpose`** phân biệt request hội thoại với request tóm tắt. Adapter có thể chọn
-model khác, tắt tool, hoặc tắt cache cho request tóm tắt. **Đây là trường quan trọng** — Claude
-dùng `compactionRequestKind` cho cùng mục đích.
+model khác, tắt tool, hoặc tắt cache cho request tóm tắt. **Đây là trường quan trọng** — nó
+cho phép adapter xử lý hai loại request khác nhau một cách tường minh.
 
 ⚠️ **`internalMessage` KHÔNG có trường `purpose`** — nó thuộc request, không thuộc message.
 
@@ -188,8 +187,8 @@ enum ProviderErrorKind {
 | `UNKNOWN` | `UNCLASSIFIED` | ✓ |
 
 ⭐⭐ **`CONTEXT_TOO_LONG` không phải lỗi retry — nó là tín hiệu compact.** Đây là khác biệt quan
-trọng: Claude có cả trigger chủ động (đo token) và phản ứng (prompt-too-long → reactive compact
-— D6 §3). Harness này giữ cả hai: `needsCompaction()` chủ động, và `CONTEXT_TOO_LONG` phản ứng.
+trọng: cần cả trigger chủ động (đo token) và phản ứng (prompt-too-long → compact phản ứng).
+Harness này giữ cả hai: `needsCompaction()` chủ động, và `CONTEXT_TOO_LONG` phản ứng.
 
 ---
 

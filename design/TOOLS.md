@@ -1,7 +1,7 @@
 # TOOLS — Hợp đồng công cụ
 
-**Luật:** *chỉ giữ hợp đồng CORE tổng quát học được từ reverse-engineering.*
-**KHÔNG** tái tạo 60 trường mở rộng của Claude.
+**Luật:** *chỉ giữ hợp đồng CORE tổng quát.*
+**KHÔNG** tái tạo các trường mở rộng đặc thù sản phẩm.
 
 ---
 
@@ -36,9 +36,10 @@ interface ToolDescriptor<I = JsonValue, O = ToolOutput> {
 }
 ```
 
-⭐⭐ **Bảy phương thức, không phải sáu mươi trường.** Claude có ~60 trường trên `ToolDescriptor`
-(`tool-descriptor.md`). Hầu hết phục vụ: UI, telemetry, classifier, MCP, prompt-cache tuning,
-và các biến thể theo model. Harness này chỉ giữ thứ **cần cho vòng lặp hoạt động đúng**.
+⭐⭐ **Bảy phương thức, không phải hàng chục trường.** Các sản phẩm đa tính năng thường có hàng
+chục trường trên descriptor công cụ. Hầu hết phục vụ: UI, telemetry, classifier, MCP,
+prompt-cache tuning, và các biến thể theo model. Harness này chỉ giữ thứ **cần cho vòng lặp
+hoạt động đúng**.
 
 ### 1.1 Phân loại phương thức
 
@@ -256,7 +257,7 @@ flowchart TB
 ⭐⭐ **`Read` hỗ trợ khoảng byte** — không chỉ dòng. Đây là yêu cầu trực tiếp từ E2 §4: đọc nhị
 phân từng phần là workflow chính.
 
-⭐⭐ **`Grep` trả offset trong output.** Claude trả dòng; harness này trả **cả** dòng **và**
+⭐⭐ **`Grep` trả offset trong output.** Harness này trả **cả** dòng **và**
 offset byte, để kết quả grep dùng được trực tiếp làm đầu vào cho `Read` theo khoảng byte.
 
 ⭐ **`Bash` có timeout mặc định** và trả `exitCode`, `stdout`, `stderr` tách biệt.

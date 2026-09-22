@@ -84,8 +84,8 @@ flowchart TB
 | **Vòng đời** | PERSISTED-ACROSS-RESUME |
 | **Ranh giới lỗi** | ghi thất bại ⇒ lỗi nghiêm trọng, dừng lượt (không được mất dữ liệu âm thầm) |
 
-⭐⭐ **Khác Claude:** harness này dùng **mảng có thứ tự + `seq`**, **không** dùng chuỗi `parentUuid`.
-Lý do: chuỗi liên kết phục vụ rewind/grafting của Claude Code — tính năng **không có** trong MVP.
+⭐⭐ **Khác tham chiếu:** harness này dùng **mảng có thứ tự + `seq`**, **không** dùng chuỗi liên kết cha-con.
+Lý do: chuỗi liên kết phục vụ rewind/grafting — tính năng **không có** trong MVP.
 Đơn giản hơn, và `seq` đủ để resume.
 
 ⚠️ **Đây là quyết định thiết kế có chủ đích, không phải thiếu sót.**
@@ -116,8 +116,8 @@ Lý do: chuỗi liên kết phục vụ rewind/grafting của Claude Code — t�
 | **Vòng đời** | LOOP-LIFETIME (một lần gọi = một chuỗi lượt) |
 | **Ranh giới lỗi** | **sở hữu** chuyển tiếp `ERROR`; phân loại lỗi provider thành retry/abort |
 
-⭐⭐ **`AgentLoop` KHÔNG ghi transcript.** Nó phát event; `SessionManager` ghi. Đây là bài học
-trực tiếp từ D10 (ranh giới commit nằm ở caller).
+⭐⭐ **`AgentLoop` KHÔNG ghi transcript.** Nó phát event; `SessionManager` ghi. Ranh giới commit
+nằm ở caller.
 
 ### 2.6 `Provider` (interface)
 

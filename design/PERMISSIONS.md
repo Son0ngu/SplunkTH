@@ -1,6 +1,6 @@
 # PERMISSIONS — Động cơ quyền
 
-**Luật:** *tách MECHANISM khỏi POLICY.* **Không** sao chép ngữ nghĩa Claude một cách mù quáng.
+**Luật:** *tách MECHANISM khỏi POLICY.* **Không** sao chép ngữ nghĩa của sản phẩm tham chiếu một cách mù quáng.
 
 > **Trạng thái:** bản này thay thế hoàn toàn bản trước. Sáu thay đổi kiến trúc:
 > (a) `PermissionMode` **bị loại khỏi engine** — chế độ là **profile đã biên dịch thành rule**;
@@ -560,7 +560,7 @@ nghĩa bắt buộc: *"bỏ qua LỜI NHẮC chính sách, KHÔNG bỏ qua ràng
 
 ### 10.4 `deny-prompts` — bổ sung của harness
 
-Claude không có chế độ "không bao giờ hỏi, chỉ chặn". Đây chính xác là thứ cần cho **CI**. Khác
+Sản phẩm tham chiếu không có chế độ "không bao giờ hỏi, chỉ chặn". Đây chính xác là thứ cần cho **CI**. Khác
 `plan`: `plan` là *ý định người dùng* (đang lập kế hoạch); `deny-prompts` là *điều kiện môi trường*
 (không có ai để hỏi).
 

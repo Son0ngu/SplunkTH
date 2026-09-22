@@ -8,9 +8,9 @@ dự án Windows kernel/driver · dự án Linux kernel/eBPF · quy trình rever
 
 ---
 
-## 1. Vì sao không sao chép Claude Code
+## 1. Vì sao không sao chép sản phẩm tham chiếu
 
-Claude Code được thiết kế cho: Claude (một họ model cụ thể), hạ tầng Anthropic (classifier,
+Sản phẩm tham chiếu được thiết kế cho: một họ model cụ thể, hạ tầng của nhà cung cấp (classifier,
 cache betas, safeguards), và một sản phẩm thương mại đa tính năng (teams, FleetView, MCP,
 hooks, subagents, remote agents).
 
@@ -53,8 +53,8 @@ DeepSeek sạch sẽ — không phải để chứng minh tính tổng quát.
 
 | # | không làm | vì sao |
 |---|---|---|
-| N1 | **tương thích Claude** | không phải mục tiêu sản phẩm |
-| N2 | **ngang tính năng Claude Code** | Claude Code là sản phẩm đa tính năng; harness này không |
+| N1 | **tương thích sản phẩm tham chiếu** | không phải mục tiêu sản phẩm |
+| N2 | **ngang tính năng sản phẩm tham chiếu** | đó là sản phẩm đa tính năng; harness này không |
 | N3 | **FleetView** | điều khiển từ xa — ngoài phạm vi |
 | N4 | **teams** | một người dùng |
 | N5 | **schedules** | chạy tương tác |
@@ -94,7 +94,7 @@ gắn MCP — nhưng **MVP không cài đặt** MCP.
 |---|---|---|
 | C1 | DeepSeek API dùng giao thức **tương thích OpenAI** | chọn provider |
 | C2 | DeepSeek 4.1 Flash có cửa sổ context **hữu hạn** — cần compaction | G7 |
-| C3 | Có **prompt cache** nhưng cơ chế khác Anthropic | không dùng `stickyBetas` |
+| C3 | Có **prompt cache** nhưng cơ chế khác nhà cung cấp | không dùng cache hint đặc thù |
 | C4 | Chạy **cục bộ**, một tiến trình, không server | N6 |
 | C5 | Thao tác file phải **an toàn** — không phá dữ liệu người dùng | G5 |
 | C6 | Không phụ thuộc dịch vụ ngoài cho test lõi | E16 |
@@ -119,7 +119,7 @@ gắn MCP — nhưng **MVP không cài đặt** MCP.
 | # | câu hỏi | chặn gì |
 |---|---|---|
 | O1 | Ngôn ngữ cài đặt | E13 |
-| O2 | Prompt hệ thống cho DeepSeek | E10 — **prompt riêng, Claude prompt là DEFERRED** |
+| O2 | Prompt hệ thống cho DeepSeek | E10 — **prompt riêng, prompt của tham chiếu là DEFERRED** |
 | O3 | Cửa sổ context chính xác của DeepSeek 4.1 Flash | E10 — ngưỡng compaction |
 | O4 | Cơ chế prompt cache của DeepSeek | ảnh hưởng thứ tự lắp ghép (E9) |
 | O5 | Định dạng tool-call của DeepSeek | E6, E7 |

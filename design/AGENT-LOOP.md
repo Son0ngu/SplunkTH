@@ -1,6 +1,6 @@
 # AGENT-LOOP — Hợp đồng vòng lặp agent
 
-**Cơ chế tổng quát đã reverse (C15/C16) — dùng làm nền, không sao chép từ vựng Claude.**
+**Cơ chế tổng quát rút ra từ quan sát hành vi — dùng làm nền, không sao chép từ vựng của bất kỳ sản phẩm cụ thể nào.**
 
 ---
 
@@ -63,8 +63,8 @@ AgentLoop.run(input):
     return TurnResult{transition: state.transition, reason: state.reason}
 ```
 
-⭐⭐ **Bước 8 chạy SAU quyết định `NEXT_TURN`, TRƯỚC lượt kế.** Claude làm ngược lại (compact
-đầu vòng lặp — T1). Đặt sau có lợi: **không** compact khi lượt vừa kết thúc.
+⭐⭐ **Bước 8 chạy SAU quyết định `NEXT_TURN`, TRƯỚC lượt kế.** Đặt sau có lợi: **không** compact
+khi lượt vừa kết thúc.
 
 ---
 
@@ -90,20 +90,20 @@ enum Transition {
 | 5 | `COMPACT` | `needsCompaction` **và** `NEXT_TURN` | compact rồi lặp |
 | 6 | `ERROR` | lỗi không phục hồi **hoặc** hết ngân sách | thoát với lỗi |
 
-### 2.1 So sánh với Claude (chỉ để thấy khác biệt)
+### 2.1 So sánh với tham chiếu (chỉ để thấy khác biệt)
 
-| Claude (C15) | Harness | ghi chú |
+| Tham chiếu | Harness | ghi chú |
 |---|---|---|
-| 17 exit + 7 reiteration = 24 | **6** transition | giảm mạnh |
-| `max_output_tokens` recovery riêng | **gộp vào `RETRY`** | cùng bản chất: gọi lại |
-| `malformed_tool_use` recovery riêng | **gộp vào `RETRY`** | |
-| `thinking_only` nudge riêng | **bỏ** | DeepSeek-specific, chưa cần |
-| `stop_hook_blocking` riêng | **bỏ** | không có hook (N8) |
-| `rapid_refill_breaker` | **gộp vào `COMPACT`** | thành breaker nội bộ |
-| `max_turns_reached` attachment | **bỏ** | xem §4 |
+| nhiều nhóm exit/reiteration riêng biệt | **6** transition | giảm mạnh |
+| phục hồi khi chạm trần output riêng | **gộp vào `RETRY`** | cùng bản chất: gọi lại |
+| phục hồi khi `tool_use` hỏng riêng | **gộp vào `RETRY`** | |
+| nhắc khi model chỉ sinh thinking | **bỏ** | DeepSeek-specific, chưa cần |
+| chặn bởi hook dừng | **bỏ** | không có hook (N8) |
+| ngắt khi context bị làm đầy nhanh | **gộp vào `COMPACT`** | thành breaker nội bộ |
+| thông báo chạm trần lượt | **bỏ** | xem §4 |
 
-⭐⭐ **Giảm từ 24 xuống 6 là hợp lệ** vì hầu hết 24 chuyển tiếp Claude là **cơ chế phục hồi cho
-hành vi model cụ thể** (Claude hay sinh tool_use hỏng, hay dừng vì thinking). DeepSeek có hành
+⭐⭐ **Giảm xuống 6 là hợp lệ** vì hầu hết chuyển tiếp của tham chiếu là **cơ chế phục hồi cho
+hành vi model cụ thể** (model hay sinh `tool_use` hỏng, hay dừng vì thinking). DeepSeek có hành
 vi khác — sẽ thêm chuyển tiếp **khi có bằng chứng thực tế**, không suy đoán trước.
 
 ---
@@ -122,7 +122,7 @@ class AgentState {          // LOOP-LIFETIME
   transition: Transition?
   reason: string?
   active: boolean
-  turnCount: number             // ⭐ KHÔNG BAO GIỜ reset (bài học C.1)
+  turnCount: number             // ⭐ KHÔNG BAO GIỜ reset
 }
 
 class TurnState {           // TURN-LOCAL — tạo mới mỗi lượt
@@ -147,12 +147,10 @@ class RequestState {        // REQUEST-LOCAL — tạo mới mỗi lần gọi p
 | `TurnState` | TURN-LOCAL | ✗ |
 | `RequestState` | REQUEST-LOCAL | ✗ |
 
-⭐⭐ **`turnCount` không bao giờ reset** — bài học trực tiếp từ C.1 (`turnCount` là biến duy nhất
-trong `Fe` không bị reset bởi bất kỳ chuyển tiếp nào).
+⭐⭐ **`turnCount` không bao giờ reset** — không chuyển tiếp nào được phép giảm nó.
 
-⭐ **Bộ đếm phục hồi nằm ở `RequestState`, không ở `TurnState`.** Claude đặt chúng ở `Fe`
-(turn-level), nhưng vì phục hồi **không tiêu tốn lượt** (C.1), đặt ở request-level mới đúng
-ngữ nghĩa.
+⭐ **Bộ đếm phục hồi nằm ở `RequestState`, không ở `TurnState`.** Vì phục hồi **không tiêu tốn
+lượt**, đặt ở request-level mới đúng ngữ nghĩa.
 
 ---
 
@@ -174,9 +172,9 @@ decide(state):
     return NEXT_TURN
 ```
 
-⭐⭐ **KHÔNG có trần lượt mặc định.** Đây là bài học quyết định từ C.1: `maxTurns` trên đường
-tương tác chính của Claude là `undefined` — tức là **không có trần**. Harness này giữ nguyên
-triết lý đó: **trần là quyết định của người dùng, mặc định tắt.**
+⭐⭐ **KHÔNG có trần lượt mặc định.** Trên đường tương tác chính, trần lượt không được đặt —
+tức là **không có trần**. Harness này giữ nguyên triết lý đó: **trần là quyết định của người
+dùng, mặc định tắt.**
 
 | cấu hình | hành vi |
 |---|---|
@@ -189,7 +187,7 @@ triết lý đó: **trần là quyết định của người dùng, mặc đị
 
 ```
 class RetryBudget {
-  maxAttempts: number = 3          // ⭐ cùng con số với Claude (`ler=3`)
+  maxAttempts: number = 3          // ⭐ cùng bậc độ lớn cho cùng loại vấn đề
   attempts: Map<RetryCause, number>
   backoffMs: (attempt) => min(1000 * 2^attempt, 30000)
 }
@@ -211,10 +209,10 @@ enum RetryCause {
 | `MALFORMED_TOOL_USE` | gọi lại kèm nhắc nhở sửa định dạng |
 | `UNCLASSIFIED` | backoff, tối đa `maxAttempts` |
 
-⭐ **`maxAttempts = 3`** lấy từ Claude (`ler=3`, `wtr=3`) — cùng bậc độ lớn cho cùng loại vấn đề.
+⭐ **`maxAttempts = 3`** — cùng bậc độ lớn cho cùng loại vấn đề.
 
-⭐⭐ **`OUTPUT_LIMIT` tiêu tốn ngân sách riêng.** Claude tách `ro` (max-output recovery) khỏi các
-bộ đếm khác; harness này giữ sự tách biệt đó vì lý do **khác nhau**: output limit là vấn đề
+⭐⭐ **`OUTPUT_LIMIT` tiêu tốn ngân sách riêng.** Việc tách ngân sách phục hồi do chạm trần
+output khỏi các bộ đếm khác được giữ vì lý do **khác nhau**: output limit là vấn đề
 **kích thước**, API unavailable là vấn đề **hạ tầng**.
 
 ---
@@ -250,9 +248,9 @@ handleError(event):
 | **RECOVERABLE** | `API_UNAVAILABLE`, `RATE_LIMITED`, `OUTPUT_LIMIT`, `MALFORMED_TOOL_USE`, `UNCLASSIFIED` | RETRY nếu còn ngân sách |
 | **FATAL** | xác thực, model, thanh toán, yêu cầu sai | ERROR ngay |
 
-⭐⭐ **Khác Claude:** Claude phân loại thành **4** nhóm (`none`/`pause`/`stop`/`retry` — D10) vì nó
-phục vụ **goal subsystem**. Harness này chỉ có **3** nhóm vì không có goal subsystem.
-`pause` của Claude (dừng nhưng có thể tiếp) **không có tương ứng** — người dùng tự quyết định
+⭐⭐ **Khác tham chiếu:** tham chiếu phân loại thành **4** nhóm (`none`/`pause`/`stop`/`retry`) vì
+nó phục vụ **goal subsystem**. Harness này chỉ có **3** nhóm vì không có goal subsystem.
+Nhóm `pause` (dừng nhưng có thể tiếp) **không có tương ứng** — người dùng tự quyết định
 bằng cách chạy lại.
 
 ---
@@ -280,7 +278,7 @@ stateDiagram-v2
 ```
 
 ⭐ **`Compacting` chỉ có một mũi tên vào** (từ `Integrating`) — vì quyết định compact nằm trong
-`decide()`, sau khi đã tích hợp tool_result. Đơn giản hơn Claude (compact ở đầu vòng, T1).
+`decide()`, sau khi đã tích hợp tool_result. Một điểm vào duy nhất, đơn giản hơn.
 
 ---
 

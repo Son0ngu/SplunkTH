@@ -166,4 +166,4 @@ agent loop, provider contract, tool contract, and the permission subsystem.
 
 ## License
 
-Not yet determined.
+MIT — see [LICENSE](LICENSE).
