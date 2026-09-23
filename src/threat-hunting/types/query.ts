@@ -1,0 +1,209 @@
+/**
+ * Query intent, plan, budget, guard — brief §12 through §16.
+ *
+ * THE ORDERING IS THE DESIGN
+ *
+ *   QueryIntent  — what we want to learn, in enterprise terms. No syntax.
+ *   SPLCandidate — the query that asks it. Syntax, produced from the intent.
+ *   GuardDecision— whether that query may run, judged outside the model.
+ *
+ * §12 requires the intent to exist BEFORE the SPL, and the reason is testability
+ * rather than tidiness: with an intent, "did the planner choose the right index
+ * and the right time range?" is a question about a data structure and can be
+ * asserted. Without one, the only artefact is a string, and the only test is a
+ * snapshot of that string — which silently passes when the reasoning behind it
+ * becomes wrong.
+ */
+
+/** §13: the five progressive stages. */
+export type SearchStage =
+  | "DISCOVERY"   // metadata, schema, coverage. Reads no events.
+  | "AGGREGATION" // counts, distributions, top entities. Few rows.
+  | "CANDIDATE"   // narrow suspicious entities or events.
+  | "EVIDENCE"    // small raw-event retrieval for human review.
+  | "VALIDATION"  // validate a candidate production detection.
+
+/**
+ * The cost ordering the pipeline uses to prefer the cheapest sufficient stage.
+ *
+ * §13: "The system should prefer the cheapest sufficient stage." This is a
+ * ranking of the five names, in one place, so "cheapest" is a fact about the
+ * type rather than an opinion each call site re-forms.
+ */
+export const STAGE_COST: Readonly<Record<SearchStage, number>> = {
+  DISCOVERY: 0,
+  AGGREGATION: 1,
+  CANDIDATE: 2,
+  EVIDENCE: 3,
+  VALIDATION: 4,
+}
+
+/** §12: what to learn, before any SPL exists. */
+export interface QueryIntent {
+  id: string
+  hypothesisId: string
+  /** Why this query is being asked, in one sentence. Reviewable. */
+  purpose: string
+  /**
+   * The telemetry concept this query observes, e.g. `process creation`.
+   *
+   * Required, because it is what lets a reader of the result tell WHAT was
+   * observed from what was found. A file-creation query cannot evidence a
+   * payload download, and without the concept on the intent the analyser has
+   * no way to know which question the rows are an answer to — which is how
+   * "3 hosts matched" gets reported as support for behaviour those rows could
+   * never have shown.
+   */
+  concept: string
+  stage: SearchStage
+  indexes: readonly string[]
+  sourcetypes?: readonly string[]
+  /**
+   * Bounded lookback. `undefined` means UNBOUNDED, and the guard will refuse it
+   * (§16: "missing time bound"). It is deliberately not defaulted here — a
+   * default would hide the fact that nobody chose.
+   */
+  timeRangeSeconds?: number
+  /** Fields to aggregate or group by. Empty means "count only". */
+  groupBy: readonly string[]
+  /** Fields the stage needs to read. Drives `fields` selection (§14). */
+  requiredFields: readonly string[]
+  /** Entities to narrow to, for CANDIDATE and EVIDENCE stages. */
+  entities?: readonly { field: string; value: string }[]
+  provenance: import("./provenance.ts").Provenance
+}
+
+/** §13: the plan is the ordered set of intents for one hypothesis. */
+export interface SearchPlan {
+  id: string
+  hypothesisId: string
+  intents: readonly QueryIntent[]
+  /** Why the plan stops where it does. */
+  rationale: string
+  /**
+   * The stage the plan currently believes is sufficient. A plan that reaches
+   * AGGREGATION and finds nothing does not automatically escalate to EVIDENCE —
+   * escalation is a decision the analyzer makes (§21), not a default.
+   */
+  currentStage: SearchStage
+}
+
+/** §14: the optimizer's output. Still intent-shaped, plus the SPL it produced. */
+export interface SPLCandidate {
+  id: string
+  intentId: string
+  spl: string
+  /** Which guideline ids shaped this query, so each choice is attributable. */
+  appliedGuidelines: readonly string[]
+  /** Whether `tstats` was used, and why — required to be justified, not assumed. */
+  usesDataModel: boolean
+  dataModel?: string
+  /** The optimizer's reasoning, one line per decision. Reviewable. */
+  rationale: readonly string[]
+}
+
+/** §15: HARD runtime budget. Not advisory, not overridable by the model. */
+export interface QueryBudget {
+  maxLookbackSeconds: number
+  maxResultRows: number
+  maxRawEvents: number
+  maxConcurrentSearches: number
+  /** §16: `index=*` is denied outright when this is false. */
+  allowAllIndexes: boolean
+  allowRawEvidence: boolean
+  maxEvidenceSamples: number
+  /** Optional. When set, an estimate above it is a DENY. */
+  maxEstimatedScannedBytes?: number
+}
+
+/**
+ * §16: the guard's verdict.
+ *
+ * Three outcomes rather than two, and the middle one carries its rewrites. The
+ * distinction matters: RE_SCOPE is a query that is REASONABLE but too broad, and
+ * the fix is mechanical; DENY is a query that is not permitted at all. Collapsing
+ * them would either reject fixable queries or imply a denied query could be
+ * salvaged by narrowing when the real answer is "no".
+ */
+export type GuardStatus = "ALLOW" | "REWRITE_REQUIRED" | "DENY"
+
+export interface GuardReason {
+  /** Stable machine-readable code. Tests and the ledger branch on this. */
+  code:
+    | "index-wildcard"
+    | "all-indexes-not-allowed"
+    | "missing-time-bound"
+    | "time-range-exceeds-budget"
+    | "too-many-result-rows"
+    | "too-many-raw-events"
+    | "raw-evidence-not-allowed"
+    | "expensive-command"
+    | "scanned-bytes-exceeds-budget"
+    | "concurrency-exceeds-budget"
+  message: string
+  /** Set on a flag rather than a refusal — e.g. `transaction` (§16). */
+  severity: "deny" | "rewrite" | "flag"
+  /** The concrete fix, when one is mechanical. */
+  remedy?: string
+}
+
+export interface GuardDecision {
+  status: GuardStatus
+  reasons: readonly GuardReason[]
+  /** Present when the guard itself narrowed the query — always inspectable. */
+  rewrittenSpl?: string
+  /** Set at execution time, when the provider can estimate cost. */
+  estimatedScannedBytes?: number
+}
+
+/**
+ * §16: "The guard must exist OUTSIDE the LLM. Do not rely on the prompt saying
+ * 'please write efficient SPL'."
+ *
+ * So the guard is a pure function over (candidate, budget, environment) with no
+ * model in the loop, and its decision is recorded in the query ledger (§27)
+ * regardless of outcome.
+ */
+export interface QueryGuard {
+  evaluate(
+    candidate: SPLCandidate,
+    intent: QueryIntent,
+    budget: QueryBudget,
+    environment: import("./telemetry.ts").SplunkEnvironmentProfile,
+  ): GuardDecision
+}
+
+/** §27: the query ledger record. Every executed search appears here. */
+export interface QueryRecord {
+  id: string
+  hypothesisId: string
+  intentId: string
+  stage: SearchStage
+  intent: QueryIntent
+  generatedSPL: string
+  guardDecision: GuardDecision
+  executionStatus: "not-run" | "ok" | "error" | "rewritten"
+  /** When the guard rewrote the query, the SPL that actually ran. */
+  executedSPL?: string
+  costEstimate?: { scannedBytes?: number; estimatedRows?: number }
+  resultSummary?: {
+    totalEvents: number
+    returnedRows: number
+    /** Wall time the provider reported, when it reports one. */
+    elapsedMs?: number
+  }
+  timestamp: string
+}
+
+/**
+ * §27: "Never make the transcript the only place where historical searches
+ * exist."
+ *
+ * The ledger is append-only and queryable by hypothesis, which is what makes a
+ * hunt report possible without replaying a conversation.
+ */
+export interface QueryLedger {
+  append(record: QueryRecord): void
+  forHypothesis(hypothesisId: string): readonly QueryRecord[]
+  all(): readonly QueryRecord[]
+}
