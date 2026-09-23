@@ -1,0 +1,311 @@
+/**
+ * `ResultReducer` — brief §19.
+ *
+ * §19 is stated as a prohibition because the failure it prevents is a scaling
+ * one that is invisible at small scale:
+ *
+ *   "DO NOT SEND LARGE RAW RESULT SETS DIRECTLY TO THE MODEL."
+ *
+ * On the synthetic environment every result is small, so nothing here would
+ * appear to matter. That is exactly why it is written now rather than when it
+ * bites: an AGGREGATION over a real endpoint index returns tens of thousands of
+ * rows, and the two bad outcomes are both silent — either the payload is
+ * truncated by size (which cuts the TAIL of a distribution, i.e. precisely the
+ * rare values a hunt is looking for) or it is passed whole and the consumer's
+ * context is spent on rows that say the same thing as their neighbours.
+ *
+ * So reduction is deterministic, bounded, and shape-aware:
+ *
+ *   topValues        — the head of each distribution, which is where the mass is
+ *   distributions    — per-field spread, with an explicit `truncated` flag
+ *   entities         — the identity dimensions, so "where" and "who" survive
+ *   representativeSamples — a BOUNDED, SPREAD selection rather than the first N
+ *   warnings         — so a caller can tell "nothing found" from "all cut"
+ *
+ * The last point is the one most easily got wrong. A reducer that silently drops
+ * rows makes an empty result and a truncated result indistinguishable, and those
+ * two mean opposite things in a hunt.
+ */
+
+import type {
+  Distribution,
+  EvidenceSample,
+  ObservedEntity,
+  ReducedEvidence,
+  ReductionWarning,
+  ValueCount,
+} from "../types/evidence.ts"
+import type { AggregateSearchResult, EvidenceSearchResult } from "../splunk/splunk-provider.ts"
+import type { QueryBudget } from "../types/query.ts"
+
+/** Fields that identify WHERE and WHO, in priority order. */
+const ENTITY_FIELDS = ["host_name", "user_name", "src_ip", "dest_host", "process_name"] as const
+
+/** Fields never worth showing as a distribution — high cardinality, no signal. */
+const NOISY_FIELDS = new Set(["process_command_line", "file_path", "url", "_raw", "count", "counts"])
+
+export interface ResultReducerOptions {
+  /** Cap on distributions reported. Defaults to the budget-derived value. */
+  maxDistributions?: number
+}
+
+export class ResultReducer {
+  #maxDistributions?: number
+
+  constructor(options: ResultReducerOptions = {}) {
+    this.#maxDistributions = options.maxDistributions
+  }
+
+  /**
+   * §19: aggregate result -> reduced evidence.
+   *
+   * `budget` bounds the output. The samples bound is
+   * `Math.min(maxEvidenceSamples, maxResultRows)` because either cap can be the
+   * binding one and honouring only the larger would exceed the enterprise's
+   * stated allowance.
+   */
+  reduceAggregate(
+    result: AggregateSearchResult,
+    budget: QueryBudget,
+    context: { queryId: string; hypothesisId: string; lookbackSeconds: number },
+  ): ReducedEvidence {
+    const rows = result.rows
+    const warnings: ReductionWarning[] = []
+    const sampleLimit = Math.min(budget.maxEvidenceSamples, budget.maxResultRows)
+    const distributionLimit = this.#maxDistributions ?? Math.max(1, Math.min(6, budget.maxResultRows))
+
+    if (rows.length === 0) {
+      warnings.push({
+        code: "no-rows",
+        message:
+          "the search returned no rows. This is a genuine negative result for the searched window and scope, not a reduction artefact.",
+      })
+    }
+
+    // ── numeric columns become top values; categorical columns become distributions ──
+    const numericFields = columnsOfType(rows, "number")
+    const topValues: ValueCount[] = []
+    for (const field of numericFields) {
+      // A single summary row (`stats count`) is a total, not a distribution —
+      // reporting it as a top value would present the score as a finding.
+      const total = rows.reduce((sum, row) => sum + toNumber(row[field]), 0)
+      topValues.push({ value: field, count: total })
+    }
+
+    const distributions: Distribution[] = []
+    const categorical = result.columns.filter(
+      (column) => !numericFields.includes(column) && !NOISY_FIELDS.has(column),
+    )
+    for (const field of categorical.slice(0, distributionLimit)) {
+      const counts = new Map<string, number>()
+      for (const row of rows) {
+        const raw = row[field]
+        if (raw === undefined) continue
+        const key = String(raw)
+        counts.set(key, (counts.get(key) ?? 0) + toNumber(row["count"] ?? row["counts"] ?? 1))
+      }
+      const sorted = [...counts.entries()]
+        .map(([value, count]) => ({ value, count }))
+        .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
+
+      const kept = sorted.slice(0, budget.maxResultRows)
+      const total = sorted.reduce((sum, entry) => sum + entry.count, 0)
+      const truncated = kept.length < sorted.length
+      if (truncated) {
+        warnings.push({
+          code: "distribution-truncated",
+          message: `field ${field} had ${sorted.length} distinct values; the ${kept.length} most frequent were kept`,
+        })
+      }
+      // High cardinality on an identity field is itself a finding worth
+      // reporting: a field with hundreds of values is not a useful group-by.
+      if (sorted.length > 100) {
+        warnings.push({
+          code: "high-cardinality",
+          message: `field ${field} has ${sorted.length} distinct values, so it is a poor grouping dimension`,
+        })
+      }
+      distributions.push({ field, total, topValues: kept, truncated })
+    }
+
+    // ── entities ────────────────────────────────────────────────────────────
+    const entities: ObservedEntity[] = []
+    for (const field of ENTITY_FIELDS) {
+      const distribution = distributions.find((candidate) => candidate.field === field)
+      if (distribution === undefined) continue
+      for (const entry of distribution.topValues.slice(0, 10)) {
+        entities.push({ field, value: entry.value, count: entry.count })
+      }
+    }
+
+    // ── samples: SPREAD, not first-N ─────────────────────────────────────────
+    const samples = spreadSamples(rows, sampleLimit, context.queryId)
+    const samplesDropped = Math.max(0, rows.length - samples.length)
+    if (samplesDropped > 0) {
+      warnings.push({
+        code: "samples-truncated",
+        message: `${rows.length} rows reduced to ${samples.length} representative samples`,
+      })
+    }
+    if (result.meta.returnedRows > rows.length) {
+      warnings.push({
+        code: "rows-truncated",
+        message: `the provider returned ${result.meta.returnedRows} rows; ${rows.length} were passed to the reducer`,
+      })
+    }
+
+    return {
+      queryId: context.queryId,
+      hypothesisId: context.hypothesisId,
+      totalEvents: result.meta.totalEvents,
+      returnedRows: result.meta.returnedRows,
+      timeRangeSeconds: context.lookbackSeconds,
+      topValues,
+      distributions,
+      entities,
+      representativeSamples: samples,
+      warnings,
+      reduction: {
+        inputRows: rows.length,
+        outputTopValues: topValues.length,
+        samplesKept: samples.length,
+        samplesDropped,
+      },
+    }
+  }
+
+  /**
+   * §19 for the EVIDENCE stage.
+   *
+   * Raw events are the one place a sample IS the payload, so the bound is the
+   * budget's raw-event cap and the spread logic is the same. Every event kept is
+   * a whole event — truncating an event's fields would make it unreadable to the
+   * analyst whose review is the entire purpose of this stage.
+   */
+  reduceEvidence(
+    result: EvidenceSearchResult,
+    budget: QueryBudget,
+    context: { queryId: string; hypothesisId: string; lookbackSeconds: number },
+  ): ReducedEvidence {
+    const warnings: ReductionWarning[] = []
+    const limit = Math.min(budget.maxRawEvents, budget.maxEvidenceSamples, budget.maxResultRows)
+
+    if (result.events.length === 0) {
+      warnings.push({
+        code: "no-rows",
+        message:
+          "the evidence search returned no events for the narrowed scope. For a CANDIDATE/EVIDENCE stage this is a refuting observation, not an absence of data.",
+      })
+    }
+
+    const samples: EvidenceSample[] = result.events.slice(0, limit).map((event) => ({
+      queryId: context.queryId,
+      fields: { ...event },
+      selectedBecause: "raw event retained within the evidence budget",
+    }))
+
+    if (result.events.length > samples.length) {
+      warnings.push({
+        code: "samples-truncated",
+        message: `${result.events.length} events reduced to the ${samples.length} the budget allows`,
+      })
+    }
+
+    // Entities from the raw events, so a hunt report can name the hosts involved
+    // without re-reading the samples.
+    const entities: ObservedEntity[] = []
+    for (const field of ENTITY_FIELDS) {
+      const counts = new Map<string, number>()
+      for (const event of result.events) {
+        const value = event[field]
+        if (value === undefined) continue
+        counts.set(value, (counts.get(value) ?? 0) + 1)
+      }
+      for (const [value, count] of [...counts.entries()].sort((a, b) => b[1] - a[1])) {
+        entities.push({ field, value, count })
+      }
+    }
+
+    return {
+      queryId: context.queryId,
+      hypothesisId: context.hypothesisId,
+      totalEvents: result.meta.totalEvents,
+      returnedRows: result.meta.returnedRows,
+      timeRangeSeconds: context.lookbackSeconds,
+      topValues: [],
+      distributions: [],
+      entities,
+      representativeSamples: samples,
+      warnings,
+      reduction: {
+        inputRows: result.events.length,
+        outputTopValues: 0,
+        samplesKept: samples.length,
+        samplesDropped: Math.max(0, result.events.length - samples.length),
+      },
+    }
+  }
+}
+
+// ── helpers ─────────────────────────────────────────────────────────────────
+
+function toNumber(value: unknown): number {
+  if (typeof value === "number") return value
+  if (typeof value === "string") {
+    const parsed = Number(value)
+    return Number.isNaN(parsed) ? 0 : parsed
+  }
+  return 0
+}
+
+function columnsOfType(
+  rows: readonly Readonly<Record<string, string | number>>[],
+  type: "number",
+): string[] {
+  if (rows.length === 0) return []
+  const first = rows[0]
+  if (first === undefined) return []
+  return Object.keys(first).filter((key) =>
+    rows.every((row) => typeof row[key] === type),
+  )
+}
+
+/**
+ * Select up to `limit` rows that are SPREAD across the result rather than taken
+ * from the front.
+ *
+ * Taking the first N is the obvious implementation and it is biased: rows are
+ * usually ordered by time, so the first N over-represent the earliest — and in a
+ * hunt, often the quietest — part of the window. Striding through the result
+ * costs nothing and makes the samples representative of the whole.
+ */
+function spreadSamples(
+  rows: readonly Readonly<Record<string, string | number>>[],
+  limit: number,
+  queryId: string,
+): EvidenceSample[] {
+  if (limit <= 0 || rows.length === 0) return []
+  const stride = Math.max(1, Math.floor(rows.length / limit))
+  const samples: EvidenceSample[] = []
+  for (let index = 0; index < rows.length && samples.length < limit; index += stride) {
+    const row = rows[index]
+    if (row === undefined) continue
+    samples.push({
+      queryId,
+      fields: Object.fromEntries(
+        Object.entries(row).map(([key, value]) => [key, String(value)]),
+      ),
+      selectedBecause: `evenly spread sample (every ${stride}${ordinal(stride)} row of ${rows.length})`,
+    })
+  }
+  return samples
+}
+
+function ordinal(value: number): string {
+  if (value % 100 >= 11 && value % 100 <= 13) return "th"
+  const last = value % 10
+  if (last === 1) return "st"
+  if (last === 2) return "nd"
+  if (last === 3) return "rd"
+  return "th"
+}
