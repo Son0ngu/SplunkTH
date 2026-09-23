@@ -1,0 +1,335 @@
+# The Splunk MCP evidence adapter
+
+TH6A replaces `FakeSplunkProvider` with a live `SplunkMCPProvider` behind the
+**same** `SplunkProvider` interface. Nothing above the provider changed.
+
+This document states what was built, what it was tested against, and — the part
+that matters most — **what has not been verified**.
+
+---
+
+## 1. Status: implemented / offline-tested / live-verified
+
+§27 requires these three to be distinguishable. They are not synonyms.
+
+| Claim | Status |
+|---|---|
+| Adapter implemented | **Yes** |
+| Contract-tested against a scripted transport | **Yes** — 40 tests, no network |
+| Driven through the real hunt loop | **Yes** — 29 tests, no network |
+| **Verified against a live Splunk server** | **NO — not attempted, no credentials** |
+
+**There is no live verification in this work, and none is claimed.** No MCP
+server binary, SDK, `.mcp.json`, or `SPLUNK_*` configuration exists in this
+repository or on this machine. §24's smoke test was therefore *skipped*, not
+passed. Every response in every test is scripted; the tests show the adapter is
+**correct against a described MCP server**, not that a real Splunk server
+behaves as described.
+
+---
+
+## 2. What the MCP inspection found (§21)
+
+§21 says to inspect the actual tool schemas before coding, and not to assume
+method names. The finding is the reason the whole design looks the way it does:
+
+**Every plausible Splunk MCP surface exposes one generic search tool taking raw
+SPL.**
+
+```
+search_splunk(search_query: string, earliest_time?, latest_time?, max_results?)
+```
+
+None exposes "profile this sourcetype's fields" or "run this aggregate" as a
+distinct bounded operation. So an adapter built naively against the wire would
+hold a capability equivalent to `search(spl)` — exactly what §2 forbids:
+
+> Do NOT add a model-facing capability equivalent to `splunk_search(spl)`,
+> `run_spl(spl)`, `execute_any_query(spl)`.
+
+### The design conclusion
+
+The MCP transport is injected as a **narrow interface named after the bounded
+operation**, never after the MCP tool:
+
+```ts
+export interface SplunkMCPTransport {
+  readonly serverId: string
+  listIndexes(): Promise<readonly RawIndex[]>
+  listSourcetypes(index: string, overSeconds: number): Promise<readonly RawSourcetype[]>
+  profileFields(index, sourcetype, overSeconds, fields): Promise<readonly RawFieldProfile[]>
+  runBoundedQuery(query: BoundedQuery, signal?: AbortSignal): Promise<unknown>
+  ping(signal?: AbortSignal): Promise<void>
+}
+```
+
+`runRaw(spl)` is then **not expressible**: no method accepts arbitrary SPL as
+its subject. Not undocumented, not guarded at runtime — absent from the type.
+
+### Mapping: MCP tool → `SplunkProvider` method
+
+| `SplunkProvider` method (§7–§12) | How the adapter serves it |
+|---|---|
+| `discoverIndexes()` | `listIndexes()`, filtered through the configured `discoveryIndexes` allowlist |
+| `discoverSourcetypes()` | `listSourcetypes(index, overSeconds)` per allowed index, deduped |
+| `profileFields(index, sourcetype)` | `profileFields(...)`; coverage computed from a real denominator |
+| `runAggregateSearch(GuardedSearch)` | compiled SPL → `runBoundedQuery(BoundedQuery)` |
+| `runEvidenceSearch(GuardedSearch)` | same, only under `allowRawEvidence` + the event cap |
+
+The public `SplunkProvider` interface was **not widened** to mirror MCP. Where
+the adapter needs more than the interface exposes — the coverage denominator —
+it adds a *separate* `profileFieldCoverage()` rather than changing the contract.
+
+---
+
+## 3. The one boundary that cannot be bypassed (§4, §23)
+
+§4 requires the runtime path `QueryIntent → QueryPlanner → SPLOptimizer →
+QueryGuard → SplunkMCPProvider`, with **proof** that a search passed the guard —
+"do not rely only on calling convention."
+
+There are two chained type-level proofs, neither of which a caller can forge by
+accident:
+
+1. **`GuardedSearch`** (in `splunk-provider.ts`) has one constructor. It takes a
+   `GuardDecision` and throws on `DENY`. `runAggregateSearch` and
+   `runEvidenceSearch` accept nothing else.
+
+2. **`BoundedQuery`** (in `mcp/transport.ts`) likewise. Its sole constructor
+   `boundedQuery(spl, bounds, guardStatus, intentId)` throws on `DENY` *and* on
+   empty SPL, and it is the only way to produce the type `runBoundedQuery`
+   accepts.
+
+So an unguarded execution is a **compile error**, not a code-review question.
+`HuntOrchestrator.execute()` is the only constructor of a `GuardedSearch` in the
+layer, and it re-checks `decision.status` rather than trusting a caller's claim
+that the guard was consulted.
+
+The regression tests for this live in `tests/threat-hunting/splunk-mcp-adapter.test.ts`:
+
+- `has no runRaw / search / executeAnyQuery method` — structural, over
+  `Object.getOwnPropertyNames`
+- `exposes exactly the bounded contract, and nothing more` — an allowlist of
+  every permitted member, so a *new* method fails the test
+- `refuses to mint a query from a DENIED guard decision`
+- `cannot be handed an unguarded search through the GuardedSearch path` — forges
+  `guardStatus: "DENY" as unknown as "ALLOW"` to prove the cast does not save it
+- `no MCP wire type escapes the adapter module` — asserts no `sid` or job
+  identifier appears in serialized output
+
+---
+
+## 4. Metadata before evidence (§6)
+
+Discovery is deliberately ordered metadata-only first:
+
+```
+discoverIndexes → discoverSourcetypes → profileFields → aggregates → evidence
+```
+
+A hunt never begins with raw-event retrieval. `discoveryIndexes` is **required
+and non-empty**: an empty default would make discovery silently return nothing,
+which reads as *"this estate has no indexes"* rather than *"you did not
+configure this"* — the confusion §10 exists to prevent. The constructor throws.
+
+`discoverSourcetypes("*")` is refused outright. No query carries `index=*`
+unless `QueryBudget.allowAllIndexes` explicitly permits it, and the tests assert
+that no `index=*` SPL ever reaches the transport under the default budget.
+
+### Coverage means something explicit (§9, §10)
+
+§10 forbids reporting `98% coverage` without knowing the population. So coverage
+is never a bare number:
+
+```ts
+export interface FieldCoverageDetail {
+  field: string
+  coverage: number            // presentCount / population
+  presentCount?: number       // the numerator, when the backend gave one
+  population?: number         // the denominator — the point of the exercise
+  coverageMeasured: boolean   // did a real denominator produce this?
+  overSeconds: number         // the window it was measured over
+}
+```
+
+When the backend supplies neither count, the field is reported with
+`coverage: 0` **and** `coverageMeasured: false`, which says "not measured" —
+never a fabricated fraction, and never a smooth zero that reads as a real
+measurement.
+
+---
+
+## 5. Cost telemetry: unknown is not zero (§13)
+
+§13: *"Do NOT invent byte-scan estimates when unavailable. Represent unknown
+cost as unknown."*
+
+Every execution-metadata field is optional, and **absent means UNKNOWN**:
+
+```ts
+execution?: {
+  scannedBytes?: number   // only when the backend reported it
+  totalRows?: number
+  backendStatus?: "success" | "partial" | "failed" | "unknown"
+  warnings?: readonly string[]
+}
+```
+
+A backend that does not report bytes scanned leaves `scannedBytes` out entirely.
+`QueryLedger.totalScannedBytes()` therefore cannot silently count an unmeasured
+query as free — which matters, because "0 bytes scanned" and "not measured" are
+two different statements to an investigator, and only one of them is true.
+
+The distinction is asserted in `leaves scannedBytes absent when the backend did
+not report it`.
+
+---
+
+## 6. The ledgers (§14, §15, §27)
+
+### QueryLedger
+
+Every attempt produces a record carrying the query id, hypothesis id, intent,
+generated SPL, guard decision, execution status, timing, result summary, cost
+metadata where available, and a timestamp.
+
+**A failed MCP call still leaves an auditable record.** Execution is wrapped, so
+`error` and `cancelled` are recorded with the adapter's normalized category:
+
+| state | meaning |
+|---|---|
+| `not-run` | the guard refused it; nothing was attempted |
+| `pending` | announced, execution outcome not yet known |
+| `ok` | executed and returned |
+| `error` | executed and failed — carries `failure.category` |
+| `rewritten` | the guard narrowed the SPL; `executedSPL` differs |
+| `cancelled` | stopped (§17) — neither success nor failure |
+
+`pending` exists because the record is appended when the **guard** decides, and
+the outcome is not known until later. A record that claimed `ok` at announcement
+would already be wrong if the search then failed. This was a real defect found
+during integration, not a hypothetical: see §8 below.
+
+The ledger is **append-only**, with exactly one exception — `complete()` finishes
+an announced attempt. The exception is principled: evidence must not be editable
+after the fact, but a query record is a log of an *attempt* whose outcome is
+unknown at announcement. The patch is restricted to execution fields, and a
+second `complete()` is a no-op rather than an overwrite, so a late-arriving
+result cannot silently replace a recorded outcome.
+
+### EvidenceLedger
+
+Findings preserve live provenance (§15):
+
+```ts
+provenance: live(`${splunk.sourceId}#${candidate.id}`, 1, observedAt)
+```
+
+For the MCP adapter, `sourceId` is `splunk-mcp:<transport.serverId>`, so a
+report can name **which server** the evidence came from. Live facts are stored
+as structured entries with stance, confidence, supporting values, sample
+references and a finding string carrying the window — never as free-form model
+text.
+
+---
+
+## 7. Failure model and secrets (§16, §19)
+
+Six normalized classes, plus two:
+
+```
+auth · connection · timeout · rejected · execution · malformed · cancelled · unknown
+```
+
+`unknown` exists so an unclassifiable error is **never** silently filed as
+`execution` — that would tell the loop a query ran and failed when we do not know
+that, and the loop would escalate a stage for the wrong reason.
+
+`recoverable` encodes the one bit the hunt loop branches on, and it is a
+judgement about the **hunt**, not the network: `auth` is not recoverable (the
+credential will still be wrong), `timeout` is (narrow and retry), `malformed` is
+not (the same query produces the same garbage).
+
+Classification checks `AbortError` **first**, because the MCP SDK raises it for
+both a timeout and a caller cancellation, and those need different handling. With
+no caller-abort flag, an abort is treated as a **recoverable timeout** — the safe
+default for a hunt that could retry.
+
+### Secrets never reach a ledger
+
+`scrubMessage` strips six credential shapes before anything is stored: an
+`Authorization` header (whole value, scheme included), a scheme-prefixed
+credential, a labelled assignment (`token=`/`password=`/`session_key=`), a
+JWT-shaped run (Splunk session keys are frequently JWTs whose `.` separators
+defeat a plain base64 class), a bare long opaque run, and a URL-embedded
+credential.
+
+In practice there is a stronger guarantee for classified failures: the adapter
+replaces the backend's prose with its **own normalized message**, so the raw
+response never reaches the ledger at all — redacted or otherwise.
+
+Nothing logs a Splunk token, session credential, cookie, or Authorization
+header, and raw enterprise event payloads are not logged by default.
+
+---
+
+## 8. Defects found while integrating
+
+Recorded because they were found by *driving* the adapter, and a contract test
+would not have caught either.
+
+**Every successful query was logged as `pending` forever.** `#recordQuery` mints
+its own record id (`query-<candidate>-<n>`, so two rounds over the same candidate
+stay distinguishable) and returns it — but the call site discarded the return
+value, and every completion passed `candidate.id`, a different string. Since
+`complete()` is a no-op on a miss, the ledger reported every attempt as
+unfinished while the hunt itself ran perfectly. Fixed by threading the minted id
+through.
+
+**A failed execution would have been logged as `ok`.** `#recordQuery` originally
+wrote `executionStatus: "ok"` *before* the search ran. Fixed by introducing
+`pending`.
+
+Both are the same lesson: a ledger that is written in the wrong order, or
+addressed by the wrong key, fails **silently** — and a silent failure in an audit
+trail is worse than no audit trail, because it is trusted.
+
+---
+
+## 9. What is NOT verified
+
+Stated plainly, because §27 requires it and because the gap is the useful part:
+
+- **No live Splunk server was contacted.** All 69 TH6A adapter tests are
+  offline. The §24 smoke test was skipped — no credentials, no configuration, no
+  server.
+- **The MCP wire format is described, not observed.** The adapter is correct
+  against the transport contract; whether a given MCP server's real payloads
+  parse is unknown until one is run.
+- **The generic-search hazard is contained, not eliminated.** A `BoundedQuery`
+  still eventually reaches a generic search tool, because that is the only
+  primitive MCP offers. The containment is the type narrowing and the guard, not
+  the absence of the capability.
+- **Cost estimation is whatever the backend reports.** No estimation is
+  invented; where a backend reports nothing, the ledger says unknown.
+
+---
+
+## 10. Test inventory
+
+| File | Tests | Covers |
+|---|---|---|
+| `splunk-mcp-adapter.test.ts` | 40 | the contract in isolation (§22, §23) |
+| `live-adapter-integration.test.ts` | 29 | the real hunt loop (§14, §15, §17, §18) |
+
+Neither requires network access or credentials.
+
+Run them with:
+
+```sh
+npm run typecheck
+npm test
+```
+
+The suite stands at **231 tests, 0 failures**, against a pre-TH6A baseline of
+162. No existing test was weakened to accommodate the adapter.

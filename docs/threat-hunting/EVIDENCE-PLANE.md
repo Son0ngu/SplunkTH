@@ -136,5 +136,27 @@ preserve, because the offline loop depends on them:
    verification ladder; an adapter that omits samples silently degrades every
    mapping it produces.
 
-Not implemented. The offline loop is proven; live integration is a separate
-milestone and is explicitly out of scope for this one.
+**Implemented in TH6A.** `SplunkMCPProvider` now satisfies this interface, and
+both requirements above are met: coverage is carried with its explicit
+denominator (`FieldCoverageDetail.coverageMeasured`), and sample values reach the
+verification ladder unchanged. See [MCP-ADAPTER.md](MCP-ADAPTER.md) for the
+transport boundary, the QueryGuard-before-execution proof, the ledger
+integration, and the failure model.
+
+Two properties of this plane that the adapter had to earn rather than inherit:
+
+- **The guard is upstream of the adapter, not inside it.** A live query reaches
+  the transport only inside a `BoundedQuery`, whose sole constructor throws on a
+  `DENY`. Unguarded execution is a compile error.
+- **Budget beats capability.** The transport receives the *harness's* bounds. If
+  the server would accept a larger query, the harness still refuses it (§5).
+
+### Live status
+
+**Offline-tested, not live-verified.** Every adapter response is scripted; no
+Splunk server was contacted, because none is configured and no credentials
+exist. §24's smoke test was skipped, not passed. Do not read this section as
+evidence that the integration works against a real estate — it is evidence that
+it is *correct against the described contract*, which is a different and weaker
+claim.
+
