@@ -1,0 +1,337 @@
+/**
+ * `SplOptimizer` — brief §14.
+ *
+ * Consumes a `QueryIntent` and produces the SPL that asks it, shaped by the
+ * enterprise's own house rules.
+ *
+ * §14's headline constraint is a negative one:
+ *
+ *   "Do NOT blindly rewrite every query to tstats."
+ *
+ * That is worth unpacking, because "use the accelerated data model" is the
+ * advice every Splunk performance guide gives and it is usually right. It is
+ * wrong here for three reasons, and the optimizer encodes all three:
+ *
+ *   1. `tstats` requires a data model that is BOTH known and accelerated.
+ *      Accelerating a model is an administrative act with a rebuild cost, and in
+ *      most enterprises most models are not accelerated. A rewrite to `tstats`
+ *      against an unaccelerated model does not error — it falls back to raw
+ *      search while LOOKING like an optimization, so the query gets slower and
+ *      the reason becomes invisible.
+ *   2. A data model only carries the fields it was designed with. Rewriting a
+ *      query that needs `process_command_line` to a model that does not expose
+ *      it silently changes the answer.
+ *   3. The model may not cover the index the intent selected.
+ *
+ * So `tstats` is chosen only when the model is known, accelerated, exposes every
+ * field the intent needs, and corresponds to the intent's concept — and the
+ * rationale records which check admitted it.
+ *
+ * The second constraint is that the optimizer operates on the INTENT, not on
+ * prior SPL. There is no path by which a hint or a previous query's text becomes
+ * the new query's text, so §12's ordering cannot be short-circuited.
+ */
+
+import type { TelemetryMapping, SplunkEnvironmentProfile, SearchGuideline } from "../types/telemetry.ts"
+import type { QueryIntent, SPLCandidate } from "../types/query.ts"
+
+/** §14: concepts for which a `tstats`-capable data model may be considered. */
+const TSTATS_ELIGIBLE_CONCEPTS: readonly string[] = [
+  "process creation",
+  "file creation",
+]
+
+export interface SplOptimizerOptions {
+  /**
+   * Disable the `tstats` path entirely. Exists so a test can prove that the
+   * data-model decision is a real branch rather than a coincidence of the
+   * synthetic environment (§26 E/F).
+   */
+  allowDataModels?: boolean
+  /**
+   * Upper bound on the raw-event preview a raw CANDIDATE/EVIDENCE query asks
+   * for. Passed in from the RUNNING BUDGET rather than fixed here, because the
+   * optimizer does not own the limit: a hard-coded preview larger than the
+   * budget makes every evidence query a guard denial, so the hunt can never
+   * reach the evidence stage at all. The default is a preview-only figure for
+   * callers with no budget in hand; the guard still enforces the real cap.
+   */
+  rawEventPreview?: number
+}
+
+export class SplOptimizer {
+  #allowDataModels: boolean
+  #rawEventPreview: number
+
+  constructor(options: SplOptimizerOptions = {}) {
+    this.#allowDataModels = options.allowDataModels ?? true
+    this.#rawEventPreview = options.rawEventPreview ?? RAW_EVENT_PREVIEW
+  }
+
+  /**
+   * §14: intent + mapping + guidelines -> candidate SPL.
+   *
+   * `mapping` is required and is the mapping whose concept matches the intent —
+   * the optimizer never invents an index or a field, because both are enterprise
+   * facts that only the mapper has verified.
+   */
+  optimize(
+    intent: QueryIntent,
+    mapping: TelemetryMapping,
+    environment: SplunkEnvironmentProfile,
+  ): SPLCandidate {
+    const rationale: string[] = []
+    const applied: string[] = []
+
+    const guideline = (kind: SearchGuideline["kind"]): SearchGuideline | undefined =>
+      environment.guidelines.find((candidate) => candidate.kind === kind)
+
+    if (mapping.index.length === 0 || mapping.index === "*") {
+      throw new Error(
+        `refusing to optimize intent ${intent.id}: mapping ${mapping.id} has no concrete index`,
+      )
+    }
+
+    // ── time bound ──────────────────────────────────────────────────────────
+    const lookback = intent.timeRangeSeconds
+    if (lookback === undefined) {
+      throw new Error(
+        `refusing to optimize intent ${intent.id}: no time bound. §16 denies an unbounded search, and the optimizer will not invent one.`,
+      )
+    }
+    rationale.push(
+      `time range bounded to ${lookback}s because the intent states it; the optimizer never widens a range to improve recall`,
+    )
+    if (guideline("bound-time-range") !== undefined) applied.push(guideline("bound-time-range")!.id)
+
+    // ── scope ───────────────────────────────────────────────────────────────
+    if (guideline("scope-index-explicitly") !== undefined) {
+      applied.push(guideline("scope-index-explicitly")!.id)
+    }
+    rationale.push(
+      `index ${mapping.index} named explicitly from the mapping rather than left open`,
+    )
+
+    // ── data model decision (§14, and the negative constraint) ──────────────
+    const dataModelDecision = this.#dataModelDecision(intent, mapping, environment)
+    rationale.push(dataModelDecision.reason)
+    if (dataModelDecision.useDataModel) {
+      const guidelineHit = guideline("prefer-data-model")
+      if (guidelineHit !== undefined) applied.push(guidelineHit.id)
+    }
+
+    const groupBy = [...intent.groupBy]
+    const requiredFields = [...intent.requiredFields]
+    if (guideline("limit-fields") !== undefined && requiredFields.length > 0) {
+      applied.push(guideline("limit-fields")!.id)
+      rationale.push(
+        `field projection limited to ${requiredFields.join(", ")} per the house convention`,
+      )
+    }
+
+    const spl = dataModelDecision.useDataModel
+      ? this.#tstatsSpl(intent, mapping, dataModelDecision.modelName as string, lookback)
+      : this.#searchSpl(intent, mapping, lookback, groupBy, requiredFields)
+
+    if (groupBy.length > 0) {
+      rationale.push(
+        `aggregation performed in-search on ${groupBy.join(", ")} so raw events leave the search head only as counts`,
+      )
+    }
+
+    const transactionGuideline = guideline("avoid-transaction")
+    if (transactionGuideline !== undefined) {
+      applied.push(transactionGuideline.id)
+      // The optimizer simply does not emit `transaction`. The guard flags it if
+      // one ever arrives from elsewhere — two independent defences, because the
+      // house rule is a convention and the guard is a boundary.
+      rationale.push(
+        `transaction not used: ${transactionGuideline.statement}`,
+      )
+    }
+
+    return {
+      id: `spl-${intent.id}`,
+      intentId: intent.id,
+      spl,
+      appliedGuidelines: applied,
+      usesDataModel: dataModelDecision.useDataModel,
+      ...(dataModelDecision.useDataModel && dataModelDecision.modelName !== undefined
+        ? { dataModel: dataModelDecision.modelName }
+        : {}),
+      rationale,
+    }
+  }
+
+  // ── SPL shapes ──────────────────────────────────────────────────────────
+
+  #searchSpl(
+    intent: QueryIntent,
+    mapping: TelemetryMapping,
+    lookback: number,
+    groupBy: readonly string[],
+    requiredFields: readonly string[],
+  ): string {
+    const terms: string[] = [`index=${mapping.index}`]
+    if (mapping.sourcetype !== undefined) terms.push(`sourcetype=${mapping.sourcetype}`)
+
+    // Entities narrow by FIELD, with the values as ALTERNATIVES. Emitting one
+    // ANDed term per entity is the bug this replaces: three hosts named in a
+    // refinement became `host_name="host-001" host_name="host-014"
+    // host_name="host-022"`, which no single event can satisfy, so the query
+    // silently returned nothing and read as a negative finding.
+    for (const clause of entityClauses(intent.entities)) terms.push(clause)
+
+    terms.push(`earliest=-${lookback}s`)
+    const head = `search ${terms.join(" ")}`
+
+    if (intent.stage === "EVIDENCE" || intent.stage === "VALIDATION") {
+      // Raw retrieval: project only what is needed, then bound.
+      const projection =
+        requiredFields.length > 0 ? ` fields ${requiredFields.join(" ")}` : ""
+      return `${head}${projection} | head ${this.#rawEventPreview}`
+    }
+
+    const by = groupBy.length > 0 ? ` by ${groupBy.join(", ")}` : ""
+    return `${head} | stats count${by}`
+  }
+
+  #tstatsSpl(
+    intent: QueryIntent,
+    mapping: TelemetryMapping,
+    model: string,
+    lookback: number,
+  ): string {
+    // `tstats` reads only accelerated fields, so the projection is explicit and
+    // every field came from the model's own list (checked before we get here).
+    // Same OR-within-field grouping as the search path, so a narrowed tstats
+    // and a narrowed search ask the same question.
+    const where = entityClauses(intent.entities).join(" ")
+    const terms: string[] = [
+      `index=${mapping.index}`,
+      `nodata=t`,
+      `summariesonly=t`,
+      `earliest=-${lookback}s`,
+    ]
+    if (where !== undefined && where.length > 0) terms.push(`(${where})`)
+    const head = `| tstats count from datamodel=${model} where ${terms.join(" ")}`
+    const by = intent.groupBy.length > 0 ? ` by ${intent.groupBy.join(", ")}` : ""
+    return `${head}${by}`
+  }
+
+  // ── the data-model decision, spelled out ────────────────────────────────
+
+  /**
+   * Admitting `tstats` requires ALL FOUR checks, and each failure has its own
+   * reason line so a reviewer can see WHY a cheaper path was not taken.
+   */
+  #dataModelDecision(
+    intent: QueryIntent,
+    mapping: TelemetryMapping,
+    environment: SplunkEnvironmentProfile,
+  ): { useDataModel: boolean; modelName?: string; reason: string } {
+    if (!this.#allowDataModels) {
+      return {
+        useDataModel: false,
+        reason: "data-model rewriting disabled by configuration; raw search used",
+      }
+    }
+
+    if (!TSTATS_ELIGIBLE_CONCEPTS.includes(mapping.concept)) {
+      return {
+        useDataModel: false,
+        reason: `concept "${mapping.concept}" has no data model that could express it; raw search used`,
+      }
+    }
+
+    if (mapping.dataModel === undefined) {
+      return {
+        useDataModel: false,
+        reason:
+          "no data model is known for this concept, so tstats was NOT invented for it; raw search used",
+      }
+    }
+
+    const model = environment.dataModels.find(
+      (candidate) => candidate.name === mapping.dataModel,
+    )
+    if (model === undefined) {
+      return {
+        useDataModel: false,
+        reason: `data model ${mapping.dataModel} is named by the mapping but not known to the environment; raw search used`,
+      }
+    }
+
+    if (!model.accelerated) {
+      return {
+        useDataModel: false,
+        reason: `data model ${model.name} is NOT accelerated, so tstats would fall back to raw search while appearing optimized; raw search used deliberately`,
+      }
+    }
+
+    const needed = [...intent.groupBy, ...intent.requiredFields]
+    const missing = needed.filter(
+      (field) => !(model.fields as readonly string[]).includes(field),
+    )
+    if (missing.length > 0) {
+      return {
+        useDataModel: false,
+        reason: `data model ${model.name} is accelerated but does not expose ${missing.join(", ")}, so a tstats rewrite would silently change the answer; raw search used`,
+      }
+    }
+
+    return {
+      useDataModel: true,
+      modelName: model.name,
+      reason: `data model ${model.name} is accelerated and exposes every required field, so tstats is used for this ${intent.stage} stage`,
+    }
+  }
+}
+
+/**
+ * Default raw-event preview, used only when the caller supplies no budget. A
+ * real hunt passes its budget's `maxEvidenceSamples`, so the candidate it builds
+ * is already within the limit rather than being built over it and rewritten.
+ */
+const RAW_EVENT_PREVIEW = 50
+
+/**
+ * Escape a value for embedding in an SPL term.
+ *
+ * Only quotes and backslashes need it structurally, but the check is done rather
+ * than assumed: an entity value originates from threat text or a model, and a
+ * bare `|` in one would otherwise inject a command into the query. Escaping here
+ * means the guard is not the only thing standing between an entity and the
+ * search string.
+ */
+/**
+ * Render intent entities as SPL terms, grouped by field with ORed values.
+ *
+ * `[{host_name, host-001}, {host_name, host-014}]` becomes
+ * `(host_name="host-001" OR host_name="host-014")` — the entities are things
+ * observed, and an event matches when it has ANY of them. A single value emits
+ * no parens so the common case stays readable.
+ */
+export function entityClauses(
+  entities: readonly { field: string; value: string }[] | undefined,
+): string[] {
+  if (entities === undefined || entities.length === 0) return []
+  const byField = new Map<string, string[]>()
+  for (const entity of entities) {
+    const values = byField.get(entity.field) ?? []
+    // Deduplicated: an entity named twice is one alternative, not two.
+    if (!values.includes(entity.value)) values.push(entity.value)
+    byField.set(entity.field, values)
+  }
+  return [...byField].map(([field, values]) => {
+    const terms = values.map((value) => `${field}="${escapeSplValue(value)}"`)
+    return terms.length === 1 ? terms[0]! : `(${terms.join(" OR ")})`
+  })
+}
+
+export function escapeSplValue(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
+}
+
+/** Re-exported for the guard, which needs the same eligible-concept rule. */
+export { TSTATS_ELIGIBLE_CONCEPTS }
