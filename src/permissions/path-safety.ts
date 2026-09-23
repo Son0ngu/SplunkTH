@@ -15,6 +15,7 @@ import type {
   RequestedResourceAccess,
   ResourceAccess,
 } from "../types/permission.ts"
+import { analyseSpl } from "./spl-risk.ts"
 
 export class CanonicalizationError extends Error {
   override readonly name = "CanonicalizationError"
@@ -281,16 +282,60 @@ export function isWriteInsideWorkspace(
 }
 
 /** Canonicalize every filesystem resource; process resources pass through. */
+/**
+ * CANONICALIZE a declared resource set.
+ *
+ * Two different jobs happen here, and the difference is the point. A filesystem
+ * resource is canonicalized against the REAL FILESYSTEM — paths are resolved,
+ * symlinks followed, missing ancestors reconstructed. A Splunk resource is
+ * canonicalized against the QUERY TEXT — its risk flags are derived by scanning
+ * the SPL rather than read from the planner's own declaration.
+ *
+ * Neither adapter is trusted to describe the resolved result of its own request.
+ */
 export function canonicalizeResources(
   resources: readonly RequestedResourceAccess[],
   workingDirectory: string,
 ): ResourceAccess[] {
-  return resources.map((resource) => {
-    if (resource.kind !== "filesystem") return resource
-    return canonicalizeFileAccess(
-      resource.requestedPath,
-      resource.operation,
-      workingDirectory,
-    )
+  return resources.map((resource): ResourceAccess => {
+    if (resource.kind === "filesystem") {
+      return canonicalizeFileAccess(
+        resource.requestedPath,
+        resource.operation,
+        workingDirectory,
+      )
+    }
+    if (resource.kind === "splunk-search") {
+      // Parse the query; the planner does not get to assert its own risk.
+      const analysis =
+        resource.spl === undefined
+          ? undefined
+          : analyseSpl(resource.spl, resource.operation)
+      return {
+        kind: "splunk-search",
+        operation: resource.operation,
+        indexes: [...resource.indexes],
+        ...(resource.sourcetypes !== undefined
+          ? { sourcetypes: [...resource.sourcetypes] }
+          : {}),
+        ...(resource.lookbackSeconds !== undefined
+          ? { lookbackSeconds: resource.lookbackSeconds }
+          : {}),
+        // Derived, never declared. A request with no SPL (a `metadata`
+        // discovery) carries no expensive constructs by construction.
+        usesAllIndexes: analysis?.usesAllIndexes ?? false,
+        usesTransaction: analysis?.usesTransaction ?? false,
+        usesJoin: analysis?.usesJoin ?? false,
+        usesMap: analysis?.usesMap ?? false,
+        rawEventRequest: resource.operation === "evidence",
+        ...(resource.maxRawEvents !== undefined
+          ? { maxRawEvents: resource.maxRawEvents }
+          : {}),
+        ...(resource.maxResultRows !== undefined
+          ? { maxResultRows: resource.maxResultRows }
+          : {}),
+      }
+    }
+    return resource
   })
 }

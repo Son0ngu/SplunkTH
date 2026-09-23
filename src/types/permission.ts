@@ -61,7 +61,82 @@ export interface ProcessResourceAccess {
   operation: "execute"
 }
 
-export type ResourceAccess = FileResourceAccess | ProcessResourceAccess
+export type ResourceAccess = FileResourceAccess | ProcessResourceAccess | SplunkResourceAccess
+
+// ── §5.1 splunk-domain resource access ──────────────────────────────────────
+
+/**
+ * A SPLUNK SEARCH as a permission resource.
+ *
+ * Added for the threat-hunting specialisation (§18 of its brief): a hunt
+ * operation is not a file and not a process, and forcing it into either would
+ * have made the filesystem boundary a lie. This is a NEW KIND rather than a
+ * widening of `FileResourceAccess`, so no existing constraint, rule or test
+ * changes meaning — the workspace write boundary simply does not apply to it,
+ * and a search can never be mistaken for one.
+ *
+ * The `requested*` half of the split is preserved exactly as for files: an
+ * adapter declares WHAT it wants to search, and the coordinator fills in the
+ * resolved facts. A tool cannot nominate its own cost, row count or index set.
+ */
+export interface SplunkResourceAccess {
+  kind: "splunk-search"
+  /** The KIND of search authority being requested (§16 of the brief). */
+  operation: SplunkSearchOperation
+  /**
+   * Indexes the search will touch. `["*"]` is a distinct, explicit value —
+   * it is not "unset", and it is not equivalent to any real index.
+   */
+  indexes: readonly string[]
+  /** Sourcetypes the search will touch, when the planner narrowed them. */
+  sourcetypes?: readonly string[]
+  /** Bounded lookback in seconds. `undefined` means UNBOUNDED, not "default". */
+  lookbackSeconds?: number
+  /**
+   * COORDINATOR-OWNED. Computed from the candidate SPL, never taken from the
+   * adapter — see `RequestedSplunkAccess`. These are what policy is judged on.
+   */
+  usesTransaction: boolean
+  usesJoin: boolean
+  usesMap: boolean
+  usesAllIndexes: boolean
+  rawEventRequest: boolean
+  /** Requested raw-event samples; only meaningful when `rawEventRequest`. */
+  maxRawEvents?: number
+  /** Requested result rows. */
+  maxResultRows?: number
+}
+
+/**
+ * `metadata`  — schema/coverage discovery. Reads no events.
+ * `aggregate` — counts, distributions, top entities. Reads events, returns few rows.
+ * `evidence`  — bounded raw-event retrieval for human review.
+ */
+export type SplunkSearchOperation = "metadata" | "aggregate" | "evidence"
+
+export interface RequestedSplunkAccess {
+  kind: "splunk-search"
+  operation: SplunkSearchOperation
+  indexes: readonly string[]
+  sourcetypes?: readonly string[]
+  lookbackSeconds?: number
+  /**
+   * The SPL the planner intends to run. The coordinator PARSES this to derive
+   * `usesTransaction` / `usesAllIndexes` / the rest — those flags are evidence
+   * about the query, not claims by the planner, so the planner cannot assert
+   * `usesAllIndexes: false` over a query that contains `index=*`.
+   *
+   * Present only for the `aggregate` and `evidence` operations; a `metadata`
+   * request runs fixed commands and carries none.
+   */
+  spl?: string
+  maxRawEvents?: number
+  maxResultRows?: number
+}
+
+export type ResourceAccessAll =
+  | ResourceAccess
+  | SplunkResourceAccess
 
 /**
  * A resource as DECLARED by a tool adapter, before canonicalization.
@@ -78,7 +153,19 @@ export interface RequestedFileAccess {
   requestedPath: string
 }
 
-export type RequestedResourceAccess = RequestedFileAccess | ProcessResourceAccess
+export type RequestedResourceAccess =
+  | RequestedFileAccess
+  | ProcessResourceAccess
+  | RequestedSplunkAccess
+
+/** What an adapter returns: declared resources, not yet canonicalized. */
+export interface RequestedPermissionFacts {
+  toolName: string
+  readOnly: boolean
+  resources: readonly RequestedResourceAccess[]
+  command?: CommandFacts
+  scope?: string
+}
 
 /**
  * ⭐ The EXISTENCE of a path does NOT imply mutation.
