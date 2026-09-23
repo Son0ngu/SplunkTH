@@ -27,8 +27,9 @@ import type { EnterpriseKnowledge, SplunkEnvironmentProfile, TelemetryMappingRes
 import { isMappingUsable } from "./types/telemetry.ts"
 
 import type { KnowledgeProvider } from "./knowledge/knowledge-provider.ts"
-import type { SplunkProvider, GuardedSearch } from "./splunk/splunk-provider.ts"
+import type { SplunkProvider, GuardedSearch, SearchResultMeta } from "./splunk/splunk-provider.ts"
 import { guardedSearch } from "./splunk/splunk-provider.ts"
+import { HuntCancelledError, McpTransportError, scrubMessage } from "./splunk/mcp/errors.ts"
 import { ThreatInterpreter } from "./planning/threat-interpreter.ts"
 import { HypothesisBuilder } from "./planning/hypothesis-builder.ts"
 import { TelemetryMapper } from "./planning/telemetry-mapper.ts"
@@ -231,7 +232,13 @@ export class HuntOrchestrator {
       })
 
       const decision = this.guard.evaluate(candidate, intent, this.#budget, environment)
-      this.#recordQuery(hypothesis, intent, candidate, decision)
+      // §14: the id the ledger MINTED, not the candidate's. `#recordQuery` names
+      // the record `query-<candidate>-<n>` so two rounds over the same candidate
+      // stay distinguishable, and passing `candidate.id` to `complete` would
+      // address a record that does not exist — silently, because `complete` is a
+      // no-op on a miss. Every attempt would then sit at `pending` forever while
+      // the hunt ran perfectly.
+      const queryId = this.#recordQuery(hypothesis, intent, candidate, decision)
       trace.push({
         step: `guard[${round}]`,
         detail: `${decision.status}${decision.reasons.length > 0 ? ` — ${decision.reasons.map((reason) => reason.code).join(", ")}` : ""}${decision.rewrittenSpl !== undefined ? ` | rewritten: ${decision.rewrittenSpl}` : ""}`,
@@ -254,23 +261,36 @@ export class HuntOrchestrator {
       const search = this.execute(candidate, decision, intent)
       const spl = search.spl
 
-      if (intent.stage === "EVIDENCE" || intent.stage === "VALIDATION") {
-        const raw = await this.#splunk.runEvidenceSearch(search)
-        lastEvidence = this.reducer.reduceEvidence(raw, this.#budget, {
-          queryId: candidate.id,
-          hypothesisId: hypothesis.id,
-          lookbackSeconds: intent.timeRangeSeconds ?? 0,
-        })
-      } else {
-        const aggregate = await this.#splunk.runAggregateSearch(search)
-        lastEvidence = this.reducer.reduceAggregate(aggregate, this.#budget, {
-          queryId: candidate.id,
-          hypothesisId: hypothesis.id,
-          lookbackSeconds: intent.timeRangeSeconds ?? 0,
-        })
+      // §14/§16/§17: the execution attempt is wrapped, so a FAILED or CANCELLED
+      // live call still leaves an auditable record. Without this the ledger
+      // would show the query as merely "ok" and the failure would exist only in
+      // whatever the caller happened to catch.
+      let raw: Awaited<ReturnType<SplunkProvider["runAggregateSearch"]>> | undefined
+      try {
+        if (intent.stage === "EVIDENCE" || intent.stage === "VALIDATION") {
+          const evidenceResult = await this.#splunk.runEvidenceSearch(search)
+          lastEvidence = this.reducer.reduceEvidence(evidenceResult, this.#budget, {
+            queryId: candidate.id,
+            hypothesisId: hypothesis.id,
+            lookbackSeconds: intent.timeRangeSeconds ?? 0,
+          })
+          this.#recordExecution(queryId, spl, lastEvidence, evidenceResult.meta)
+        } else {
+          const aggregate = await this.#splunk.runAggregateSearch(search)
+          raw = aggregate
+          lastEvidence = this.reducer.reduceAggregate(aggregate, this.#budget, {
+            queryId: candidate.id,
+            hypothesisId: hypothesis.id,
+            lookbackSeconds: intent.timeRangeSeconds ?? 0,
+          })
+          this.#recordExecution(queryId, spl, lastEvidence, aggregate.meta)
+        }
+      } catch (error) {
+        // §14: "A failed MCP call must still leave an auditable record."
+        this.#recordExecutionFailure(queryId, spl, error)
+        throw error
       }
-
-      this.#recordExecution(candidate.id, spl, lastEvidence)
+      void raw
 
       trace.push({
         step: `execute[${round}]`,
@@ -538,29 +558,100 @@ export class HuntOrchestrator {
     intent: QueryIntent,
     candidate: SPLCandidate,
     decision: GuardDecision,
-  ): void {
+  ): string {
+    const id = `query-${candidate.id}-${this.queryLedger.all().length}`
     const record: QueryRecord = {
-      id: `query-${candidate.id}-${this.queryLedger.all().length}`,
+      id,
       hypothesisId: hypothesis.id,
       intentId: intent.id,
       stage: intent.stage,
       intent,
       generatedSPL: candidate.spl,
       guardDecision: decision,
-      executionStatus: decision.status === "DENY" ? "not-run" : "ok",
+      // §14: the record is appended BEFORE the search runs, so its status at
+      // this moment is `pending`, not `ok`. Recording `ok` here would mean a
+      // query that then failed was already logged as successful — the ledger
+      // would contradict the failure the caller saw.
+      executionStatus: decision.status === "DENY" ? "not-run" : "pending",
       ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
       timestamp: new Date().toISOString(),
     }
     this.queryLedger.append(record)
+    return id
   }
 
-  #recordExecution(queryId: string, spl: string, evidence: ReducedEvidence): void {
-    void queryId
-    void spl
-    void evidence
-    // Execution metadata is folded into the query record at write time; the
-    // ledger is append-only, so this hook exists for a future persistence layer
-    // without changing the record shape today.
+  /**
+   * §14: fold the PROVIDER's execution metadata into the ledger record.
+   *
+   * `meta` is the live adapter's `SearchResultMeta`, so whatever the backend
+   * actually reported — elapsed time, bytes scanned — reaches the ledger. §13's
+   * rule holds throughout: a field the backend did not report stays ABSENT
+   * rather than becoming a zero, so `totalScannedBytes()` cannot silently count
+   * an unmeasured query as free.
+   */
+  #recordExecution(
+    queryId: string,
+    spl: string,
+    evidence: ReducedEvidence,
+    meta?: SearchResultMeta,
+  ): void {
+    this.queryLedger.complete?.(queryId, {
+      executionStatus: "ok",
+      executedSPL: spl,
+      resultSummary: {
+        totalEvents: evidence.totalEvents,
+        returnedRows: evidence.returnedRows,
+        ...(meta?.elapsedMs !== undefined ? { elapsedMs: meta.elapsedMs } : {}),
+      },
+      ...(meta?.scannedBytes !== undefined
+        ? { costEstimate: { scannedBytes: meta.scannedBytes } }
+        : {}),
+      execution: {
+        // §13: assigned only when reported. An absent `scannedBytes` is unknown
+        // cost, which is a different statement from zero cost.
+        ...(meta?.scannedBytes !== undefined ? { scannedBytes: meta.scannedBytes } : {}),
+        totalRows: evidence.totalEvents,
+        backendStatus: "success",
+      },
+    })
+  }
+
+  /**
+   * §14, §16, §17: record a failed or cancelled attempt.
+   *
+   * "A failed MCP call must still leave an auditable record." The category comes
+   * from the adapter's normalized vocabulary when the provider exposes one, so
+   * the ledger says WHY without anyone parsing prose — and the message is the
+   * adapter's already-scrubbed message (§19).
+   */
+  #recordExecutionFailure(queryId: string, spl: string, error: unknown): void {
+    const cancelled = error instanceof HuntCancelledError
+    const adapter = this.#splunk as {
+      lastErrorCategory?: string
+    }
+    const category = cancelled
+      ? "cancelled"
+      : typeof adapter.lastErrorCategory === "string"
+        ? adapter.lastErrorCategory
+        : "unknown"
+    const message =
+      error instanceof McpTransportError
+        ? error.message
+        : error instanceof Error
+          ? scrubMessage(error.message)
+          : "the query failed for an unrecognised reason"
+
+    this.queryLedger.complete?.(queryId, {
+      // §17: cancelled is its own state. It is neither a success nor a failure,
+      // and a hunt that was stopped must not read as a hunt that found nothing.
+      executionStatus: cancelled ? "cancelled" : "error",
+      executedSPL: spl,
+      failure: {
+        category,
+        recoverable: error instanceof McpTransportError ? error.recoverable : false,
+        message,
+      },
+    })
   }
 
   /**
