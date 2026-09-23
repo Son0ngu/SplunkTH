@@ -4,10 +4,17 @@ This document records what is **actually built and running**, as distinct from
 what the design documents in `design/` specify. Where the two differ, the
 difference is called out below rather than smoothed over.
 
-Scope: this is the **provider-independent generic harness core**. The Splunk
-threat-hunting specialization (MCP integration, query planning, detection
-building) is **not implemented** — that is a separate, later milestone and no
-Splunk domain code exists in this repository.
+Scope: this document covers the **provider-independent generic harness core**.
+The core is **closed** — no core file was modified to accommodate the domain work
+that followed it.
+
+The **Splunk threat-hunting specialization** (TH0–TH5) is now also implemented,
+as a separate vertical slice under `src/threat-hunting/`. It is documented in
+`docs/threat-hunting/` (ARCHITECTURE, KNOWLEDGE-PLANE, EVIDENCE-PLANE,
+QUERY-PIPELINE, SAFETY) rather than here, because its concerns — the two planes,
+the query pipeline, the guard — do not belong in a document about provider
+abstraction. **Live MCP integration remains unimplemented by design** (§28); the
+specialization runs entirely offline against deterministic fakes.
 
 ---
 
@@ -108,11 +115,24 @@ things hold it in place:
 
 ### Test suite
 
-93 tests across 12 files, all offline and deterministic. The central one is
-`tests/multi-turn.test.ts`: it drives `FakeProvider → AgentLoop → ToolRuntime →
-PermissionCoordinator → Read → tool_result → the NEXT provider request → final
-answer`, and asserts that the `tool_result` genuinely reaches the second request
-(not merely that a result was produced).
+162 tests across 21 files, all offline and deterministic. The figure splits as:
+
+| | tests | files |
+|---|---|---|
+| Generic harness core | 106 | 18 |
+| Threat-hunting specialization | 56 | 3 |
+
+The central core test is `tests/multi-turn.test.ts`: it drives `FakeProvider →
+AgentLoop → ToolRuntime → PermissionCoordinator → Read → tool_result → the NEXT
+provider request → final answer`, and asserts that the `tool_result` genuinely
+reaches the second request (not merely that a result was produced).
+
+The central domain test is `tests/threat-hunting/synthetic-hunt.test.ts`: the
+§25 offline end-to-end hunt, which drives a threat input through the whole
+lifecycle and asserts on **decisions** rather than on SPL text. The other two
+domain suites are `efficiency.test.ts` (§26 cases A–H) and `domain-model.test.ts`
+(provenance, the hypothesis lifecycle, mapping trust, stage escalation, the
+ledger, and the §21 null-result distinction).
 
 ---
 
@@ -264,17 +284,56 @@ These are real and deliberate; none is a placeholder pretending to be finished.
 
 6. **Live provider compatibility is UNVERIFIED.** See below.
 
+Threat-hunting specialization — gaps, all deliberate:
+
+7. **No live MCP.** Neither `NotebookLMKnowledgeProvider` nor
+   `SplunkMCPProvider` is implemented (§28). Both interfaces are written so the
+   adapters are drop-in and no consumer changes, but building them before the
+   offline loop was proven would have made the loop untestable. The two
+   requirements a real adapter must not lose are documented in
+   `docs/threat-hunting/EVIDENCE-PLANE.md`: coverage (not just existence) and
+   sample values, since both feed the §10 mismatch detection.
+
+8. **`ThreatInterpreter` is rule-based, not model-based.** It recognises the
+   patterns it was written for and reports an `uncertainty` note for everything
+   else rather than silently producing an empty behaviour. This is honest but
+   narrow: a threat description outside its vocabulary produces a thin
+   hypothesis. Replacing it with an LLM is a natural later step, and the
+   `ThreatBehavior` contract is where it would plug in.
+
+9. **`DetectionCandidate` is never deployed.** Its `status` is `candidate` and
+   nothing writes it to a detection store, by design (§22).
+
+10. **One synthetic enterprise.** The fixture describes a single small estate.
+    Scale-dependent behaviour — a hunt over hundreds of indexes, or a budget that
+    genuinely binds on volume — is therefore not exercised. The §26 G test works
+    around this by setting a tight budget, because the fixture has only nine
+    distinct rows and a budget-sized cap would never have bound.
+
 ---
 
 ## Milestone status
 
 | Milestone | Status | Note |
 |---|---|---|
-| M0 — scaffold, types, purity boundaries | **complete** | 93 offline tests green, strict typecheck clean |
+| M0 — scaffold, types, purity boundaries | **complete** | 162 offline tests green, strict typecheck clean |
 | M1 — FakeProvider + AgentLoop | **complete** | text and tool-call scripts, retries, transitions |
 | M2 — tool runtime + permissions | **complete** | Read/Write/Edit/Glob/Grep/Bash, fail-closed coordinator |
 | M3 — multi-turn lifecycle | **complete** | the deterministic end-to-end test passes |
 | M4 — DeepSeek adapter | **implemented, NOT verified live** | see below |
+
+The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
+
+| Milestone | Status | Note |
+|---|---|---|
+| TH0 — types, provenance, threat input | **complete** | §3, §4 |
+| TH1 — two planes: knowledge + evidence providers | **complete** | §7, §8, §10 |
+| TH2 — mapping, intent, planner, optimizer, guard | **complete** | §11–§16 |
+| TH3 — reducer, ledger, analyzer | **complete** | §19–§21 |
+| TH4 — detection builder + overlap analysis | **complete** | §22–§24 |
+| TH5 — synthetic E2E, efficiency tests, docs | **complete** | §25, §26, §30 |
+| Live NotebookLM MCP | **not started, by design** | §28 |
+| Live Splunk MCP | **not started, by design** | §28 |
 
 **M4 is deliberately not marked complete.** The adapter is written against the
 public DeepSeek API contract, verified from the official documentation rather

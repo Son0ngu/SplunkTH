@@ -1,0 +1,140 @@
+# The evidence plane
+
+> Authoritative. Answers **what exists in this enterprise, right now**, by
+> observing it. Overrides the knowledge plane for execution.
+
+Contract: `src/threat-hunting/splunk/splunk-provider.ts`
+Offline implementation: `src/threat-hunting/splunk/fake-splunk-provider.ts`
+Fixture it observes: `src/threat-hunting/splunk/synthetic-environment.ts`
+
+---
+
+## The contract
+
+```ts
+interface SplunkProvider {
+  discoverIndexes(): Promise<readonly LiveIndex[]>
+  discoverSourcetypes(): Promise<readonly LiveSourcetype[]>
+  profileFields(sourcetype: string, index: string): Promise<readonly LiveFieldProfile[]>
+  profileDataModels(): Promise<readonly LiveDataModelProfile[]>
+  runSearch(search: GuardedSearch): Promise<SearchResult>
+  runEvidenceSearch(search: GuardedSearch): Promise<SearchResult>
+  lookupExistingDetections(concepts: readonly string[]): Promise<readonly ExistingDetection[]>
+}
+```
+
+### There is deliberately no `search(spl: string)` (§8)
+
+§8 is explicit: "Do NOT implement a generic `search(spl: string)` as the
+model-facing capability." Two separate mechanisms enforce that:
+
+1. **`GuardedSearch` is the only search input type**, and the orchestrator's
+   `execute` is its only constructor. It throws on a `DENY` decision rather than
+   passing the query through.
+2. **The model-facing surface has no search tool at all.** §17's seven typed tools
+   do not include `splunk_search` or `run_any_spl`.
+
+So a query cannot reach this provider without having passed `QueryGuard` (§16),
+and the model cannot express one in the first place. The guard is outside the
+LLM — §16 requires that, and a structural guarantee is worth more than a
+prompt that says "please write efficient SPL".
+
+`runSearch` and `runEvidenceSearch` are separate because they are bounded
+differently: an aggregation returns counts, and an evidence search returns raw
+events under `maxRawEvents` / `maxEvidenceSamples`. Collapsing them would mean
+one of the two bounds is always wrong.
+
+---
+
+## Profile, not assumption
+
+`profileFields` returns, per field: whether it exists, its **coverage** across
+the sourcetype, and real sample values.
+
+Coverage is the field that earns its keep. `MIN_GROUPBY_COVERAGE = 0.5` is the
+floor below which a field is not usable for a GROUP BY — grouping on a field
+present in 12% of events produces a distribution that describes the field's
+sparsity, not the behaviour. The same field remains usable for **filtering**,
+where sparse presence is a legitimate signal. One number, two different
+consequences, and the mapper is where that distinction is made.
+
+The verification ladder is ordered so that "as trustworthy as its weakest column"
+is computable:
+
+```
+SEVERITY = { verified: 0, unverified: 1, mismatch: 2, absent: 3 }
+worseOf(a, b) → a if SEVERITY[a] >= SEVERITY[b], else b
+```
+
+A `mismatch` mapping is still **usable** — it is degraded, not dead, and the
+disagreement travels with it. Only `absent` disqualifies. That predicate is
+exported as `isMappingUsable` rather than open-coded, because it had been written
+twice with the two copies disagreeing.
+
+---
+
+## The synthetic enterprise
+
+One shared fixture (`synthetic-environment.ts`) is consumed by **both** fakes.
+That is the design decision that makes §10 real: the knowledge plane and the
+evidence plane describe the *same* estate, so when they disagree, the
+disagreement is about the estate rather than about two unrelated fixtures
+drifting apart.
+
+Everything in it is synthetic per §29 — no company indexes, no real detection
+rules, no internal hostnames, no real IPs:
+
+| Element | Value | Why it is safe |
+|---|---|---|
+| index | `endpoint` | generic name |
+| sourcetype | `acme:process` | `acme` is the fixture's fictional vendor |
+| hosts | `host-001`, `host-014`, `host-022` | enumerated, no hostname shape |
+| users | `user-a`, `user-b`, `user-c` | enumerated |
+| external IP | `192.0.2.10` | TEST-NET-1 (RFC 5737), reserved for documentation, never routable |
+
+### What is planted in it, and why
+
+The fixture is not a neutral corpus. Each planting exists to make a specific
+failure reachable:
+
+- **`host-014` and `host-022`** show the suspicious PowerShell download. A hunt
+  that reports the hosts the *query returned* rather than the hosts that showed
+  the *indicator* will also name `host-001`, which runs benign administrative
+  scripts from `C:\ProgramData\Acme\Scheduled\`. That is the volume-versus-evidence
+  trap, and it is only detectable because the benign producer is present.
+- **`parent_process_name` at 12% coverage** — the §10 mismatch (see
+  `KNOWLEDGE-PLANE.md`).
+- **`signature_status` absent** — the §10 `absent` case.
+- **`det-ps-download` ("Suspicious PowerShell Download")** — an existing detection
+  that overlaps without covering. It is what makes §24's
+  `partially-covered` verdict reachable, which is the verdict that requires a
+  judgement rather than a lookup.
+
+### Determinism
+
+`runEvidenceSearch` sorts events most-recent-first before slicing, and
+`extractValues` honours OR-groups so a query's host filter is read back
+faithfully. Runs are reproducible: the same input produces the same
+`DetectionCandidate` on every run, which is what lets the tests assert on
+decisions rather than on SPL text.
+
+---
+
+## Replacing it with Splunk MCP
+
+```ts
+class SplunkMCPProvider implements SplunkProvider { … }
+```
+
+Same interface, no consumer changes (§28). Two things a real adapter must
+preserve, because the offline loop depends on them:
+
+1. **Coverage, not just existence.** A live adapter that returns field names
+   without coverage loses the entire mismatch-detection path. Splunk exposes this
+   through `| fieldsummary`, and the adapter is responsible for mapping it.
+2. **Sample values.** `sampleValues.length === 0` is a mismatch signal in the
+   verification ladder; an adapter that omits samples silently degrades every
+   mapping it produces.
+
+Not implemented. The offline loop is proven; live integration is a separate
+milestone and is explicitly out of scope for this one.

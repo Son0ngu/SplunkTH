@@ -1,0 +1,179 @@
+# Query pipeline and safety
+
+> From a concept to an executed search, with a guard in the middle that is not
+> part of the model's world.
+
+Files: `planning/query-planner.ts` · `planning/spl-optimizer.ts` ·
+`planning/query-guard.ts` · `analysis/result-reducer.ts` · `types/query.ts`
+
+---
+
+## Intent before SPL (§12)
+
+A `QueryIntent` is produced before any SPL text exists:
+
+```ts
+interface QueryIntent {
+  id: string
+  hypothesisId: string
+  purpose: string
+  concept: string          // the telemetry concept this query observes
+  stage: QueryStage        // DISCOVERY | AGGREGATION | CANDIDATE | EVIDENCE | VALIDATION
+  indexes: readonly string[]
+  sourcetypes: readonly string[]
+  timeRangeSeconds: number
+  groupBy: readonly string[]
+  requiredFields: readonly string[]
+  entities?: readonly EntityConstraint[]
+  provenance: Provenance
+}
+```
+
+`concept` is the load-bearing field. It is what lets the analyzer refuse a
+finding drawn from a concept that could not carry the behaviour — a
+file-creation query cannot evidence a payload download, but both return rows.
+
+`QueryIntent` also **cannot carry SPL**, structurally. That is how §21's "do not
+directly produce arbitrary SPL here" is enforced: the analyzer's `nextIntent`
+returns a `QueryIntent`, so it has no way to express a query. It goes back
+through planner → optimizer → guard like any other.
+
+---
+
+## Progressive stages (§13)
+
+```
+DISCOVERY → AGGREGATION → CANDIDATE → EVIDENCE → VALIDATION
+```
+
+`escalate()` moves **one step at a time** and `VALIDATION` is terminal. One step
+at a time is the constraint that matters: it is what stops a hunt responding to
+an inconclusive count by retrieving every raw event in the index. A count that
+came back inconclusive escalates to `CANDIDATE`, not to `EVIDENCE`.
+
+The planner picks the **cheapest sufficient** stage. A mapping certified
+`verified` by the live plane needs only `DISCOVERY` or `AGGREGATION`; a hunt only
+reaches for raw events when the cheaper stages could not answer.
+
+If nothing mapped, the planner produces **no intents at all** and says so — §11's
+"Do not generate SPL until enough telemetry mapping exists."
+
+---
+
+## The optimizer (§14)
+
+`SplOptimizer` decides whether `tstats` is admissible. It is admissible only when
+**all four** hold:
+
+1. the concept is eligible for a data model;
+2. the mapping **names** a data model;
+3. that model is known to the environment;
+4. the model is **accelerated** and exposes **every** required field.
+
+Anything less falls back to a raw search. §14's "do NOT blindly rewrite every
+query to tstats" is therefore a set of gates rather than a comment, and the
+fallback is the default rather than the exception.
+
+Two supporting details:
+
+- **`escapeSplValue()`** escapes backslash and double-quote, so an entity value
+  taken from a threat report cannot inject a `|` command into a search string.
+  Entity constraints come from untrusted text; they are escaped, not trusted.
+- **`rawEventPreview`** is set from the budget's `maxEvidenceSamples`, so the
+  `| head` on a raw search is bounded by the same number as the reducer that will
+  consume it. They cannot drift apart.
+
+---
+
+## The budget (§15)
+
+```ts
+interface QueryBudget {
+  maxLookbackSeconds: number
+  maxResultRows: number
+  maxRawEvents: number
+  maxConcurrentSearches: number
+  allowAllIndexes: boolean
+  allowRawEvidence: boolean
+  maxEvidenceSamples: number
+}
+```
+
+§15: "The model does not get to override the budget." That is structural — the
+budget is passed to `HuntOrchestrator` at construction and there is no
+model-facing tool that accepts one. A hunt cannot ask for more.
+
+The budget also bounds the hunt's *rounds*, not only its queries:
+`maxRounds = 1 + requiredTelemetryConcepts.length * 2`, so a hypothesis that
+requires five concepts gets a bounded number of attempts to walk them and then
+stops.
+
+---
+
+## The guard (§16)
+
+```ts
+evaluate(candidate: SPLCandidate, environment): GuardDecision
+// → { status: "ALLOW" | "REWRITE_REQUIRED" | "DENY", reasons: GuardReason[] }
+```
+
+A pure function over a candidate plus an environment. **It exists outside the
+LLM.** §16: "Do not rely on the prompt saying 'please write efficient SPL'."
+
+What it denies, at minimum:
+
+| Condition | Status | Remedy |
+|---|---|---|
+| `index=*` or no index | DENY | name an index |
+| an index not in the environment | DENY | use a known index |
+| unbounded time range | REWRITE_REQUIRED | add an earliest/latest |
+| a search exceeding the budget | DENY | narrow it |
+| raw evidence when `allowRawEvidence` is false | DENY | use an aggregation |
+
+Every DENY carries a `remedy` string, because a refusal a caller cannot act on
+just moves the failure.
+
+### The structural guarantee
+
+`HuntOrchestrator.execute` is the **only** constructor of a `GuardedSearch` in
+the layer, and it **throws** on `DENY` rather than passing the query through:
+
+```
+refusing to execute a DENIED query
+```
+
+A caller cannot express an unguarded search, so "this query was allowed" is an
+attributable fact rather than an assumption — and every executed query records
+its guard decision in the query ledger (§27), asserted in
+`tests/threat-hunting/synthetic-hunt.test.ts`.
+
+---
+
+## Bounding what the model sees (§19)
+
+§19: "DO NOT SEND LARGE RAW RESULT SETS DIRECTLY TO THE MODEL."
+
+`ResultReducer` is the **only** path from a `SearchResult` to anything
+model-facing. It:
+
+- bounds rows to `maxResultRows`;
+- **strides** samples (`spreadSamples`) rather than taking the first N, so a
+  representative sample is representative rather than "whatever sorted first";
+- reports what it dropped in `ReductionStats` — `inputRows`, `outputTopValues`,
+  `samplesKept`, `samplesDropped`.
+
+That last point is the one that keeps truncation honest. `samplesKept +
+samplesDropped === inputRows` is asserted directly: a reduction that silently
+drops rows produces a confident finding resting on a subset nobody counted.
+
+---
+
+## The seven typed tools (§17, §18)
+
+The model-facing surface is `register-threat-hunting-tools.ts`. It contains **no**
+`splunk_search(spl)` and **no** `run_any_spl(...)`. The tools are typed to the
+domain — start a hunt, read an assessment, inspect a candidate — and each
+declares its permission requirement, enforced by the core's permission engine
+unchanged (§18: existing filesystem permission guarantees are not weakened).
+
+Any SPL executed internally has passed `QueryGuard`. There is no other route.
