@@ -94,4 +94,63 @@ export class InMemoryQueryLedger implements QueryLedger {
       0,
     )
   }
+
+  /**
+   * §14: attach the OUTCOME of a live execution to the record that announced it.
+   *
+   * This is the one update the ledger permits, and the exception is deliberate
+   * rather than a hole in the append-only rule. The rule exists so that EVIDENCE
+   * cannot be edited after the fact — a finding that can be revised is not a
+   * finding. A query record is not evidence; it is a log of an attempt, and the
+   * attempt has an outcome that is unknown at the moment the guard decision is
+   * appended. Writing a second record for the outcome would split one attempt
+   * across two rows and make "how many queries ran" ambiguous.
+   *
+   * So `append` adds attempts and `complete` finishes one, and there is no way
+   * to touch anything else: the patch is restricted to the execution fields, and
+   * a record can be completed exactly once. A second call is a no-op rather than
+   * an overwrite, so a late-arriving result cannot silently replace an outcome
+   * the ledger already recorded.
+   */
+  complete(
+    queryId: string,
+    patch: {
+      executionStatus: QueryRecord["executionStatus"]
+      executedSPL?: string
+      costEstimate?: QueryRecord["costEstimate"]
+      resultSummary?: QueryRecord["resultSummary"]
+      execution?: QueryRecord["execution"]
+      failure?: QueryRecord["failure"]
+    },
+  ): void {
+    const index = this.#records.findIndex((record) => record.id === queryId)
+    if (index < 0) return
+    const record = this.#records[index]
+    if (record === undefined) return
+    // Only an announced-but-unfinished attempt can be completed. `pending` is
+    // the state `#recordQuery` writes; `not-run` is a guard refusal, which has
+    // no outcome to attach. Anything already carrying a result or failure is
+    // finished, and a second outcome does not overwrite the first.
+    if (record.executionStatus !== "pending") return
+
+    this.#records[index] = {
+      ...record,
+      executionStatus: patch.executionStatus,
+      ...(patch.executedSPL !== undefined ? { executedSPL: patch.executedSPL } : {}),
+      ...(patch.costEstimate !== undefined ? { costEstimate: patch.costEstimate } : {}),
+      ...(patch.resultSummary !== undefined ? { resultSummary: patch.resultSummary } : {}),
+      ...(patch.execution !== undefined ? { execution: patch.execution } : {}),
+      ...(patch.failure !== undefined ? { failure: patch.failure } : {}),
+    }
+  }
+
+  /** §17: every attempt that was cancelled, so a hunt can account for them. */
+  cancelled(): readonly QueryRecord[] {
+    return this.#records.filter((record) => record.executionStatus === "cancelled")
+  }
+
+  /** §14: every attempt whose execution failed, with its normalized category. */
+  failures(): readonly QueryRecord[] {
+    return this.#records.filter((record) => record.executionStatus === "error")
+  }
 }

@@ -182,7 +182,20 @@ export interface QueryRecord {
   intent: QueryIntent
   generatedSPL: string
   guardDecision: GuardDecision
-  executionStatus: "not-run" | "ok" | "error" | "rewritten"
+  /**
+   * §14: the outcome of the execution attempt.
+   *
+   * `cancelled` is distinct from `error` (§17) because a cancelled hunt must not
+   * leave a record claiming a successful query, and must not be counted as a
+   * failure either — the query did not fail, it was stopped. `not-run` is the
+   * guard-refused case: nothing was attempted, which is a third thing.
+   *
+   * `pending` is the state a record holds between being announced and being
+   * finished. It exists because the record is appended when the GUARD decides,
+   * and the execution outcome is not known until later — a record that claimed
+   * `ok` at announcement would already be wrong if the search then failed.
+   */
+  executionStatus: "not-run" | "pending" | "ok" | "error" | "rewritten" | "cancelled"
   /** When the guard rewrote the query, the SPL that actually ran. */
   executedSPL?: string
   costEstimate?: { scannedBytes?: number; estimatedRows?: number }
@@ -191,6 +204,36 @@ export interface QueryRecord {
     returnedRows: number
     /** Wall time the provider reported, when it reports one. */
     elapsedMs?: number
+  }
+  /**
+   * §14: cost and execution metadata the BACKEND reported, in the provider's
+   * own vocabulary — the bridge between `ExecutionMeta` and the ledger.
+   *
+   * Every field is optional and absent means UNKNOWN, never zero (§13): a
+   * backend that does not report bytes scanned leaves `scannedBytes` out, and a
+   * reader must render that as unknown rather than as a free query.
+   */
+  execution?: {
+    /** Bytes scanned, only when the backend reported it (§13). */
+    scannedBytes?: number
+    /** Rows the backend said the search produced, before any cap. */
+    totalRows?: number
+    /** Backend search status as normalized by the adapter. */
+    backendStatus?: "success" | "partial" | "failed" | "unknown"
+    /** Backend warnings, scrubbed of credentials (§19). */
+    warnings?: readonly string[]
+  }
+  /**
+   * §14/§16: why the execution failed, in the adapter's normalized vocabulary.
+   *
+   * Present only when `executionStatus` is `"error"`. The category is what lets
+   * a reader — or a retry policy — branch without parsing prose, and §19 is why
+   * the message is stored scrubbed rather than raw.
+   */
+  failure?: {
+    category: string
+    recoverable: boolean
+    message: string
   }
   timestamp: string
 }
@@ -206,4 +249,22 @@ export interface QueryLedger {
   append(record: QueryRecord): void
   forHypothesis(hypothesisId: string): readonly QueryRecord[]
   all(): readonly QueryRecord[]
+  /**
+   * §14: attach the outcome of a live execution to the record that announced it.
+   *
+   * Optional in the contract so an existing implementation that only appends
+   * still satisfies it; the in-memory ledger implements it, and the orchestrator
+   * calls it defensively.
+   */
+  complete?(
+    queryId: string,
+    patch: {
+      executionStatus: QueryRecord["executionStatus"]
+      executedSPL?: string
+      costEstimate?: QueryRecord["costEstimate"]
+      resultSummary?: QueryRecord["resultSummary"]
+      execution?: QueryRecord["execution"]
+      failure?: QueryRecord["failure"]
+    },
+  ): void
 }
