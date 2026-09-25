@@ -284,6 +284,7 @@ describe("§24 — existing-detection overlap is judged on concepts, not text", 
           provenance: derived("test", 0.9),
         },
       ],
+      existingDetectionsUnavailable: false,
     })
     assert.ok(
       check.relationship === "covered" || check.relationship === "duplicate-risk",
@@ -298,9 +299,32 @@ describe("§24 — existing-detection overlap is judged on concepts, not text", 
       hypothesis: bareHypothesis(),
       mapping: bareMapping(),
       existing: [],
+      // The lookup SUCCEEDED and returned nothing — which is what makes this a
+      // genuine gap rather than correction 5's `unknown`.
+      existingDetectionsUnavailable: false,
     })
     assert.equal(check.relationship, "gap")
     assert.ok(check.considered.length === 0)
+  })
+
+  // ── correction 5: an outage is not a gap ──────────────────────────────────
+
+  it("reports UNKNOWN, never gap, when the existing-detection lookup failed", () => {
+    const analyzer = new DetectionOverlapAnalyzer()
+    const check = analyzer.analyze({
+      hypothesis: bareHypothesis(),
+      mapping: bareMapping(),
+      existing: [],
+      existingDetectionsUnavailable: true,
+    })
+    assert.equal(check.relationship, "unknown")
+    assert.notEqual(check.relationship, "gap")
+    assert.ok(check.considered.length === 0)
+    // The recommendation must NOT tell the analyst to build the rule. That is
+    // the consequence that makes this more than a label: a `gap` here would
+    // ship a duplicate rule during a knowledge outage.
+    assert.ok(!/justified|genuine gap/i.test(check.recommendation))
+    assert.match(check.recommendation, /unknown|unavailable|could not be retrieved/i)
   })
 })
 
