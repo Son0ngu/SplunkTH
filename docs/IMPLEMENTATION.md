@@ -286,11 +286,14 @@ These are real and deliberate; none is a placeholder pretending to be finished.
 
 Threat-hunting specialization — gaps, all deliberate:
 
-7. **No live MCP.** Neither `NotebookLMKnowledgeProvider` nor
-   `SplunkMCPProvider` is implemented (§28). Both interfaces are written so the
-   adapters are drop-in and no consumer changes, but building them before the
-   offline loop was proven would have made the loop untestable. The two
-   requirements a real adapter must not lose are documented in
+7. **No LIVE MCP.** Both adapters are implemented behind the existing provider
+   interfaces — `SplunkMCPProvider` (TH6A) and `NotebookLMKnowledgeProvider`
+   (TH6B) — and no consumer changed. What has **not** happened is a live
+   connection to either server: no server binary, SDK or configuration exists in
+   this environment, so the smoke tests were skipped rather than passed. Both are
+   **offline-tested, not live-verified**; see `docs/threat-hunting/MCP-ADAPTER.md`
+   and `docs/threat-hunting/NOTEBOOKLM-ADAPTER.md`. The two requirements a real
+   evidence adapter must not lose are documented in
    `docs/threat-hunting/EVIDENCE-PLANE.md`: coverage (not just existence) and
    sample values, since both feed the §10 mismatch detection.
 
@@ -332,8 +335,9 @@ The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 | TH3 — reducer, ledger, analyzer | **complete** | §19–§21 |
 | TH4 — detection builder + overlap analysis | **complete** | §22–§24 |
 | TH5 — synthetic E2E, efficiency tests, docs | **complete** | §25, §26, §30 |
-| Live NotebookLM MCP | **not started, by design** | §28 |
-| Live Splunk MCP | **not started, by design** | §28 |
+| TH6A — Splunk MCP evidence adapter | **complete, offline-tested** | §28 |
+| TH6B — NotebookLM knowledge adapter | **complete, offline-tested** | §28 |
+| Live verification against either server | **not started — no server available** | §24, §27 |
 
 **M4 is deliberately not marked complete.** The adapter is written against the
 public DeepSeek API contract, verified from the official documentation rather

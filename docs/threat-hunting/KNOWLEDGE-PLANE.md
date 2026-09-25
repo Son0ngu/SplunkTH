@@ -109,12 +109,32 @@ of the same concept.
 
 ## Degradation
 
-`FakeKnowledgeProvider({ unavailable: true })` throws on every lookup. The
-pipeline degrades to **evidence-only** rather than crashing, which is the
-realistic state of a NotebookLM integration on a bad day.
+A knowledge provider that fails must not stop the hunt, and must not do so
+silently. Both halves are load-bearing.
 
-This is tested. A hunt with no knowledge plane still maps what the live profile
-can certify and still reports, honestly, which concepts it could not resolve.
+The pipeline degrades to **evidence-only** rather than crashing, which is the
+realistic state of a NotebookLM integration on a bad day. This is tested: a hunt
+with no knowledge plane still maps what the live profile can certify and still
+reports, honestly, which concepts it could not resolve.
+
+But a `supported` verdict reached without the enterprise's documentation is a
+different, weaker claim from one reached with it, so the degradation is **marked**:
+
+```ts
+knowledgeAvailability: "available" | "partial" | "unavailable"
+knowledgeDegraded: boolean
+```
+
+Both are required fields on `HuntResult`. Total Knowledge Plane loss is never
+reported as a complete hunt.
+
+There is a second degradation the flag alone cannot express. An empty detection
+list means "no existing rule covers this" — a **gap** — but an *outage* on that
+same lookup produces the same empty list. Reading an outage as a gap turns a
+knowledge failure into the positive finding "nothing here detects this
+behaviour". So a failed or unavailable `lookupExistingDetections` yields
+`relationship: "unknown"`, and `gap` is produced only when the lookup genuinely
+succeeded and returned nothing.
 
 ---
 
@@ -124,10 +144,31 @@ can certify and still reports, honestly, which concepts it could not resolve.
 class NotebookLMKnowledgeProvider implements KnowledgeProvider { … }
 ```
 
-The adapter shape is the whole point of §28: no consumer changes. The one
-requirement the interface imposes that a naive adapter would fail is
+**Implemented in TH6B**, behind this same interface and without widening it. No
+consumer changed. See [NOTEBOOKLM-ADAPTER.md](NOTEBOOKLM-ADAPTER.md) for the full
+account; the short version:
+
+- The transport is named after the **bounded semantic operation**, never after an
+  MCP tool, so `askNotebook(anyString)` is not expressible in the type system —
+  §3's prohibition is enforced structurally rather than by review.
+- The provider has **no throw path**. Every failure resolves to an empty domain
+  result, so a knowledge outage cannot reach the analyzer as a negative finding
+  (§17). It reports its own failures so the orchestrator can mark the hunt
+  degraded.
+- `not-found` and `provider-error` are distinct. Absence of knowledge is not
+  evidence of absence (§9).
+- Citations are bound to stable fact ids (§8), and knowledge confidence never
+  reaches live-observation confidence (§10).
+- Guidance is advisory. NotebookLM may inform optimization; it cannot weaken
+  `QueryBudget`, `QueryGuard` or a permission boundary (§12), and no SPL text
+  from it reaches the execution path (§18).
+
+**Verified against a live NotebookLM server: NO.** No server binary, SDK or
+configuration exists in this environment, so §24's smoke test was skipped and
+every test response comes from a synthetic corpus of documents. This is
+offline-tested, not live-verified.
+
+The one requirement the interface imposes that a naive adapter would fail is
 **`observedAt` on every fact** — a knowledge source that cannot say when it was
 last reviewed cannot support the staleness reporting this plane exists for.
 
-Not implemented. §28 forbids building live MCP before the offline loop is proven,
-and the offline loop is what this repository contains.
