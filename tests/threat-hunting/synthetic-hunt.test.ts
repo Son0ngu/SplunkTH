@@ -215,6 +215,7 @@ describe("§23 — the rule is constructed, not copied", () => {
       huntCandidate: bareCandidate(),
       evidence: [],
       existingDetection: gapCheck(),
+      snapshotId: "snap-test",
     })
     assert.equal(built, undefined)
   })
@@ -243,6 +244,7 @@ describe("§23 — the rule is constructed, not copied", () => {
           },
         ],
         existingDetection: { ...gapCheck(), relationship },
+        snapshotId: "snap-test",
       })
       assert.equal(built, undefined, `relationship ${relationship} must not produce a rule`)
     }

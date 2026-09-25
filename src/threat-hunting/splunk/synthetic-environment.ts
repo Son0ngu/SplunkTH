@@ -104,6 +104,16 @@ export interface SyntheticField {
   knowledgeType?: string
   knowledgeConfidence?: number
   onlyKnowledge?: boolean
+  /**
+   * TH6C §8: the name that supersedes this one, when documentation says so.
+   *
+   * The DECLARED half of schema drift. `CommandLine` is documented, the
+   * migration note records it renamed to `process_command_line`, and live
+   * observation finds only the new name. Without this field the reconciler
+   * could see the two facts but not that they were related, and §16 forbids
+   * inferring the relation from the shape of the live data.
+   */
+  renamedTo?: string
 }
 
 export const SYNTHETIC_FIELDS: readonly SyntheticField[] = [
@@ -154,6 +164,41 @@ export const SYNTHETIC_FIELDS: readonly SyntheticField[] = [
     knowledgeType: "string",
     knowledgeConfidence: 0.8,
     onlyKnowledge: true,
+  },
+
+  // ── the superseded names (§8 schema drift) ───────────────────────────────
+  //
+  // These entries model the DOCUMENTATION's half of a migration, not live data:
+  // the knowledge plane still carries them (older runbooks, the detection
+  // catalogue), while live observation finds neither. `liveCoverage: 0` is what
+  // "the previous names are no longer populated" looks like from Splunk's side.
+  //
+  // `renamedTo` is the declared link. Without it the reconciler would have two
+  // unrelated absent fields and no reason to connect them to their successors,
+  // and the honest verdict would be `unresolved` — which is what a real
+  // enterprise with no migration note would get. TH6C §8 asks for the case
+  // where the note EXISTS.
+  {
+    sourcetype: "acme:process",
+    name: "CommandLine",
+    liveType: "string",
+    liveCoverage: 0,
+    sampleValues: [],
+    knowledgeType: "string",
+    // Lower than the successor's 0.7: the document that carries this name is a
+    // migration note describing the past, not a current schema dictionary.
+    knowledgeConfidence: 0.6,
+    renamedTo: "process_command_line",
+  },
+  {
+    sourcetype: "acme:process",
+    name: "ParentProcessName",
+    liveType: "string",
+    liveCoverage: 0,
+    sampleValues: [],
+    knowledgeType: "string",
+    knowledgeConfidence: 0.6,
+    renamedTo: "parent_process_name",
   },
 
   // ── acme:file ────────────────────────────────────────────────────────────

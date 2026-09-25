@@ -34,6 +34,7 @@
 
 import type { TelemetryMapping, SplunkEnvironmentProfile, SearchGuideline } from "../types/telemetry.ts"
 import type { QueryIntent, SPLCandidate } from "../types/query.ts"
+import type { ReconciledEnvironment } from "../reconciliation/types.ts"
 
 /** §14: concepts for which a `tstats`-capable data model may be considered. */
 const TSTATS_ELIGIBLE_CONCEPTS: readonly string[] = [
@@ -79,6 +80,7 @@ export class SplOptimizer {
     intent: QueryIntent,
     mapping: TelemetryMapping,
     environment: SplunkEnvironmentProfile,
+    reconciled?: ReconciledEnvironment,
   ): SPLCandidate {
     const rationale: string[] = []
     const applied: string[] = []
@@ -113,7 +115,7 @@ export class SplOptimizer {
     )
 
     // ── data model decision (§14, and the negative constraint) ──────────────
-    const dataModelDecision = this.#dataModelDecision(intent, mapping, environment)
+    const dataModelDecision = this.#dataModelDecision(intent, mapping, environment, reconciled)
     rationale.push(dataModelDecision.reason)
     if (dataModelDecision.useDataModel) {
       const guidelineHit = guideline("prefer-data-model")
@@ -229,6 +231,7 @@ export class SplOptimizer {
     intent: QueryIntent,
     mapping: TelemetryMapping,
     environment: SplunkEnvironmentProfile,
+    reconciled?: ReconciledEnvironment,
   ): { useDataModel: boolean; modelName?: string; reason: string } {
     if (!this.#allowDataModels) {
       return {
@@ -262,7 +265,42 @@ export class SplOptimizer {
       }
     }
 
-    if (!model.accelerated) {
+    // ── TH6C §10: acceleration must be VERIFIED, not merely documented ──────
+    //
+    // `model.accelerated` is a documentation claim: `DataModelKnowledge` is
+    // knowledge-side and reaches this profile through knowledge. A tstats
+    // rewrite over a model that is NOT actually accelerated does not fail — it
+    // falls back to raw search inside Splunk, so the query looks optimized and
+    // costs what it always did. That is why §10 requires live verification
+    // rather than the document's word.
+    //
+    // When a reconciled view is supplied, the verified capability is the ONLY
+    // admissible input and the documentation claim is not read at all. Without
+    // one, the pre-TH6C behaviour stands so existing call sites keep working —
+    // the reconciled path is the one that must be strict.
+    if (reconciled !== undefined) {
+      const capability = reconciled.dataModels.find(
+        (candidate) => candidate.name === model.name,
+      )
+      if (capability === undefined) {
+        return {
+          useDataModel: false,
+          reason: `data model ${model.name} is named by the mapping but reconciliation produced no record for it; raw search used`,
+        }
+      }
+      if (!capability.capabilityVerified) {
+        return {
+          useDataModel: false,
+          reason: `data model ${model.name} is documented as accelerated but NO live probe can verify it, so tstats would fall back to raw search while appearing optimized; raw search used deliberately (§10)`,
+        }
+      }
+      if (capability.liveAccelerated !== true) {
+        return {
+          useDataModel: false,
+          reason: `data model ${model.name} was verified against the running system and is NOT accelerated; raw search used deliberately (§10)`,
+        }
+      }
+    } else if (!model.accelerated) {
       return {
         useDataModel: false,
         reason: `data model ${model.name} is NOT accelerated, so tstats would fall back to raw search while appearing optimized; raw search used deliberately`,

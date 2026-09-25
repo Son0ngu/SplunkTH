@@ -188,6 +188,11 @@ export class FakeKnowledgeProvider implements KnowledgeProvider {
       name: field.name,
       of: field.sourcetype,
       ...(field.knowledgeType !== undefined ? { type: field.knowledgeType } : {}),
+      // TH6C §8: passed through so the §16 "policy in code" rule has a DECLARED
+      // relation to act on. Both synthetic knowledge sources carry the same
+      // rename, because they describe the same enterprise — the reconciler must
+      // reach the same verdict whichever plane answered the question.
+      ...(field.renamedTo !== undefined ? { renamedTo: field.renamedTo } : {}),
       notes: field.onlyKnowledge
         ? "Documented in the telemetry dictionary; coverage has not been re-checked since the agent rollout."
         : undefined,

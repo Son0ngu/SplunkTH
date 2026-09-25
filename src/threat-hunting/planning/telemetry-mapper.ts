@@ -51,6 +51,7 @@ import type {
 } from "../types/telemetry.ts"
 import type { Disagreement, Provenance } from "../types/provenance.ts"
 import { derived, live } from "../types/provenance.ts"
+import type { ReconciledEnvironment } from "../reconciliation/types.ts"
 
 /**
  * The coverage floor below which a field is not usable for a GROUP BY.
@@ -173,11 +174,34 @@ export class TelemetryMapper {
    * expressible (`verification: "unverified"`), but producing one still requires
    * a live check to have happened and failed to confirm, so "we never looked"
    * and "we looked and it was not there" cannot be confused.
+   *
+   * ── TH6C §17: `reconciled` IS THE AUTHORITY ──────────────────────────────
+   *
+   * The optional fourth parameter is the reconciled view. §17 forbids this
+   * mapper from independently re-implementing conflict logic, so when it is
+   * present the mapper's own resolution is checked against it and any mapping
+   * naming a subject the reconciler marked non-executable is DROPPED.
+   *
+   * It is applied as a final gate rather than by rewriting the resolution
+   * above, and that is a deliberate trade. Rewriting ~700 lines of candidate
+   * selection would put two things at risk for one benefit: `#resolveIndex`,
+   * `#resolveRole` and the three-check field verification embody terms — role
+   * synonyms, concept surfaces, the confidence ceiling — that the reconciler
+   * deliberately does not model, so the rewrite would have to carry all of them
+   * across. The gate instead guarantees the property §17 actually cares about:
+   * nothing reaches a `QueryIntent` that the single authority did not permit.
+   *
+   * The risk of the gate approach is that a mapper mapping survives with a
+   * `verification` the reconciler would have disagreed with. That is contained
+   * by `QueryPlanner`, which receives the same view and refuses on it
+   * independently (§18) — so the two checks are on the same side of the
+   * boundary, and a disagreement between them fails closed.
    */
   map(
     hypothesis: HuntingHypothesis,
     knowledge: EnterpriseKnowledge,
     environment: SplunkEnvironmentProfile,
+    reconciled?: ReconciledEnvironment,
   ): TelemetryMappingResult {
     const behavior = hypothesis.behavior
     const mappings: TelemetryMapping[] = []
@@ -200,12 +224,18 @@ export class TelemetryMapper {
       disagreements.push(...outcome.disagreements)
     }
 
-    // A mapping that is `absent` or `mismatch` cannot be planned against even
-    // though it produced a TelemetryMapping, so sufficiency counts only the
-    // mappings a query may actually be built on.
+    // §11/§17: a mapping that is `absent` or `mismatch` cannot be planned
+    // against even though it produced a TelemetryMapping, so sufficiency counts
+    // only the mappings a query may actually be built on.
+    //
+    // §17/§18: and when a reconciled view is supplied, only the ones it permits.
+    // A subject the reconciler recorded with `executionAllowed: false` is one no
+    // current-environment query may name — §6 for a documented-but-unobserved
+    // index, §21 for anything resolved while the evidence plane was blind.
     const usable = mappings.filter(
       (mapping) =>
-        mapping.verification === "verified" || mapping.verification === "unverified",
+        (mapping.verification === "verified" || mapping.verification === "unverified") &&
+        this.#permittedByReconciliation(mapping, reconciled),
     )
 
     return {
@@ -215,6 +245,43 @@ export class TelemetryMapper {
       disagreements,
       sufficientForQueryPlanning: usable.length > 0,
     }
+  }
+
+  /**
+   * §6/§17: may this mapping's environment subjects be executed against?
+   *
+   * Two names decide it — the index and the fields the query will filter on —
+   * and BOTH must be permitted. Checking only the index would let a query run
+   * against a live index using a field the reconciler refused, which is the
+   * §18 hole: "knowledge-only unverified fields must not silently enter an
+   * executable QueryIntent."
+   *
+   * Absent a reconciled view this returns true, preserving the pre-TH6C
+   * behaviour for callers that pass three arguments.
+   */
+  #permittedByReconciliation(
+    mapping: TelemetryMapping,
+    reconciled: ReconciledEnvironment | undefined,
+  ): boolean {
+    if (reconciled === undefined) return true
+
+    const index = reconciled.indexes.find((candidate) => candidate.name === mapping.index)
+    // §6: an index the reconciler does not know about at all is not a licence
+    // to proceed. It means the mapping named something neither plane reported,
+    // which is a bug in resolution rather than a fact about the environment —
+    // so it fails closed.
+    if (index === undefined || !index.executionAllowed) return false
+
+    for (const name of Object.values(mapping.fieldMapping)) {
+      if (name === undefined) continue
+      const field = reconciled.fields.find(
+        (candidate) => candidate.subject === mapping.sourcetype && candidate.name === name,
+      )
+      // A field the reconciler refused (§6 knowledge-only) or never saw fails.
+      if (field === undefined || !field.executionAllowed) return false
+    }
+
+    return true
   }
 
   // ── one concept ─────────────────────────────────────────────────────────

@@ -149,11 +149,18 @@ export function buildField(
 
   const type = asString(raw["type"])
   const notes = asString(raw["notes"])
+  // TH6C §8: the DECLARED rename relation. The migration note states it in
+  // prose AND in a structured `renamedTo`, because §16 forbids the reconciler
+  // inferring the relation from the shape of the live data — the corpus has to
+  // say it. A note that says "X is now Y" but leaves the link in prose only
+  // would make schema drift detectable by a human and invisible to the engine.
+  const renamedTo = asString(raw["renamedTo"])
   return {
     name,
     of,
     ...(type !== undefined ? { type } : {}),
     ...(notes !== undefined ? { notes } : {}),
+    ...(renamedTo !== undefined ? { renamedTo } : {}),
     provenance: provenanceFor(
       context,
       "field",

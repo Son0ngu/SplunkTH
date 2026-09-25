@@ -119,6 +119,17 @@ export interface DetectionCandidate {
   evidenceReferences: readonly string[]
   /** §24: overlap with existing detections. */
   existingDetection: ExistingDetectionCheck
+  /**
+   * TH6C §14: the environment snapshot this candidate was built against.
+   *
+   * The durable link §14 requires. A candidate generated on Monday must remain
+   * traceable to Monday's environment state even after later verification
+   * changes what the system believes — so the candidate does not point at "the
+   * current reconciliation" but at the specific immutable snapshot that
+   * produced it. Without this, "traceable to Monday's state" is a claim nobody
+   * can check after Tuesday's retrieval.
+   */
+  snapshotId: string
   status: DetectionStatus
   /** The hunt's own SPL, retained for traceability. Never executed as the rule. */
   provenance: import("./provenance.ts").Provenance

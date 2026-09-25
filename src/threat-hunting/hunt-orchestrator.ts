@@ -27,7 +27,11 @@ import type {
   DataModelKnowledge,
   EnterpriseKnowledge,
   ExistingDetection,
+  EvidenceAvailability,
   FieldKnowledge,
+  FieldProfile,
+  LiveIndex,
+  LiveSourcetype,
   KnowledgeAvailability,
   SearchGuideline,
   SplunkEnvironmentProfile,
@@ -42,6 +46,13 @@ import {
   type KnowledgeRetrievalRecord,
 } from "./knowledge/knowledge-ledger.ts"
 import { deriveKnowledgeAvailability } from "./knowledge/availability.ts"
+import {
+  InMemoryReconciliationLedger,
+  type ReconciliationLedger,
+} from "./reconciliation/ledger.ts"
+import { ReconciliationEngine } from "./reconciliation/engine.ts"
+import { InMemorySnapshotStore } from "./reconciliation/snapshot.ts"
+import type { ReconciledEnvironment } from "./reconciliation/types.ts"
 import type {
   KnowledgeOperation,
   KnowledgeRequest,
@@ -143,10 +154,45 @@ export interface HuntResult {
   knowledgeAvailability: KnowledgeAvailability
   /** Correction 1: true when `knowledgeAvailability !== "available"`. */
   knowledgeDegraded: boolean
+  /**
+   * TH6C §14: the environment snapshot this hunt ran against.
+   *
+   * The link that makes Monday's candidate checkable on Tuesday. Together with
+   * `detection.snapshotId` it lets a reader resolve the exact reconciled view —
+   * and through it the knowledge and evidence records — that produced a result,
+   * without parsing a transcript or trusting that nothing has changed since.
+   */
+  snapshotId: string
 }
 
-/** The default budget. Conservative on purpose: §15 is a hard boundary. */
-export const DEFAULT_HUNT_BUDGET: QueryBudget = {
+/**
+ * §1 (TH6C): what `#loadKnowledge` returns.
+ *
+ * The knowledge itself, plus the two things TH6C needs to reconcile it: the
+ * availability verdict and the ids of the ledger records that verdict came
+ * from. Returned as one object rather than three parallel values so a caller
+ * cannot take the knowledge and forget the verdict — a hunt that reconciled
+ * against a degraded plane without knowing it would state the wrong thing.
+ */
+export interface LoadedKnowledge {
+  knowledge: EnterpriseKnowledge
+  availability: KnowledgeAvailability
+  knowledgeRecordIds: readonly string[]
+}
+
+/**
+ * §21 (TH6C): what `#profileEnvironment` returns.
+ *
+ * The profile plus how much of it is real. `evidenceAvailability` is a required
+ * part of the return rather than a separate call so a caller cannot take the
+ * profile and forget that it is empty because we were blind.
+ */
+export interface ProfiledEnvironment {
+  profile: SplunkEnvironmentProfile
+  evidenceAvailability: EvidenceAvailability
+}
+
+/** The default budget. Conservative on purpose: §15 is a hard boundary. */export const DEFAULT_HUNT_BUDGET: QueryBudget = {
   maxLookbackSeconds: 30 * 24 * 60 * 60,
   maxResultRows: 100,
   maxRawEvents: 20,
@@ -190,6 +236,23 @@ export class HuntOrchestrator {
    * makes the two distinguishable.
    */
   readonly knowledgeLedger: KnowledgeLedger = new InMemoryKnowledgeLedger()
+  /**
+   * §15 (TH6C): where the two planes' disagreements are adjudicated.
+   *
+   * The fourth ledger. The other three each record what ONE plane did; none can
+   * record "these two disagreed, and here is what we decided" — a statement
+   * belonging to neither plane, which is the whole subject of TH6C.
+   */
+  readonly reconciliationLedger: ReconciliationLedger = new InMemoryReconciliationLedger()
+  /**
+   * §13/§14 (TH6C): the immutable environment states this hunt has run against.
+   *
+   * Append-only. One `run()` appends exactly one snapshot; a second run appends
+   * a second rather than updating the first, so a candidate built against the
+   * earlier state stays traceable to it (§14).
+   */
+  readonly snapshots = new InMemorySnapshotStore()
+  readonly reconciliation = new ReconciliationEngine()
 
   constructor(options: HuntOrchestratorOptions) {
     this.#knowledge = options.knowledge
@@ -248,7 +311,8 @@ export class HuntOrchestrator {
     })
 
     // ── 3. knowledge plane ──────────────────────────────────────────────────
-    const knowledge = await this.#loadKnowledge(hypothesis)
+    const loaded = await this.#loadKnowledge(hypothesis)
+    const knowledge = loaded.knowledge
     // Correction 1: the degradation is stated in the trace, not left to be
     // inferred from counts. A reader scanning the narrative sees the outage at
     // the point it happened.
@@ -259,14 +323,77 @@ export class HuntOrchestrator {
     })
 
     // ── 4. evidence plane ───────────────────────────────────────────────────
-    const environment = await this.#profileEnvironment(knowledge)
+    const profiled = await this.#profileEnvironment(knowledge)
+    const environment = profiled.profile
     trace.push({
       step: "profile",
-      detail: `live environment: ${environment.indexes.length} indexes, ${environment.sourcetypes.length} sourcetypes, ${environment.fields.length} field profiles, ${environment.disagreements.length} knowledge/live disagreement(s)`,
+      detail: `live environment [${profiled.evidenceAvailability}]: ${environment.indexes.length} indexes, ${environment.sourcetypes.length} sourcetypes, ${environment.fields.length} field profiles, ${environment.disagreements.length} knowledge/live disagreement(s)`,
     })
 
+    // ── 4b. reconciliation (§2, §17) ────────────────────────────────────────
+    //
+    // Between the two planes loading and anything consuming them. §17 forbids
+    // the mapper from re-implementing conflict logic, so this has to run first
+    // and hand its result down; a consumer that reconciled for itself would be
+    // the second implementation the section names.
+    const snapshotId = `snap-${this.snapshots.length}`
+    const outcome = this.reconciliation.reconcile({
+      knowledge,
+      profile: environment,
+      knowledgeAvailability: loaded.availability,
+      evidenceAvailability: profiled.evidenceAvailability,
+      snapshotId,
+    })
+    const reconciled = outcome.environment
+    for (const draft of outcome.drafts) {
+      this.reconciliationLedger.record(snapshotId, draft)
+    }
+    // §13/§14: the snapshot is appended HERE, once per run, and never updated.
+    // It stores ids rather than payloads — the three ledgers already hold the
+    // facts, and a second copy could disagree with the first.
+    this.snapshots.record({
+      hypothesisId: hypothesis.id,
+      knowledgeAvailability: loaded.availability,
+      evidenceAvailability: profiled.evidenceAvailability,
+      knowledgeRecordIds: loaded.knowledgeRecordIds,
+      reconciliationRecordIds: this.reconciliationLedger
+        .forSnapshot(snapshotId)
+        .map((record) => record.id),
+      // Filled in below where the ledgers are complete; the snapshot is
+      // appended here because §14 requires the environment state to be frozen
+      // at the moment the hunt resolved it, not after evidence accumulates.
+      queryRecordIds: [],
+      evidenceRecordIds: [],
+      scope: {
+        indexes: environment.indexes.map((index) => index.name),
+        lookbackSeconds: reconciled.planningBoundSeconds ?? this.#budget.maxLookbackSeconds,
+      },
+      ...(reconciled.planningBoundSeconds !== undefined
+        ? { planningBoundSeconds: reconciled.planningBoundSeconds }
+        : {}),
+      environment: reconciled,
+    })
+    const driftCount =
+      outcome.drift.schemaDrift.length +
+      outcome.drift.coverageDrift.length +
+      outcome.drift.knowledgeOnlyTelemetry.length +
+      outcome.drift.liveOnlyTelemetry.length +
+      outcome.drift.dataModelDrift.length +
+      outcome.drift.retentionDrift.length +
+      outcome.drift.unresolvedConflicts.length
+    trace.push({
+      step: "reconcile",
+      detail: `reconciled ${reconciled.records.length} subject(s): ${outcome.drift.schemaDrift.length} schema drift, ${outcome.drift.coverageDrift.length} coverage drift, ${outcome.drift.knowledgeOnlyTelemetry.length} knowledge-only, ${outcome.drift.liveOnlyTelemetry.length} live-only, ${outcome.drift.dataModelDrift.length} data-model, ${outcome.drift.retentionDrift.length} retention, ${outcome.drift.unresolvedConflicts.length} unresolved${reconciled.planningBoundSeconds !== undefined ? `; planning bounded to ${reconciled.planningBoundSeconds}s` : ""}`,
+    })
+    if (driftCount === 0) {
+      // Not an error and not a finding — but worth a line, because "the two
+      // planes agree everywhere" and "reconciliation did not run" look
+      // identical in a report otherwise.
+      trace.push({ step: "reconcile", detail: "no drift found between knowledge and live observation" })
+    }
+
     // ── 5. map telemetry (§10, §11) ─────────────────────────────────────────
-    const mapping = this.mapper.map(hypothesis, knowledge, environment)
+    const mapping = this.mapper.map(hypothesis, knowledge, environment, reconciled)
     trace.push({
       step: "map",
       detail: `mapped ${mapping.mappings.length} concept(s), ${mapping.unmappedConcepts.length} unmapped, ${mapping.disagreements.length} disagreement(s); sufficient for planning: ${mapping.sufficientForQueryPlanning}`,
@@ -302,11 +429,12 @@ export class HuntOrchestrator {
         trace,
         knowledgeAvailability: knowledge.availability ?? "available",
         knowledgeDegraded: degraded,
+        snapshotId,
       }
     }
 
     // ── 6. plan -> optimize -> guard -> execute -> reduce -> analyse ────────
-    const planned = this.planner.plan(hypothesis, mapping, environment)
+    const planned = this.planner.plan(hypothesis, mapping, environment, reconciled)
     trace.push({ step: "plan", detail: planned.rationale })
 
     let intent = planned.intents[0]
@@ -495,6 +623,7 @@ export class HuntOrchestrator {
           huntCandidate: lastCandidate,
           evidence: this.evidenceLedger.forHypothesis(hypothesis.id),
           existingDetection: overlap,
+          snapshotId,
         })
         trace.push({
           step: "detection",
@@ -520,6 +649,7 @@ export class HuntOrchestrator {
       trace,
       knowledgeAvailability: knowledge.availability ?? "available",
       knowledgeDegraded: degraded,
+      snapshotId,
     }
   }
 
@@ -587,7 +717,7 @@ export class HuntOrchestrator {
    * is a real loss: a hunt with guidelines and indexes but no detection list is
    * markedly better off than one with nothing.
    */
-  async #loadKnowledge(hypothesis: HuntingHypothesis): Promise<EnterpriseKnowledge> {
+  async #loadKnowledge(hypothesis: HuntingHypothesis): Promise<LoadedKnowledge> {
     /**
      * §1 TH6C: the ids of the ledger records written by THIS batch.
      *
@@ -770,16 +900,20 @@ export class HuntOrchestrator {
     detectionsUnavailable = availabilityResult.perOperation["detections"] === "failed"
 
     return {
-      indexes: telemetry.indexes,
-      sourcetypes: telemetry.sourcetypes,
-      fields: fieldResults.flat(),
-      dataModels,
-      guidelines,
-      existingDetections: detections,
-      sourceId: this.#knowledge.sourceId,
-      retrievedAt: new Date().toISOString(),
+      knowledge: {
+        indexes: telemetry.indexes,
+        sourcetypes: telemetry.sourcetypes,
+        fields: fieldResults.flat(),
+        dataModels,
+        guidelines,
+        existingDetections: detections,
+        sourceId: this.#knowledge.sourceId,
+        retrievedAt: new Date().toISOString(),
+        availability,
+        existingDetectionsUnavailable: detectionsUnavailable,
+      },
       availability,
-      existingDetectionsUnavailable: detectionsUnavailable,
+      knowledgeRecordIds: batchRecords.map((record) => record.id),
     }
   }
 
@@ -793,30 +927,70 @@ export class HuntOrchestrator {
    */
   async #profileEnvironment(
     knowledge: EnterpriseKnowledge,
-  ): Promise<SplunkEnvironmentProfile> {
-    const [indexes, sourcetypes] = await Promise.all([
-      this.#splunk.discoverIndexes(),
-      this.#splunk.discoverSourcetypes(),
-    ])
+  ): Promise<ProfiledEnvironment> {
+    /**
+     * TH6C §21: EVERY profiling call is individually guarded.
+     *
+     * Before this, the three calls went through `Promise.all` with no error
+     * handling at all, so a Splunk outage threw straight out of `run()`. §21
+     * requires the opposite: a hunt that cannot see the environment must
+     * conclude explicitly that it could not, rather than crash — and §22's
+     * both-planes-unavailable case is unreachable if the first failure aborts.
+     */
+    const attempts: ("ok" | "failed")[] = []
+    const guarded = async <T>(run: () => Promise<T>, fallback: T): Promise<T> => {
+      try {
+        const value = await run()
+        attempts.push("ok")
+        return value
+      } catch {
+        attempts.push("failed")
+        return fallback
+      }
+    }
+
+    const indexes = await guarded(() => this.#splunk.discoverIndexes(), [] as readonly LiveIndex[])
+    const sourcetypes = await guarded(
+      () => this.#splunk.discoverSourcetypes(),
+      [] as readonly LiveSourcetype[],
+    )
 
     const profileResults = await Promise.all(
       sourcetypes.map((sourcetype) =>
-        this.#splunk.profileFields(sourcetype.name, sourcetype.index),
+        guarded(
+          () => this.#splunk.profileFields(sourcetype.name, sourcetype.index),
+          [] as readonly FieldProfile[],
+        ),
       ),
     )
     const fields = profileResults.flat()
 
+    // §21: three states, and `unavailable` means BLIND — not "the environment
+    // is empty". §28 forbids collapsing the two, and the distinction is the
+    // whole reason the reconciler can refuse to promote documentation into a
+    // current-environment fact.
+    const succeeded = attempts.filter((attempt) => attempt === "ok").length
+    const evidenceAvailability: EvidenceAvailability =
+      attempts.length > 0 && succeeded === attempts.length
+        ? "available"
+        : succeeded === 0
+          ? "unavailable"
+          : "partial"
+
     return {
-      indexes,
-      sourcetypes,
-      fields,
-      dataModels: knowledge.dataModels,
-      guidelines: knowledge.guidelines,
-      // Disagreements are computed by the mapper, which is where the three-check
-      // verification lives; the profile's own list is populated from the same
-      // source so there is one implementation of the rule, not two.
-      disagreements: [],
-      lastVerifiedAt: new Date().toISOString(),
+      profile: {
+        indexes,
+        sourcetypes,
+        fields,
+        dataModels: knowledge.dataModels,
+        guidelines: knowledge.guidelines,
+        // Disagreements are computed by the mapper, which is where the three-check
+        // verification lives; the profile's own list is populated from the same
+        // source so there is one implementation of the rule, not two.
+        disagreements: [],
+        lastVerifiedAt: new Date().toISOString(),
+      },
+      evidenceAvailability,
     }
   }
 

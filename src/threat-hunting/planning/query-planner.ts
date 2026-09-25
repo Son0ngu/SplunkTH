@@ -26,6 +26,7 @@ import { isMappingUsable } from "../types/telemetry.ts"
 import type { HuntingHypothesis } from "../types/hypothesis.ts"
 import type { QueryIntent, SearchStage } from "../types/query.ts"
 import { derived } from "../types/provenance.ts"
+import type { ReconciledEnvironment } from "../reconciliation/types.ts"
 
 /** Default bounded window when the hypothesis does not narrow one. */
 export const DEFAULT_HUNT_LOOKBACK_SECONDS = 30 * 24 * 60 * 60
@@ -54,6 +55,7 @@ export class QueryPlanner {
     hypothesis: HuntingHypothesis,
     mapping: TelemetryMappingResult,
     environment: SplunkEnvironmentProfile,
+    reconciled?: ReconciledEnvironment,
   ): { intents: readonly QueryIntent[]; rationale: string } {
     if (!mapping.sufficientForQueryPlanning) {
       return {
@@ -66,17 +68,24 @@ export class QueryPlanner {
     const usable = mapping.mappings.filter(isMappingUsable)
 
     const intents: QueryIntent[] = []
+    const refused: string[] = []
     for (const candidate of usable) {
-      const intent = this.#intentFor(hypothesis, candidate, environment)
-      if (intent !== undefined) intents.push(intent)
+      const intent = this.#intentFor(hypothesis, candidate, environment, reconciled)
+      if (intent !== undefined) {
+        intents.push(intent)
+      } else if (reconciled !== undefined) {
+        refused.push(candidate.concept)
+      }
     }
 
     return {
       intents,
       rationale:
         intents.length === 0
-          ? "mappings exist but none can support a query at the cheapest sufficient stage"
-          : `planned ${intents.length} intent(s) at ${[...new Set(intents.map((i) => i.stage))].join(", ")} — the cheapest stage each mapping supports`,
+          ? refused.length > 0
+            ? `mappings exist but reconciliation marked every one non-executable (${refused.join(", ")}); no query may be planned on a documented-but-unverified subject (§6, §18)`
+            : "mappings exist but none can support a query at the cheapest sufficient stage"
+          : `planned ${intents.length} intent(s) at ${[...new Set(intents.map((i) => i.stage))].join(", ")} — the cheapest stage each mapping supports${refused.length > 0 ? `; ${refused.length} refused by reconciliation (${refused.join(", ")})` : ""}`,
     }
   }
 
@@ -105,16 +114,27 @@ export class QueryPlanner {
     hypothesis: HuntingHypothesis,
     mapping: TelemetryMapping,
     environment: SplunkEnvironmentProfile,
+    reconciled?: ReconciledEnvironment,
   ): QueryIntent | undefined {
-    return this.#intentFor(hypothesis, mapping, environment)
+    return this.#intentFor(hypothesis, mapping, environment, reconciled)
   }
 
   #intentFor(
     hypothesis: HuntingHypothesis,
     mapping: TelemetryMapping,
     environment: SplunkEnvironmentProfile,
+    reconciled?: ReconciledEnvironment,
   ): QueryIntent | undefined {
     if (mapping.index.length === 0 || mapping.index === "*") return undefined
+
+    // §18: the execution gate, enforced here as well as in the mapper.
+    //
+    // Both checks are on the same side of the boundary deliberately. The mapper
+    // decides whether a mapping EXISTS; this decides whether it may be ASKED.
+    // A mapping that slipped past the mapper's gate — because a future
+    // resolution path forgot it — is still refused here, so the two disagreeing
+    // fails closed rather than open.
+    if (reconciled !== undefined && !this.#executable(mapping, reconciled)) return undefined
 
     const stage: SearchStage = mapping.verification === "unverified" ? "DISCOVERY" : "AGGREGATION"
 
@@ -124,9 +144,14 @@ export class QueryPlanner {
     // which is enforced by the mapper having marked the mapping `mismatch`.
     const groupBy = groupByFields(mapping, hypothesis, environment)
 
+    // §11: the window is the SMALLER of the configured lookback and the bound
+    // reconciliation selected. Documented retention of 90d against an index
+    // holding 30d previously planned 90 days and silently reported the 30 days
+    // that came back as a 90-day finding. The knowledge claim is not rewritten;
+    // it is simply not what the plan uses.
     const timeRangeSeconds =
-      hypothesis.behavior.requiredTelemetryConcepts.length > 0
-        ? this.#defaultLookback
+      reconciled?.planningBoundSeconds !== undefined
+        ? Math.min(this.#defaultLookback, reconciled.planningBoundSeconds)
         : this.#defaultLookback
 
     return {
@@ -145,6 +170,28 @@ export class QueryPlanner {
       requiredFields: [...Object.values(mapping.fieldMapping)],
       provenance: derived(`mapping:${mapping.id}`, mapping.confidence),
     }
+  }
+
+  /**
+   * §6/§18: every environment subject this mapping names must be executable.
+   *
+   * The index and every field the query will filter on. Checking the index
+   * alone would let a query run against a live index using a field the
+   * reconciler refused, which is precisely the §18 hole.
+   */
+  #executable(mapping: TelemetryMapping, reconciled: ReconciledEnvironment): boolean {
+    const index = reconciled.indexes.find((candidate) => candidate.name === mapping.index)
+    if (index === undefined || !index.executionAllowed) return false
+
+    for (const name of Object.values(mapping.fieldMapping)) {
+      if (name === undefined) continue
+      const field = reconciled.fields.find(
+        (candidate) => candidate.subject === mapping.sourcetype && candidate.name === name,
+      )
+      if (field === undefined || !field.executionAllowed) return false
+    }
+
+    return true
   }
 
   /**

@@ -362,8 +362,15 @@ const MIGRATION_NOTE: SyntheticDocument = {
         // Deliberately the OLD name, so knowledge holds a claim live
         // contradicts. §23's scenario needs a knowledge fact that is not
         // merely stale but WRONG about the present environment.
-        { name: "CommandLine", of: "acme:process", type: "string" },
-        { name: "ParentProcessName", of: "acme:process", type: "string" },
+        //
+        // `renamedTo` is what makes the contradiction RESOLVABLE rather than
+        // merely detectable: it says which name supersedes this one, so the
+        // reconciler can select `process_command_line` and record §8's
+        // `schema-drift` instead of reporting an unresolved conflict between
+        // two names it has no reason to connect. The prose above says the same
+        // thing to a human; this says it to the engine.
+        { name: "CommandLine", of: "acme:process", type: "string", renamedTo: "process_command_line" },
+        { name: "ParentProcessName", of: "acme:process", type: "string", renamedTo: "parent_process_name" },
       ],
     },
   ],

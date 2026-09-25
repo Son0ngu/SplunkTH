@@ -31,6 +31,23 @@ export interface FieldKnowledge {
   /** Which sourcetype or data model this is a field OF. */
   of: string
   notes?: string
+  /**
+   * TH6C §8: the name that SUPERSEDES this one, when the source says so.
+   *
+   * Added because schema drift cannot be detected honestly without it. The
+   * synthetic corpus carries a migration note deprecating `CommandLine` in
+   * favour of `process_command_line`, but a note is prose: before this field,
+   * the two names arrived as two independent facts with nothing connecting
+   * them, and a reconciler could only have guessed the relation from the shape
+   * of the live data. Guessing is what §16 forbids ("encode environment-truth
+   * policy in code"), and it would have made the "migration KnowledgeFact" of
+   * §8 unidentifiable as such.
+   *
+   * Declared here, the link is a fact the knowledge plane asserts — which is
+   * exactly what it is. Absent on every fact whose source states no migration,
+   * so this is additive and no existing construction site changes.
+   */
+  renamedTo?: string
   provenance: Provenance
 }
 
@@ -132,6 +149,22 @@ export interface ExistingDetection {
 export type KnowledgeAvailability = "available" | "partial" | "unavailable"
 
 /**
+ * TH6C §21: how much of the EVIDENCE plane answered.
+ *
+ * The mirror of `KnowledgeAvailability`, and needed for the same reason. §21
+ * requires that a hunt whose live profiling failed must not turn documentation
+ * into current-environment truth — and it cannot even state that claim without
+ * a word for "we could not see the environment".
+ *
+ *   available   — every profiling call answered.
+ *   partial     — some answered; the profile is real but incomplete.
+ *   unavailable — nothing answered. The profile is empty because we are BLIND,
+ *                 not because the environment is empty. §28: those are
+ *                 different findings and must not be collapsed.
+ */
+export type EvidenceAvailability = "available" | "partial" | "unavailable"
+
+/**
  * §9: the enterprise environment as the KNOWLEDGE plane describes it.
  *
  * This is the output of `KnowledgeProvider` — advisory. It is NOT the
@@ -215,10 +248,52 @@ export interface SplunkEnvironmentProfile {
   fields: readonly FieldProfile[]
   /** Data models as known — from knowledge, so provenance is preserved (§9). */
   dataModels: readonly DataModelKnowledge[]
+  /**
+   * TH6C §10: acceleration, as PROVEN by the running system.
+   *
+   * `DataModelKnowledge.accelerated` is a documentation claim — the knowledge
+   * plane saying a model is accelerated, which is a claim about a configuration
+   * someone wrote down and which may since have changed. `SplOptimizer`'s
+   * tstats path is only sound over an acceleration that is actually ON, so §10
+   * requires the optimizer to choose it from live verification rather than from
+   * the document.
+   *
+   * This field is where live verification goes. Nothing populates it today, and
+   * that is the honest state rather than a gap: `SplunkProvider` has no
+   * data-model capability probe (its surface is discovery, field profiling and
+   * the three search entry points), so no provider can certify acceleration.
+   *
+   * The alternative — letting the ABSENCE of a probe stand in silently as the
+   * verdict — would make the same statement with none of the auditability: a
+   * reader could not tell "we verified and it is off" from "we cannot verify".
+   * Explicit and empty is the stronger form, and it means the day a probe is
+   * added, the optimizer's gate needs no change to become reachable.
+   */
+  dataModelCapabilities?: readonly DataModelCapability[]
   guidelines: readonly SearchGuideline[]
   /** Every knowledge/live conflict found while building this profile (§10). */
   disagreements: readonly Disagreement[]
   lastVerifiedAt: string
+}
+
+/**
+ * TH6C §10: a data model's acceleration as certified by the LIVE system.
+ *
+ * `verifiedAt` is required and `verifiedLive` is not optional, so an
+ * unverified capability cannot be expressed as a value of this type at all.
+ * That is deliberate: the type is the claim "something checked this against the
+ * running environment", and a value that could carry `verifiedLive: false`
+ * would eventually be read as a live observation that acceleration is off —
+ * which is a different statement from never having looked.
+ */
+export interface DataModelCapability {
+  /** The data model's name, matching `DataModelKnowledge.name`. */
+  name: string
+  /** True when the live system reports this model as accelerated. */
+  accelerated: boolean
+  /** When the live check ran. Required — an undated verification is not one. */
+  verifiedAt: string
+  provenance: Provenance
 }
 
 /**

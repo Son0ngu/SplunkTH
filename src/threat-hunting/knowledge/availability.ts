@@ -79,9 +79,17 @@ export interface AvailabilityResult {
   /**
    * Required operations for which no record exists at all.
    *
-   * Distinct from `notFoundOperations`: absence of a record means the lookup
-   * never ran or its result was never recorded, which is not the same claim as
-   * "it ran and the enterprise documents nothing".
+   * Reported for AUDIT, and deliberately NOT a degradation. The hunt's ledger
+   * records outcomes that need explaining — failures above all — while a
+   * lookup that simply worked leaves no entry, because "it worked" is the
+   * expected case and recording it would fill the ledger with noise.
+   *
+   * An earlier revision of this module treated an unrecorded required
+   * operation as degradation. It made every healthy hunt report `partial`,
+   * which is worse than useless: a flag that is always on carries no
+   * information, and the one hunt that genuinely ran blind would have been
+   * indistinguishable from the ordinary ones. The signal has to be RARE to
+   * mean anything.
    */
   unrecordedOperations: readonly KnowledgeOperation[]
 }
@@ -153,10 +161,12 @@ export function deriveKnowledgeAvailability(
     // §1: UNAVAILABLE is the TOTAL-LOSS case — nothing required answered and at
     // least one failed. Not "some failures".
     availability = "unavailable"
-  } else if (requiredFailed.length > 0 || unrecordedOperations.length > 0) {
+  } else if (requiredFailed.length > 0) {
     // §1: PARTIAL is some useful retrievals while others failed.
     availability = "partial"
   } else {
+    // Everything required answered. Operations with no record are ones that
+    // worked quietly; they do not degrade the hunt.
     availability = "available"
   }
 

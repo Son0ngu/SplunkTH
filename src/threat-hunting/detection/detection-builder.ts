@@ -53,6 +53,15 @@ export interface DetectionBuildInput {
   /** The ledger entries that justified building a detection at all. */
   evidence: readonly EvidenceLedgerEntry[]
   existingDetection: ExistingDetectionCheck
+  /**
+   * TH6C §14: the environment snapshot this candidate is built against.
+   *
+   * Required, so the compiler asks every construction site the question. A
+   * candidate that cannot name the environment state it came from cannot
+   * support the audit claim §14 makes — that Monday's candidate stays traceable
+   * to Monday's state after later verification changes what the system believes.
+   */
+  snapshotId: string
   /** §22's validation window. Defaults to the hunt's own bounded window. */
   validationLookbackSeconds?: number
 }
@@ -133,6 +142,7 @@ export class DetectionBuilder {
       },
       evidenceReferences: supporting.map((entry) => entry.id),
       existingDetection,
+      snapshotId: input.snapshotId,
       status: "candidate",
       provenance: derived(`hypothesis:${hypothesis.id}`, 0.7),
       timestamp: new Date().toISOString(),
