@@ -86,6 +86,22 @@ export type ReconciliationSubjectKind =
   | "retention"
   | "detection"
 
+/**
+ * §26: the coordinate a fact-id map is keyed by, e.g. `field:acme:process.foo`.
+ *
+ * Emitted by the engine alongside every record because the engine is the only
+ * thing that knows which coordinate it LOOKED UP — reconstructing the key from
+ * `subjectKind` + `subject` elsewhere would be a second implementation of the
+ * same convention, and the two would drift silently: a mismatched key is a
+ * lookup miss, and a miss yields an empty list that reads as "no facts" rather
+ * than as an error.
+ *
+ * `subjectKind` cannot stand in for it. For a field the coordinate is
+ * `<sourcetype>.<name>` while `subject` is the field name, so the join needs
+ * the sourcetype — which appears only in the coordinate.
+ */
+export type ReconciliationCoordinate = string
+
 /** §15: the minimum a ledger record must carry, plus the linkage §26 needs. */
 export interface ReconciliationRecord {
   /** Minted by the ledger, `rec-<n>`. */
@@ -97,6 +113,12 @@ export interface ReconciliationRecord {
   subjectKind: ReconciliationSubjectKind
   /** e.g. `"acme:process.parent_process_name"`. */
   subject: string
+  /**
+   * §26: the key this subject's facts are filed under in the fact-id maps
+   * (`field:acme:process.parent_process_name`). Emitted by the engine, which
+   * performed the lookup and is therefore the only authority on the key.
+   */
+  coordinate: ReconciliationCoordinate
   /** The knowledge facts that asserted the knowledge side (§26 walk-back). */
   knowledgeFactIds: readonly string[]
   /** The evidence records that backed the live side (§26 walk-back). */

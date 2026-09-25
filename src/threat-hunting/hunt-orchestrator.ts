@@ -50,6 +50,7 @@ import {
   InMemoryReconciliationLedger,
   type ReconciliationLedger,
 } from "./reconciliation/ledger.ts"
+import type { ReconciliationOutcome } from "./reconciliation/engine.ts"
 import { ReconciliationEngine } from "./reconciliation/engine.ts"
 import { InMemorySnapshotStore } from "./reconciliation/snapshot.ts"
 import type { ReconciledEnvironment } from "./reconciliation/types.ts"
@@ -178,6 +179,149 @@ export interface LoadedKnowledge {
   knowledge: EnterpriseKnowledge
   availability: KnowledgeAvailability
   knowledgeRecordIds: readonly string[]
+  /**
+   * §11: retention the documentation claims, keyed by index name.
+   *
+   * `IndexKnowledge` carries no retention field — the synthetic corpus states
+   * none, and a real knowledge source may not either — so this is `undefined`
+   * today and the engine's retention decisions fall back to the live window.
+   * It exists as a named place for the claim to arrive rather than leaving the
+   * engine to infer a window from an absence.
+   */
+  retentionSeconds?: Readonly<Record<string, number>>
+}
+
+/**
+ * §26: the coordinates that map a reconciliation record back to its facts.
+ *
+ * The reconciliation record is the JOIN between the two planes, and a join with
+ * no keys on either side is just a row. These maps are what let a reader start
+ * at a `DetectionCandidate`, resolve its snapshot, read a record, and arrive at
+ * the knowledge fact and the evidence entry that produced it — without parsing
+ * the trace.
+ *
+ * Keyed by the SAME coordinate strings the engine reads (`field:<of>.<name>`,
+ * `index:<name>`, …). The two are written in separate files and must agree; a
+ * test asserts the walk resolves end to end, which is what catches a drift
+ * between them rather than a comment claiming they match.
+ */
+function factIdsFor(
+  loaded: LoadedKnowledge,
+  evidence: readonly EvidenceLedgerEntry[],
+  queriesByCandidateId: ReadonlyMap<string, QueryRecord>,
+): {
+  knowledgeFactIds: Record<string, readonly string[]>
+  evidenceFactIds: Record<string, readonly string[]>
+} {
+  const knowledgeFactIds: Record<string, readonly string[]> = {}
+  const evidenceFactIds: Record<string, readonly string[]> = {}
+
+  // Knowledge side. A fact's id is its provenance `sourceId`, which the
+  // providers build deterministically from the fact's own coordinates
+  // (`<sourceId>#field.<of>.<name>`), so the coordinate is recoverable from the
+  // knowledge object itself rather than from the order facts happened to arrive
+  // in.
+  //
+  // It must be `sourceId` and NOT `source`: `source` is the PLANE
+  // (`"knowledge"` / `"live-splunk"`), identical on every fact in the request,
+  // so reading it would file all forty subjects under a single shared id — a
+  // chain that appears to resolve and leads every record to the same fact. That
+  // is the §26 failure mode stated precisely: a walk that terminates somewhere
+  // wrong rather than nowhere.
+  //
+  // A fact with no `sourceId` gets an EMPTY list rather than a stand-in. §28's
+  // rule generalises here: "we hold this fact but cannot address it" is a real
+  // state, and giving it a placeholder would make an unaddressable fact look
+  // like a resolvable one.
+  //
+  // `knowledgeRecordIds` is deliberately NOT consulted here: a ledger record
+  // groups the facts of one RETRIEVAL, and a second retrieval of the same field
+  // would add a duplicate id under the same coordinate.
+  const idsOf = (provenance: { sourceId?: string }): readonly string[] =>
+    provenance.sourceId === undefined ? [] : [provenance.sourceId]
+
+  for (const field of loaded.knowledge.fields) {
+    knowledgeFactIds[`field:${field.of}.${field.name}`] = idsOf(field.provenance)
+  }
+  for (const index of loaded.knowledge.indexes) {
+    knowledgeFactIds[`index:${index.name}`] = idsOf(index.provenance)
+  }
+  for (const sourcetype of loaded.knowledge.sourcetypes) {
+    knowledgeFactIds[`sourcetype:${sourcetype.name}`] = idsOf(sourcetype.provenance)
+  }
+  for (const model of loaded.knowledge.dataModels) {
+    knowledgeFactIds[`data-model:${model.name}`] = idsOf(model.provenance)
+  }
+  for (const detection of loaded.knowledge.existingDetections) {
+    knowledgeFactIds[`detection:${detection.id}`] = idsOf(detection.provenance)
+  }
+
+  // Evidence side. The engine asks for evidence by SUBJECT coordinate
+  // (`field:<of>.<name>`, `sourcetype:<name>`, `index:<name>`), and the evidence
+  // ledger keys entries by the QUERY they came from — different vocabularies.
+  //
+  // The join between them is the query's own `intent`, which names the fields
+  // and the concept the query asked about. Reading it is what makes §26's walk
+  // resolve: without it the evidence ids would be addressable only under a key
+  // nothing looks up, and a reconciliation record's `evidenceFactIds` would be
+  // empty for every subject — a complete-looking chain that terminates at the
+  // record exactly where §26 says it must continue.
+  //
+  // THE LOOKUP IS BY THE CANDIDATE'S `id`, NOT BY THE QUERY RECORD'S OWN ID.
+  // The two are different id spaces: `#recordQuery` mints `query-<candidate>-<n>`
+  // onto the record, while the evidence reducer is handed `candidate.id` as its
+  // `queryId` and stores that on every entry and sample. Matching the record's
+  // `id` against an entry's `queryId` therefore never hits — and it fails
+  // SILENTLY, because a lookup miss and an unattributable entry both produce an
+  // empty list.
+  //
+  // The map is keyed by `candidateId`, and each query record's candidate id is
+  // recovered from `record.intent.id` (`SPLOptimizer` mints `spl-<intent.id>`
+  // and the optimizer is the only minter of candidates). Going through the
+  // optimizer's own rule rather than string-matching a `spl-` prefix keeps the
+  // relation declared: if that derivation ever changes, the plan and this join
+  // change together, instead of this quietly joining nothing again.
+  //
+  // An entry supports EVERY subject its query named, because the query was the
+  // observation of that subject. Filing it under one and not the others would
+  // make the walk succeed or fail depending on which field a record happened to
+  // be about.
+  for (const entry of evidence) {
+    const query = queriesByCandidateId.get(entry.queryId)
+    // No query means the entry has nothing to attribute it to. It stays
+    // addressable under its own id so it is not lost, but it joins to no
+    // subject — which is honest: an entry we cannot attribute is not evidence
+    // for anything in particular (§28: do not invent a relation).
+    if (query === undefined) {
+      evidenceFactIds[`evidence:${entry.id}`] = [entry.id]
+      continue
+    }
+
+    const subjects = new Set<string>()
+    const { intent } = query
+    // `indexes`/`sourcetypes` are LISTS on the intent (a query may span
+    // several), and every one of them is a subject the observation is evidence
+    // for.
+    for (const index of intent.indexes) {
+      if (index !== "*") subjects.add(`index:${index}`)
+    }
+    for (const sourcetype of intent.sourcetypes ?? []) {
+      subjects.add(`sourcetype:${sourcetype}`)
+      for (const field of [...intent.requiredFields, ...intent.groupBy]) {
+        subjects.add(`field:${sourcetype}.${field}`)
+      }
+    }
+
+    for (const subject of subjects) {
+      const held = evidenceFactIds[subject] ?? []
+      evidenceFactIds[subject] = [...held, entry.id]
+    }
+    // Also addressable under its own id, so a consumer holding an entry id can
+    // resolve it without knowing which subject it was filed against.
+    evidenceFactIds[`evidence:${entry.id}`] = [entry.id]
+  }
+
+  return { knowledgeFactIds, evidenceFactIds }
 }
 
 /**
@@ -343,36 +487,23 @@ export class HuntOrchestrator {
       knowledgeAvailability: loaded.availability,
       evidenceAvailability: profiled.evidenceAvailability,
       snapshotId,
+      // §11: what the documentation claims about retention, when the knowledge
+      // plane stated it. `IndexKnowledge` has no retention field — the synthetic
+      // corpus carries none and a real one may not — so this is empty today and
+      // the engine's retention decisions fall back to the live window. Passed
+      // explicitly rather than omitted so the wiring is visible: the day a
+      // knowledge source states retention, this is where it arrives.
+      ...(loaded.retentionSeconds !== undefined
+        ? { knowledgeRetentionSeconds: loaded.retentionSeconds }
+        : {}),
     })
     const reconciled = outcome.environment
-    for (const draft of outcome.drafts) {
-      this.reconciliationLedger.record(snapshotId, draft)
-    }
-    // §13/§14: the snapshot is appended HERE, once per run, and never updated.
-    // It stores ids rather than payloads — the three ledgers already hold the
-    // facts, and a second copy could disagree with the first.
-    this.snapshots.record({
-      hypothesisId: hypothesis.id,
-      knowledgeAvailability: loaded.availability,
-      evidenceAvailability: profiled.evidenceAvailability,
-      knowledgeRecordIds: loaded.knowledgeRecordIds,
-      reconciliationRecordIds: this.reconciliationLedger
-        .forSnapshot(snapshotId)
-        .map((record) => record.id),
-      // Filled in below where the ledgers are complete; the snapshot is
-      // appended here because §14 requires the environment state to be frozen
-      // at the moment the hunt resolved it, not after evidence accumulates.
-      queryRecordIds: [],
-      evidenceRecordIds: [],
-      scope: {
-        indexes: environment.indexes.map((index) => index.name),
-        lookbackSeconds: reconciled.planningBoundSeconds ?? this.#budget.maxLookbackSeconds,
-      },
-      ...(reconciled.planningBoundSeconds !== undefined
-        ? { planningBoundSeconds: reconciled.planningBoundSeconds }
-        : {}),
-      environment: reconciled,
-    })
+    // §26: the reconciliation records are FILED at the end of the run, not
+    // here, and the fact-id maps are built at the same moment. Both need the
+    // evidence ledger, which is only populated once the search loop has run —
+    // so filing here (as an earlier revision did) resolved every
+    // `evidenceFactIds` against an empty ledger and produced records whose
+    // evidence side was silently blank. See `#fileReconciliations`.
     const driftCount =
       outcome.drift.schemaDrift.length +
       outcome.drift.coverageDrift.length +
@@ -421,6 +552,28 @@ export class HuntOrchestrator {
       transitions.push(moved.transition)
       hypothesis = moved.hypothesis
       trace.push({ step: "assess", detail: `inconclusive — ${assessment.reasoning}` })
+      // §13/§22: the snapshot is appended HERE TOO. This is the
+      // insufficient-environment exit, which is precisely the outcome a reader
+      // most needs an audit trail for: "we concluded inconclusive" without a
+      // record says nothing about WHICH planes failed to answer. An earlier
+      // revision returned straight out of this branch, so the one result §22
+      // exists to produce was the one result with no snapshot.
+      this.#recordSnapshot({
+        hypothesis,
+        loaded,
+        profiled,
+        reconciled,
+        // No query ever ran on this path, so the evidence ledger is empty and
+        // the join has nothing to find. Filing here still records the knowledge
+        // side and gives the snapshot records to name — which is the point of
+        // §22's audit trail — rather than leaving both blank.
+        reconciliationRecordIds: this.#fileReconciliations({
+          outcome,
+          hypothesis,
+          loaded,
+          snapshotId,
+        }),
+      })
       return {
         hypothesis,
         mapping,
@@ -639,6 +792,26 @@ export class HuntOrchestrator {
         detail: "hypothesis supported but no candidate query survived to build from",
       })
     }
+
+    // §26: filed here, with the fact ids, because this is the first point at
+    // which the evidence ledger holds the entries those ids name.
+    const reconciliationRecordIds = this.#fileReconciliations({
+      outcome,
+      hypothesis,
+      loaded,
+      snapshotId,
+    })
+
+    // §13/§14: the snapshot is appended ONCE per run and never updated. See
+    // `#recordSnapshot` for why it happens here rather than at reconciliation
+    // time.
+    this.#recordSnapshot({
+      hypothesis,
+      loaded,
+      profiled,
+      reconciled,
+      reconciliationRecordIds,
+    })
 
     return {
       hypothesis,
@@ -992,6 +1165,133 @@ export class HuntOrchestrator {
       },
       evidenceAvailability,
     }
+  }
+
+  /**
+   * §26: file this run's reconciliation records, with the fact ids that make
+   * the walk resolve. Returns the ids the ledger minted, for the snapshot.
+   *
+   * ── WHY THIS IS NOT DONE AT RECONCILIATION TIME ───────────────────────────
+   *
+   * It was, and the result was a chain that resolved on the knowledge side and
+   * was blank on the evidence side. The engine reconciles at step 4b, before
+   * the search loop has run — necessarily so, because the mapper and planner
+   * consume its verdict — and at that moment `EvidenceLedger` is empty. Every
+   * `evidenceFactIds` was therefore looked up against nothing, and an empty
+   * list is indistinguishable from "this subject genuinely has no evidence"
+   * (§28: a lookup miss must not read as a finding). §26's walk stopped at the
+   * record.
+   *
+   * The engine stays where it is; only the FILING moves. The drafts are pure
+   * values it already produced, and holding them until the evidence exists is
+   * what lets the join see real entries. Nothing about §14 is loosened by the
+   * delay: a record is still written once, into an append-only ledger, and
+   * still describes the environment state captured before any query ran.
+   */
+  #fileReconciliations(input: {
+    outcome: ReconciliationOutcome
+    hypothesis: HuntingHypothesis
+    loaded: LoadedKnowledge
+    snapshotId: string
+  }): readonly string[] {
+    const { outcome, hypothesis, loaded, snapshotId } = input
+
+    // §26: the fact ids that let a candidate walk back to what it was built
+    // from. Without these the reconciliation records name no knowledge or
+    // evidence facts and §26's chain stops at the record — "no transcript
+    // parsing should be needed" becomes "no chain exists".
+    const { knowledgeFactIds, evidenceFactIds } = factIdsFor(
+      loaded,
+      this.evidenceLedger.forHypothesis(hypothesis.id),
+      // The join from an evidence entry to the subjects its query named, keyed
+      // by the SPL candidate id — which is what an evidence entry's `queryId`
+      // holds. See `factIdsFor` for why the record's own id will not do.
+      new Map(
+        this.queryLedger
+          .all()
+          .map((record) => [`spl-${record.intentId}`, record] as const),
+      ),
+    )
+
+    const ids: string[] = []
+    for (const draft of outcome.drafts) {
+      // The draft carries the coordinate the engine LOOKED UP, so this reads the
+      // fact-id maps under the same key the engine did rather than rebuilding it
+      // from `subjectKind` + `subject`. A rebuilt key would be a second
+      // implementation of one convention, and a mismatch is invisible: the
+      // lookup would miss and the empty list would read as "no facts" (§28).
+      //
+      // A draft that already names its facts keeps them. The engine resolves
+      // some coordinates itself (a rename accumulates both the superseded and
+      // the superseding knowledge fact under one record), and overwriting that
+      // with a single-key lookup would drop half of what §8 requires be kept.
+      const knowledge = draft.knowledgeFactIds.length > 0
+        ? draft.knowledgeFactIds
+        : (knowledgeFactIds[draft.coordinate] ?? [])
+      const evidence = draft.evidenceFactIds.length > 0
+        ? draft.evidenceFactIds
+        : (evidenceFactIds[draft.coordinate] ?? [])
+      ids.push(
+        this.reconciliationLedger.record(snapshotId, {
+          ...draft,
+          knowledgeFactIds: knowledge,
+          evidenceFactIds: evidence,
+        }),
+      )
+    }
+    return ids
+  }
+
+  /**
+   * §13/§14: append this run's environment snapshot. Called on EVERY exit path.
+   *
+   * ── WHY IT IS NOT CALLED AT RECONCILIATION TIME ──────────────────────────
+   *
+   * §13 asks a snapshot to name the query and evidence records as well as the
+   * knowledge and reconciliation ones, and those only exist once the hunt has
+   * run. Appending at reconciliation time would freeze `queryRecordIds: []`
+   * forever — the store deliberately has no update method (§14) — and §26's
+   * walk from a candidate down to its queries would terminate in an empty array.
+   *
+   * §14 is not weakened by delaying it. What must be frozen is the ENVIRONMENT
+   * STATE the hunt reconciled against, and `reconciled` here is the same
+   * immutable object the reconciliation produced, captured before any query ran.
+   * A later verification cannot reach back and change it.
+   *
+   * ── WHY IT IS A METHOD RATHER THAN A COPY AT EACH RETURN ─────────────────
+   *
+   * `run()` has two exits: the §22 insufficient-environment path and the normal
+   * one. An earlier revision appended the snapshot only on the second, so the
+   * one result §22 exists to produce — "we could not read the environment" — was
+   * the one result carrying no record of which planes failed. Extracting the
+   * call makes that omission impossible to reintroduce at one exit and not the
+   * other.
+   */
+  #recordSnapshot(input: {
+    hypothesis: HuntingHypothesis
+    loaded: LoadedKnowledge
+    profiled: ProfiledEnvironment
+    reconciled: ReconciledEnvironment
+    reconciliationRecordIds: readonly string[]
+  }): void {
+    const { hypothesis, loaded, profiled, reconciled, reconciliationRecordIds } = input
+    this.snapshots.record({
+      hypothesisId: hypothesis.id,
+      knowledgeAvailability: loaded.availability,
+      evidenceAvailability: profiled.evidenceAvailability,
+      knowledgeRecordIds: loaded.knowledgeRecordIds,
+      reconciliationRecordIds,
+      queryRecordIds: this.queryLedger.forHypothesis(hypothesis.id).map((record) => record.id),
+      evidenceRecordIds: this.evidenceLedger.forHypothesis(hypothesis.id).map((record) => record.id),
+      scope: {
+        indexes: profiled.profile.indexes.map((index) => index.name),
+        lookbackSeconds: reconciled.planningBoundSeconds ?? this.#budget.maxLookbackSeconds,
+      },
+      ...(reconciled.planningBoundSeconds !== undefined
+        ? { planningBoundSeconds: reconciled.planningBoundSeconds }
+        : {}),
+      environment: reconciled,
+    })
   }
 
   #mappingFor(intent: QueryIntent, mapping: TelemetryMappingResult) {

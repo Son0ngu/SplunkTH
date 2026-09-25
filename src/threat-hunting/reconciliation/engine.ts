@@ -107,11 +107,17 @@ export class ReconciliationEngine {
     const drafts: ReconciliationDraft[] = []
     const timestamp = new Date().toISOString()
 
+    // The single funnel every draft passes through, and therefore the one place
+    // that can guarantee each draft carries the coordinate §26 needs. The key is
+    // supplied by the calling site — the same expression it uses to dereference
+    // the fact-id maps — so the key that is looked up and the key that is
+    // recorded are one expression rather than two that must agree.
     const file = (
-      draft: Omit<ReconciliationDraft, "snapshotId">,
+      draft: Omit<ReconciliationDraft, "snapshotId" | "coordinate">,
+      coordinate: string,
     ): string => {
       const id = `rec-${drafts.length}`
-      drafts.push(draft)
+      drafts.push({ ...draft, coordinate })
       // The SAME identity the ledger will mint for this draft. The ledger walks
       // the drafts in order from an empty snapshot, so index `n` here is
       // `rec-n` there — and agreeing on the scheme is what lets `recordId`
@@ -173,7 +179,10 @@ export class ReconciliationEngine {
 
   #reconcileIndexes(
     input: ReconcileInput,
-    file: (draft: Omit<ReconciliationDraft, "snapshotId">) => string,
+    file: (
+      draft: Omit<ReconciliationDraft, "snapshotId" | "coordinate">,
+      coordinate: string,
+    ) => string,
     recordIds: string[],
     evidenceBlind: boolean,
   ): readonly ReconciledIndex[] {
@@ -210,7 +219,7 @@ export class ReconciliationEngine {
             ? "documented and observed; live observation is authoritative for execution"
             : "observed live with no documentation; usable, and recorded as documentation lag rather than as a fault (§7)",
 
-      })
+      }, `index:${liveIndex.name}`)
       recordIds.push(recordId)
       reconciled.push({
         name: liveIndex.name,
@@ -242,7 +251,7 @@ export class ReconciliationEngine {
           ? "the evidence plane was unavailable, so this index could not be checked — NOT that it is missing (§21)"
           : "documented but not observed; it may exist, but no current-environment search may be planned on an unverified index (§6)",
 
-      })
+      }, `index:${documented.name}`)
       recordIds.push(recordId)
       reconciled.push({
         name: documented.name,
@@ -259,7 +268,10 @@ export class ReconciliationEngine {
 
   #reconcileSourcetypes(
     input: ReconcileInput,
-    file: (draft: Omit<ReconciliationDraft, "snapshotId">) => string,
+    file: (
+      draft: Omit<ReconciliationDraft, "snapshotId" | "coordinate">,
+      coordinate: string,
+    ) => string,
     recordIds: string[],
     evidenceBlind: boolean,
   ): readonly ReconciledSourcetype[] {
@@ -291,7 +303,7 @@ export class ReconciliationEngine {
             ? "documented and observed; live observation is authoritative for execution"
             : "observed live with no documentation; usable (§7)",
 
-      })
+      }, `sourcetype:${live.name}`)
       recordIds.push(recordId)
       reconciled.push({
         name: live.name,
@@ -317,7 +329,7 @@ export class ReconciliationEngine {
           ? "the evidence plane was unavailable, so this sourcetype could not be checked (§21)"
           : "documented but not observed; not executable (§6)",
 
-      })
+      }, `sourcetype:${documented.name}`)
       recordIds.push(recordId)
       reconciled.push({
         name: documented.name,
@@ -335,7 +347,10 @@ export class ReconciliationEngine {
 
   #reconcileFields(
     input: ReconcileInput,
-    file: (draft: Omit<ReconciliationDraft, "snapshotId">) => string,
+    file: (
+      draft: Omit<ReconciliationDraft, "snapshotId" | "coordinate">,
+      coordinate: string,
+    ) => string,
     recordIds: string[],
     evidenceBlind: boolean,
   ): readonly ReconciledField[] {
@@ -413,7 +428,7 @@ export class ReconciliationEngine {
             ? "documented and observed; live observation is authoritative"
             : "observed live with no documentation; usable (§7)",
 
-      })
+      }, `field:${liveField.sourcetype}.${liveField.name}`)
       recordIds.push(recordId)
       reconciled.push({
         subject: liveField.sourcetype,
@@ -468,7 +483,7 @@ export class ReconciliationEngine {
           liveValue: `${renamed} (coverage ${(liveSibling.coverage * 100).toFixed(0)}%)`,
           executionAllowed: true,
           resolutionReason: `the documentation records ${documented.name} as renamed to ${renamed}, and live observation finds ${renamed} at ${(liveSibling.coverage * 100).toFixed(0)}% while ${documented.name} is absent; the superseding name is used and both documented facts are retained (§8)`,
-        })
+        }, `field:${documented.of}.${renamed}`)
         recordIds.push(recordId)
         reconciled.push({
           subject: documented.of,
@@ -504,7 +519,7 @@ export class ReconciliationEngine {
             ? `documented as renamed to ${renamed}, but live observation did not find that name either; no mapping may be planned on an unverified field (§6)`
             : "documented but not observed; excluded from mapping and recorded as a disagreement (§6)",
 
-      })
+      }, `field:${documented.of}.${documented.name}`)
       recordIds.push(recordId)
       reconciled.push({
         subject: documented.of,
@@ -523,7 +538,10 @@ export class ReconciliationEngine {
 
   #reconcileDataModels(
     input: ReconcileInput,
-    file: (draft: Omit<ReconciliationDraft, "snapshotId">) => string,
+    file: (
+      draft: Omit<ReconciliationDraft, "snapshotId" | "coordinate">,
+      coordinate: string,
+    ) => string,
     recordIds: string[],
   ): readonly DataModelReconciliation[] {
     const liveCapabilities = new Map(
@@ -564,7 +582,7 @@ export class ReconciliationEngine {
             : "documented as accelerated but the running system reports it is NOT; the optimized path must not be used (§10)"
           : "the documentation claims acceleration but no live probe can verify it; the optimized path must not be used on an unverified claim (§10)",
 
-      })
+      }, `data-model:${model.name}`)
       recordIds.push(recordId)
 
       return {
@@ -583,7 +601,10 @@ export class ReconciliationEngine {
 
   #reconcileRetention(
     input: ReconcileInput,
-    file: (draft: Omit<ReconciliationDraft, "snapshotId">) => string,
+    file: (
+      draft: Omit<ReconciliationDraft, "snapshotId" | "coordinate">,
+      coordinate: string,
+    ) => string,
     recordIds: string[],
     evidenceBlind: boolean,
   ): readonly RetentionDecision[] {
@@ -648,7 +669,7 @@ export class ReconciliationEngine {
                 ? `observed window ${liveSeconds}s with no documented claim; planning is bounded to what the index demonstrably holds (§11)`
                 : `documented ${knowledgeSeconds}s with no live observation; planning uses the documented claim, which is unverified (§11)`,
 
-      })
+      }, `retention:${name}`)
       recordIds.push(recordId)
 
       decisions.push({
@@ -670,7 +691,10 @@ export class ReconciliationEngine {
 
   #reconcileDetections(
     input: ReconcileInput,
-    file: (draft: Omit<ReconciliationDraft, "snapshotId">) => string,
+    file: (
+      draft: Omit<ReconciliationDraft, "snapshotId" | "coordinate">,
+      coordinate: string,
+    ) => string,
     recordIds: string[],
   ): readonly DetectionReconciliation[] {
     return input.knowledge.existingDetections.map((detection) => {
@@ -697,7 +721,7 @@ export class ReconciliationEngine {
             ? `${detection.name} documents telemetry that live observation positively shows absent; the documentation is stale (§12)`
             : `${detection.name} is documented; whether it is currently enabled is UNKNOWN, because no provider can inspect saved searches (§12) — documented is not active`,
 
-      })
+      }, `detection:${detection.id}`)
       recordIds.push(recordId)
 
       return {

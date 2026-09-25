@@ -55,20 +55,46 @@ export interface FakeSplunkProviderOptions {
    * not cost this" and "this is cheap" are not the same answer.
    */
   estimatesUnreliable?: boolean
+  /**
+   * TH6C §21/§25: make every ENVIRONMENT-READING call throw, as an outage does.
+   *
+   * The distinction this exists to preserve is the one §28 names: a provider
+   * that cannot be reached is not an environment with nothing in it. Without a
+   * way to simulate the outage, the only available "empty environment" is one
+   * where the calls SUCCEED and return nothing — which is a different claim, and
+   * testing the degraded path against it would assert the wrong thing while
+   * looking green.
+   *
+   * Deliberately scoped to the discovery and profiling methods. `runAggregateSearch`
+   * and its siblings still work, because a hunt that cannot see the environment
+   * may still reach the search stage for concepts already mapped, and making
+   * every method throw would collapse two distinct failures into one.
+   */
+  unavailable?: boolean
 }
 
 export class FakeSplunkProvider implements SplunkProvider {
   readonly sourceId: string
   #estimatesUnreliable: boolean
+  #unavailable: boolean
   /** Counts every executed search, so tests can assert budget behaviour. */
   readonly executedSearches: GuardedSearch[] = []
 
   constructor(options: FakeSplunkProviderOptions = {}) {
     this.sourceId = options.sourceId ?? SYNTHETIC_LIVE_ID
     this.#estimatesUnreliable = options.estimatesUnreliable ?? false
+    this.#unavailable = options.unavailable ?? false
+  }
+
+  /** §21: the outage, raised in the same shape a transport failure would be. */
+  #guard(): void {
+    if (this.#unavailable) {
+      throw new Error(`splunk unreachable: ${this.sourceId}`)
+    }
   }
 
   async discoverIndexes(): Promise<readonly LiveIndex[]> {
+    this.#guard()
     return SYNTHETIC_INDEXES.map((index) => ({
       name: index.name,
       eventCount: index.eventCount,
@@ -77,6 +103,7 @@ export class FakeSplunkProvider implements SplunkProvider {
   }
 
   async discoverSourcetypes(index?: string): Promise<readonly LiveSourcetype[]> {
+    this.#guard()
     return SYNTHETIC_SOURCETYPES.filter(
       (sourcetype) => index === undefined || sourcetype.index === index,
     ).map((sourcetype) => ({
@@ -97,6 +124,7 @@ export class FakeSplunkProvider implements SplunkProvider {
     sourcetype: string,
     index: string,
   ): Promise<readonly FieldProfile[]> {
+    this.#guard()
     void index
     return SYNTHETIC_FIELDS.filter(
       (field) => field.sourcetype === sourcetype && !field.onlyKnowledge,

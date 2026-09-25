@@ -34,6 +34,7 @@ import { describe, it } from "node:test"
 
 import { QueryGuard } from "../../src/threat-hunting/planning/query-guard.ts"
 import { SplOptimizer } from "../../src/threat-hunting/planning/spl-optimizer.ts"
+import { ReconciliationEngine } from "../../src/threat-hunting/reconciliation/engine.ts"
 import { ResultReducer } from "../../src/threat-hunting/analysis/result-reducer.ts"
 import { TelemetryMapper } from "../../src/threat-hunting/planning/telemetry-mapper.ts"
 import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
@@ -330,6 +331,122 @@ describe("§26 E/F — tstats is chosen only when a model justifies it", () => {
     assert.equal(result.usesDataModel, false)
     assert.ok(!/tstats/.test(result.spl))
     assert.ok(result.rationale.some((line) => /does not expose/.test(line)))
+  })
+})
+
+// ── TH6C §10: the reconciled capability gate ────────────────────────────────
+
+describe("TH6C §10 — only a VERIFIED live capability authorizes tstats", () => {
+  /**
+   * These cases are the §10 requirement stated as behaviour: "SPLOptimizer MUST
+   * NOT choose tstats merely from Knowledge. Only verified suitable live
+   * capability may authorize the optimized tstats path."
+   *
+   * The E/F cases above deliberately pass NO `reconciled` argument, so they
+   * exercise the pre-TH6C path where `model.accelerated` is read directly. That
+   * path still exists so the twelve existing call sites keep working, which
+   * means passing E/F tells us nothing about the gate §10 actually adds. A
+   * suite that stopped there would be green against an optimizer that ignored
+   * the reconciled view entirely — the exact failure §10 names.
+   *
+   * The pair below is the same matched-pair discipline as E/F: the first case
+   * alone passes against an optimizer that never uses tstats, the second alone
+   * against one that always does.
+   */
+  /** The reconciled view, built through the REAL engine rather than a stub. */
+  function reconciledWith(capability: {
+    /** Omitted means NO probe ran — the field only a live probe populates. */
+    liveAccelerated?: boolean
+  }): ReturnType<ReconciliationEngine["reconcile"]>["environment"] {
+    // Built by the engine so these cases exercise the capability vocabulary the
+    // optimizer will actually be handed. A hand-rolled stub would let the two
+    // drift while both looked right.
+    const engine = new ReconciliationEngine()
+    return engine.reconcile({
+      knowledge: {
+        indexes: [],
+        sourcetypes: [],
+        fields: [],
+        guidelines: [],
+        existingDetections: [],
+        dataModels: [acceleratedModel(true, ["process_name", "host_name"])],
+        sourceId: "SPLUNK-DOCS",
+        retrievedAt: "2026-09-01T00:00:00.000Z",
+        availability: "available",
+      },
+      profile: environment({
+        // No probe ⇒ `dataModelCapabilities` is absent, which is precisely the
+        // "documentation claims acceleration, nothing verified it" state §10 is
+        // about. A capability entry exists only when a live check produced it.
+        ...(capability.liveAccelerated === undefined
+          ? {}
+          : {
+              dataModelCapabilities: [
+                {
+                  name: "Endpoint.Processes",
+                  accelerated: capability.liveAccelerated,
+                  verifiedAt: "2026-09-01T00:00:00.000Z",
+                  provenance: live("test-probe", 0.9, "2026-09-01T00:00:00.000Z"),
+                },
+              ],
+            }),
+      }),
+      knowledgeAvailability: "available",
+      evidenceAvailability: "available",
+      snapshotId: "snap-test",
+    }).environment
+  }
+
+  it("REFUSES tstats when the documentation claims acceleration but no live probe verified it", () => {
+    // The §10 case, and the one that matters most in practice: `accelerated:
+    // true` reaches the profile through KNOWLEDGE, so acting on it is choosing
+    // tstats from a document. The rewrite does not fail loudly — Splunk falls
+    // back to raw search — so the query appears optimized and costs what it
+    // always did.
+    const result = optimizer.optimize(
+      intent({ groupBy: ["host_name"], requiredFields: ["host_name"] }),
+      mapping({ dataModel: "Endpoint.Processes" }),
+      environment(),
+      reconciledWith({}),
+    )
+    assert.equal(result.usesDataModel, false)
+    assert.ok(!/tstats/.test(result.spl), `tstats was chosen on an unverified claim: ${result.spl}`)
+    assert.ok(
+      result.rationale.some((line) => /no live probe can verify/i.test(line)),
+      `expected an unverified-capability rationale, got: ${result.rationale.join(" | ")}`,
+    )
+  })
+
+  it("AUTHORIZES tstats when a live probe verified the capability and every field is exposed", () => {
+    // The mirror. Without this the case above passes against an optimizer that
+    // simply never takes the optimized path — and §10 forbids choosing tstats
+    // from knowledge, not the optimized path itself.
+    const result = optimizer.optimize(
+      intent({ groupBy: ["host_name"], requiredFields: ["host_name"] }),
+      mapping({ dataModel: "Endpoint.Processes" }),
+      environment(),
+      reconciledWith({ liveAccelerated: true }),
+    )
+    assert.equal(result.usesDataModel, true)
+    assert.match(result.spl, /tstats/)
+  })
+
+  it("REFUSES tstats when a live probe positively found the model NOT accelerated", () => {
+    // Distinct from unverified: here the running system was asked and said no.
+    // The rationale must say WHICH of the two happened, because "we could not
+    // check" and "we checked and it is off" call for different follow-up.
+    const result = optimizer.optimize(
+      intent({ groupBy: ["host_name"], requiredFields: ["host_name"] }),
+      mapping({ dataModel: "Endpoint.Processes" }),
+      environment(),
+      reconciledWith({ liveAccelerated: false }),
+    )
+    assert.equal(result.usesDataModel, false)
+    assert.ok(!/tstats/.test(result.spl))
+    assert.ok(
+      result.rationale.some((line) => /is NOT accelerated/i.test(line)),
+      `expected a verified-not-accelerated rationale, got: ${result.rationale.join(" | ")}`,
+    )
   })
 })
 
