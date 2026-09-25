@@ -152,8 +152,17 @@ than silent.
 
 ## Status
 
-Milestones TH0–TH5 are complete. The full offline suite is green and the
+Milestones TH0–TH6C are complete, offline-tested. The full suite is green and the
 synthetic end-to-end hunt produces a `DetectionCandidate` rather than a query.
+
+The two planes — knowledge ([KNOWLEDGE-PLANE.md](KNOWLEDGE-PLANE.md)) and
+evidence ([EVIDENCE-PLANE.md](EVIDENCE-PLANE.md)) — are held against one another
+by a deterministic reconciliation layer ([RECONCILIATION.md](RECONCILIATION.md)).
+Each hunt freezes that layer's verdict into an immutable
+[environment snapshot](ENVIRONMENT-SNAPSHOT.md) at the moment it resolves.
+
+**Nothing is live-verified.** No Splunk, NotebookLM or MCP server exists in this
+environment, so every reconciliation so far has been between synthetic planes.
 
 **The `DetectionCandidate` is a candidate.** §22 is explicit that it is not
 production-ready, and its `status` field says so. It is not deployed to anything.

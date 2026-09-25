@@ -172,3 +172,36 @@ The one requirement the interface imposes that a naive adapter would fail is
 **`observedAt` on every fact** — a knowledge source that cannot say when it was
 last reviewed cannot support the staleness reporting this plane exists for.
 
+---
+
+## Health comes from the ledger, not from the provider (TH6C §1)
+
+Availability is **derived from this batch's `KnowledgeLedger` records**, not read
+off the provider object. An earlier revision exposed degradation through
+properties such as `lastRetrievalFailed` and `lastFailureCategory` that are not
+part of `KnowledgeProvider` at all — a hidden duck-typed coupling between the
+orchestrator and one implementation's internals.
+
+The semantics, per required operation:
+
+| status | verdict |
+|---|---|
+| `success`, `partial` | answered |
+| `not-found` | **answered nothing — an ANSWER, not a failure** |
+| `provider-error`, `timeout`, `invalid` | failed |
+
+`available` requires every required operation answered; a failure on a
+**non-required** operation does not degrade the hunt. `not-found` is the
+distinction that matters most: an enterprise documenting nothing about a concept
+is not an enterprise with a broken knowledge plane, and conflating them reports
+a working source as an outage.
+
+**The trap this had to avoid.** `NotebookLMKnowledgeProvider` never sets
+`hypothesisId`, so deriving availability via `forHypothesis(id)` would see *zero*
+provider failures and report `available` for a completely dead plane. Batch ids
+are therefore captured locally from `KnowledgeLedger.record`'s return value.
+
+**Nothing here is live-verified.** See
+[RECONCILIATION.md](RECONCILIATION.md) for how this plane's claims are held
+against the evidence plane's observations.
+

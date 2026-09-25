@@ -160,3 +160,42 @@ evidence that the integration works against a real estate — it is evidence tha
 it is *correct against the described contract*, which is a different and weaker
 claim.
 
+
+---
+
+## What this plane is authoritative about, and what it is not (TH6C)
+
+**For what exists in Splunk now, this plane is authoritative.** That is the whole
+of §5's rule, and it means a live observation beats a documented claim regardless
+of how confident the document is — resolved by **verification class**, never by
+comparing numbers.
+
+It is *not* authoritative about what the organisation intended. Documentation
+answers that question, and it survives reconciliation intact. See
+[RECONCILIATION.md](RECONCILIATION.md).
+
+### Two absences that must not be conflated
+
+**Zero coverage is absence, not sparse coverage.** `profileFields` returns a row
+for every field a sourcetype *declares*, including ones no event carries, with
+`coverage: 0`. That row is this plane saying *this name is declared and empty*,
+which is a different claim from *present on 12% of events*. Treating the two
+alike classified `CommandLine` — a field live positively does not have — as
+"present but populated on 0%, usable for filtering", which is false in both
+halves.
+
+**An unavailable plane is not an empty one.** `FakeSplunkProvider` gained an
+`unavailable` option, scoped to the environment-reading methods, purely so the
+outage can be simulated at all. Testing the degraded path against a provider that
+*answers and returns nothing* asserts a different claim from the one §21 makes,
+and would have looked green while doing it.
+
+### The capability this plane cannot yet certify
+
+`SplunkProvider` exposes no data-model capability probe — its surface is
+discovery, field profiling and three search entry points. So
+`dataModelCapabilities` exists on the profile and **nothing populates it**, which
+means every acceleration claim is unverified and the `tstats` gate refuses. That
+is the honest state rather than a gap: the alternative would let the *absence* of
+a probe stand in silently as the verdict, making "we verified and it is off"
+indistinguishable from "we cannot verify".

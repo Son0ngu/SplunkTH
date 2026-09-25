@@ -177,3 +177,45 @@ declares its permission requirement, enforced by the core's permission engine
 unchanged (§18: existing filesystem permission guarantees are not weakened).
 
 Any SPL executed internally has passed `QueryGuard`. There is no other route.
+
+---
+
+## What the environment allows, and what the documentation claims (TH6C)
+
+Three of the stages above gained an **optional** `reconciled?: ReconciledEnvironment`
+argument. Absent means the pre-TH6C behaviour, so every existing call site is
+unchanged; present means the stage reads the reconciliation's verdict instead of
+deriving its own, because §17 forbids two implementations of one policy.
+
+| Stage | Reads from the reconciled view |
+|---|---|
+| `TelemetryMapper` | `executionAllowed` per subject, rather than re-deriving conflicts |
+| `QueryPlanner` | refuses any name whose record is not executable; clamps `timeRangeSeconds` to `planningBoundSeconds` |
+| `SplOptimizer` | the `tstats` gate requires a live-verified capability, not a documented one |
+
+### §10, the case where a rewrite looks like an optimization and is not
+
+A `tstats` rewrite over a model that is genuinely not accelerated **does not
+fail** — Splunk silently falls back to raw search. The query appears optimized
+and costs exactly what it always did, which makes the documentation's word the
+wrong thing to act on.
+
+`SplOptimizer`'s gate therefore admits `tstats` only when a **live probe verified
+the capability** and the model exposes every required field. Today nothing
+populates `dataModelCapabilities`, so the optimized path is refused for every
+model in this repository — which §24 asserts directly, on the generated SPL
+rather than on a rationale line.
+
+The efficiency suite's E/F cases pass no reconciled view, so they exercise the
+legacy path and **cannot see this gate**. Cases that drive the real engine were
+added beside them; without those, the suite would be green against an optimizer
+that ignored verification entirely.
+
+### §11, the bound that is not a measurement
+
+`planningBoundSeconds` is `min(documentation's claim, live window)`. When the
+evidence plane could not be read it is `undefined`, **not `0`** (§28) — zero
+would be a measurement, and a consumer comparing against a threshold would read
+an outage as a real bound. The documented 90-day claim is never silently
+rewritten to the observed 30; both are recorded, and the query is planned against
+the live-supported one.

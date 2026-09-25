@@ -297,17 +297,40 @@ Threat-hunting specialization — gaps, all deliberate:
    `docs/threat-hunting/EVIDENCE-PLANE.md`: coverage (not just existence) and
    sample values, since both feed the §10 mismatch detection.
 
-8. **`ThreatInterpreter` is rule-based, not model-based.** It recognises the
+8. **TH6C reconciles two planes that are both synthetic here.** The
+   `ReconciliationEngine` is deterministic and fully tested, but every
+   reconciliation it has performed in this repo was between
+   `FakeKnowledgeProvider` and `FakeSplunkProvider`. That is enough to prove the
+   POLICY — the state vocabulary, the execution gate, the retention bound, the
+   snapshot immutability — and not enough to prove it against a real enterprise's
+   drift. Two requirements are unimplementable as literally written against the
+   current provider surface, and both were resolved with the user by adding
+   explicit vocabulary rather than inferring a relation from evidence:
+
+   - **§8's rename link is DECLARED, not inferred.** No rename/supersede relation
+     existed on the knowledge plane, so `FieldKnowledge` gained `renamedTo`. A
+     reconciler that correlated "documented name absent + similarly-named field
+     present" would be inferring a relation from evidence, which §16's spirit
+     argues against.
+   - **§10's acceleration claim has no probe.** `SplunkProvider` exposes no
+     data-model capability probe, so `SplunkEnvironmentProfile.dataModelCapabilities`
+     was added and **nothing populates it**. Every acceleration claim is therefore
+     unverified and the `tstats` gate refuses — the honest state, and visible in
+     the type rather than implied by an absence.
+
+   See `docs/threat-hunting/RECONCILIATION.md`.
+
+9. **`ThreatInterpreter` is rule-based, not model-based.** It recognises the
    patterns it was written for and reports an `uncertainty` note for everything
    else rather than silently producing an empty behaviour. This is honest but
    narrow: a threat description outside its vocabulary produces a thin
    hypothesis. Replacing it with an LLM is a natural later step, and the
    `ThreatBehavior` contract is where it would plug in.
 
-9. **`DetectionCandidate` is never deployed.** Its `status` is `candidate` and
+10. **`DetectionCandidate` is never deployed.** Its `status` is `candidate` and
    nothing writes it to a detection store, by design (§22).
 
-10. **One synthetic enterprise.** The fixture describes a single small estate.
+11. **One synthetic enterprise.** The fixture describes a single small estate.
     Scale-dependent behaviour — a hunt over hundreds of indexes, or a budget that
     genuinely binds on volume — is therefore not exercised. The §26 G test works
     around this by setting a tight budget, because the fixture has only nine
@@ -337,6 +360,7 @@ The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 | TH5 — synthetic E2E, efficiency tests, docs | **complete** | §25, §26, §30 |
 | TH6A — Splunk MCP evidence adapter | **complete, offline-tested** | §28 |
 | TH6B — NotebookLM knowledge adapter | **complete, offline-tested** | §28 |
+| TH6C — knowledge/evidence reconciliation | **complete, offline-tested** | only synthetic planes exist |
 | Live verification against either server | **not started — no server available** | §24, §27 |
 
 **M4 is deliberately not marked complete.** The adapter is written against the
