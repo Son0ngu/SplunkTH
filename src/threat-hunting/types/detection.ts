@@ -52,6 +52,20 @@ export type ExistingDetectionRelationship =
   | "partially-covered" // an existing rule covers part of it
   | "gap"               // nothing detects this
   | "duplicate-risk"    // a near-identical rule exists
+  /**
+   * Correction 5: the lookup that would establish coverage did not succeed.
+   *
+   * This is NOT a softer `gap`. `gap` is a finding about the enterprise — "we
+   * looked, and nothing here detects this" — and it is the positive claim that
+   * justifies writing a new rule. When the knowledge plane is unavailable we
+   * have looked at nothing, and the honest answer is that we cannot say (§9:
+   * absence of knowledge is not evidence of absence).
+   *
+   * The distinction has teeth: `gap` produces a recommendation to build the
+   * rule, `unknown` produces a recommendation to establish coverage first. A
+   * hunt that reports `gap` during an outage ships a duplicate rule.
+   */
+  | "unknown"
 
 export interface ExistingDetectionCheck {
   relationship: ExistingDetectionRelationship

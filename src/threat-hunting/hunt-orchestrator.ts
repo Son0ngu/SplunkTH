@@ -23,10 +23,33 @@ import type { HuntingHypothesis, HypothesisTransition, HypothesisStatus } from "
 import type { QueryBudget, QueryIntent, SPLCandidate, QueryRecord, GuardDecision } from "./types/query.ts"
 import type { ReducedEvidence, HypothesisAssessment, EvidenceLedgerEntry } from "./types/evidence.ts"
 import type { DetectionCandidate } from "./types/detection.ts"
-import type { EnterpriseKnowledge, SplunkEnvironmentProfile, TelemetryMappingResult } from "./types/telemetry.ts"
-import { isMappingUsable } from "./types/telemetry.ts"
+import type {
+  DataModelKnowledge,
+  EnterpriseKnowledge,
+  ExistingDetection,
+  FieldKnowledge,
+  KnowledgeAvailability,
+  SearchGuideline,
+  SplunkEnvironmentProfile,
+  TelemetryMappingResult,
+} from "./types/telemetry.ts"
+import { isMappingUsable, knowledgeIsDegraded } from "./types/telemetry.ts"
 
 import type { KnowledgeProvider } from "./knowledge/knowledge-provider.ts"
+import {
+  InMemoryKnowledgeLedger,
+  type KnowledgeLedger,
+  type KnowledgeRetrievalRecord,
+} from "./knowledge/knowledge-ledger.ts"
+import type {
+  KnowledgeOperation,
+  KnowledgeRequest,
+} from "./knowledge/notebooklm/transport.ts"
+import { requestKey } from "./knowledge/notebooklm/transport.ts"
+import {
+  classifyKnowledgeError,
+  statusForCategory,
+} from "./knowledge/notebooklm/errors.ts"
 import type { SplunkProvider, GuardedSearch, SearchResultMeta } from "./splunk/splunk-provider.ts"
 import { guardedSearch } from "./splunk/splunk-provider.ts"
 import { HuntCancelledError, McpTransportError, scrubMessage } from "./splunk/mcp/errors.ts"
@@ -59,6 +82,72 @@ export interface HuntTraceEntry {
   detail: string
 }
 
+/**
+ * §17/correction 1: does this provider REPORT its own retrieval failures?
+ *
+ * Asked structurally rather than by requiring the accessors on
+ * `KnowledgeProvider`, and the reason is §3: the contract is the system's
+ * boundary and widening it to fit one implementation is exactly what the brief
+ * forbids. A §17-conformant provider — one that degrades instead of throwing —
+ * necessarily has this signal somewhere; a provider that throws does not need
+ * it. So it is detected, and a provider without it simply takes the
+ * exception path.
+ *
+ * The consequence of getting this wrong is asymmetric and worth naming: a
+ * provider that HAS the signal and is not asked reports a blind hunt as
+ * `available`, which is the silent degradation correction 1 exists to prevent.
+ */
+function reportsRetrievalFailure(
+  provider: KnowledgeProvider,
+): boolean {
+  const candidate = provider as {
+    lastRetrievalFailed?: unknown
+  }
+  return (
+    typeof candidate.lastRetrievalFailed === "boolean" &&
+    candidate.lastRetrievalFailed
+  )
+}
+
+/** The failure a provider reported about its most recent lookup. */
+function reportedFailure(provider: KnowledgeProvider): {
+  category: string
+  recoverable: boolean
+  message: string
+} {
+  const candidate = provider as {
+    lastFailureCategory?: unknown
+    sourceId: string
+  }
+  return {
+    category:
+      typeof candidate.lastFailureCategory === "string"
+        ? candidate.lastFailureCategory
+        : "unknown",
+    // §17: an unclassified outage is treated as recoverable so the hunt loop
+    // may try again rather than writing it off — the conservative direction,
+    // since refusing to retry a transient fault loses knowledge permanently.
+    recoverable: true,
+    message: `the knowledge provider reported a failed retrieval (${candidate.sourceId})`,
+  }
+}
+
+/**
+ * The retrieval records a provider kept for itself, when it keeps any.
+ *
+ * Read structurally for the same reason as `reportsRetrievalFailure` (§3: the
+ * contract is not widened for one implementation), and used for ADOPTION rather
+ * than duplication — see the note at the call site. A provider that keeps no
+ * ledger yields nothing, which is correct: it has nothing this hunt is missing.
+ */
+function providerRecords(provider: KnowledgeProvider): readonly KnowledgeRetrievalRecord[] {
+  const candidate = provider as { ledger?: { all?: unknown } }
+  const all = candidate.ledger?.all
+  if (typeof all !== "function") return []
+  const records = (all as () => unknown).call(candidate.ledger)
+  return Array.isArray(records) ? (records as readonly KnowledgeRetrievalRecord[]) : []
+}
+
 export interface HuntResult {
   hypothesis: HuntingHypothesis
   mapping: TelemetryMappingResult
@@ -67,6 +156,21 @@ export interface HuntResult {
   detection?: DetectionCandidate
   /** Ordered narrative of what the hunt did, for a report and for a test. */
   trace: readonly HuntTraceEntry[]
+  /**
+   * Correction 1 (§17): how much of the knowledge plane answered.
+   *
+   * Required, not optional, and deliberately so. The §17 rule is that a
+   * knowledge-plane failure must not become a refuted hypothesis — but the
+   * degradation it prescribes has a second half that is easy to skip: the hunt
+   * must SAY it ran degraded. A `supported` verdict reached without the
+   * enterprise's documentation is a different, weaker claim than one reached
+   * with it, and a caller reading only `assessment.verdict` cannot tell them
+   * apart. Making the field required means the compiler asks every construction
+   * site the question, including the tests.
+   */
+  knowledgeAvailability: KnowledgeAvailability
+  /** Correction 1: true when `knowledgeAvailability !== "available"`. */
+  knowledgeDegraded: boolean
 }
 
 /** The default budget. Conservative on purpose: §15 is a hard boundary. */
@@ -104,6 +208,16 @@ export class HuntOrchestrator {
   readonly overlapAnalyzer = new DetectionOverlapAnalyzer()
   readonly evidenceLedger = new InMemoryEvidenceLedger()
   readonly queryLedger = new InMemoryQueryLedger()
+  /**
+   * §16 (TH6B): the knowledge plane's own record.
+   *
+   * The third ledger, and the one that exists to make a DEGRADED hunt legible.
+   * A knowledge lookup that failed leaves no trace anywhere else — the pipeline
+   * degrades to empty knowledge and keeps hunting, which from the outside is
+   * identical to "the enterprise documents nothing about this". This is what
+   * makes the two distinguishable.
+   */
+  readonly knowledgeLedger: KnowledgeLedger = new InMemoryKnowledgeLedger()
 
   constructor(options: HuntOrchestratorOptions) {
     this.#knowledge = options.knowledge
@@ -163,9 +277,13 @@ export class HuntOrchestrator {
 
     // ── 3. knowledge plane ──────────────────────────────────────────────────
     const knowledge = await this.#loadKnowledge(hypothesis)
+    // Correction 1: the degradation is stated in the trace, not left to be
+    // inferred from counts. A reader scanning the narrative sees the outage at
+    // the point it happened.
+    const degraded = knowledgeIsDegraded(knowledge)
     trace.push({
       step: "knowledge",
-      detail: `knowledge source ${knowledge.sourceId}: ${knowledge.indexes.length} indexes, ${knowledge.sourcetypes.length} sourcetypes, ${knowledge.guidelines.length} guidelines, ${knowledge.existingDetections.length} existing detections`,
+      detail: `knowledge source ${knowledge.sourceId} [${knowledge.availability ?? "available"}${degraded ? ", DEGRADED" : ""}]: ${knowledge.indexes.length} indexes, ${knowledge.sourcetypes.length} sourcetypes, ${knowledge.guidelines.length} guidelines, ${knowledge.existingDetections.length} existing detections${knowledge.existingDetectionsUnavailable === true ? ", existing detections UNAVAILABLE" : ""}`,
     })
 
     // ── 4. evidence plane ───────────────────────────────────────────────────
@@ -204,7 +322,15 @@ export class HuntOrchestrator {
       transitions.push(moved.transition)
       hypothesis = moved.hypothesis
       trace.push({ step: "assess", detail: `inconclusive — ${assessment.reasoning}` })
-      return { hypothesis, mapping, assessment, transitions, trace }
+      return {
+        hypothesis,
+        mapping,
+        assessment,
+        transitions,
+        trace,
+        knowledgeAvailability: knowledge.availability ?? "available",
+        knowledgeDegraded: degraded,
+      }
     }
 
     // ── 6. plan -> optimize -> guard -> execute -> reduce -> analyse ────────
@@ -369,13 +495,21 @@ export class HuntOrchestrator {
     if (status === "supported" && lastCandidate !== undefined && intent !== undefined) {
       const mappingForIntent = this.#mappingFor(intent, mapping)
       if (mappingForIntent !== undefined) {
-        const existing = await this.#knowledge.lookupExistingDetections(
-          hypothesis.requiredTelemetry,
-        )
+        // Correction 5: reuse what `#loadKnowledge` already established rather
+        // than calling the provider a second time.
+        //
+        // The previous code re-queried here, which was wrong twice over. It spent
+        // a second network round-trip on facts already in hand (§15), and — worse
+        // — it was UNGUARDED: a provider that threw on the first call could throw
+        // here too, at the very end of a hunt that had otherwise completed, and
+        // the exception would escape `run()` and destroy the whole result. Using
+        // the loaded value removes the second failure point entirely, and makes
+        // the flag `#loadKnowledge` computed the authoritative one.
         const overlap = this.overlapAnalyzer.analyze({
           hypothesis,
           mapping: mappingForIntent,
-          existing,
+          existing: knowledge.existingDetections,
+          existingDetectionsUnavailable: knowledge.existingDetectionsUnavailable === true,
         })
         trace.push({
           step: "overlap",
@@ -405,7 +539,16 @@ export class HuntOrchestrator {
       })
     }
 
-    return { hypothesis, mapping, assessment, transitions, detection, trace }
+    return {
+      hypothesis,
+      mapping,
+      assessment,
+      transitions,
+      detection,
+      trace,
+      knowledgeAvailability: knowledge.availability ?? "available",
+      knowledgeDegraded: degraded,
+    }
   }
 
   /**
@@ -437,28 +580,235 @@ export class HuntOrchestrator {
 
   // ── internals ───────────────────────────────────────────────────────────
 
+  /**
+   * §17 (TH6B): load the knowledge plane, degrading to empty on failure.
+   *
+   * THE DEFECT THIS REPLACES
+   *
+   * This used to run four lookups through `Promise.all` with no error handling.
+   * A knowledge outage did not degrade the hunt — it DESTROYED it: the rejection
+   * propagated out of `run()` and the caller got an exception instead of a
+   * result. §17 names the "failure becomes refuted" class; this was worse
+   * (failure became "no hunt at all"), and it was reachable from a perfectly
+   * ordinary transient outage because `FakeKnowledgeProvider({unavailable:true})`
+   * throws exactly as a real provider would.
+   *
+   * WHY DEGRADING TO EMPTY IS SAFE, NOT MERELY NON-FATAL
+   *
+   * An empty knowledge plane is the state the pipeline is already built to
+   * handle. The mapper is live-first — it resolves a mapping from observation
+   * and consults knowledge only to confirm or contradict — so with no knowledge
+   * at all it still reaches `supported` from evidence alone. That was verified
+   * before this was written, not assumed.
+   *
+   * WHAT IS DELIBERATELY DIFFERENT NOW (correction 1)
+   *
+   * The degradation is RECORDED, in three places, because "we kept hunting" and
+   * "we kept hunting blind" must not look the same from outside:
+   *   - each failure is appended to the `KnowledgeLedger` (§16), so WHY is
+   *     auditable rather than inferred from a suspiciously empty result;
+   *   - `availability` is set on the returned knowledge;
+   *   - a trace line says how many lookups failed.
+   *
+   * EVERY lookup is individually guarded. A single try/catch around the whole
+   * group would mean one failed lookup discards the four that succeeded, which
+   * is a real loss: a hunt with guidelines and indexes but no detection list is
+   * markedly better off than one with nothing.
+   */
   async #loadKnowledge(hypothesis: HuntingHypothesis): Promise<EnterpriseKnowledge> {
-    const [{ indexes, sourcetypes }, guidelines, dataModels, detections] =
-      await Promise.all([
-        this.#knowledge.lookupTelemetry(hypothesis.requiredTelemetry),
-        this.#knowledge.lookupSearchGuidelines(),
-        this.#knowledge.lookupDataModels(),
-        this.#knowledge.lookupExistingDetections(hypothesis.requiredTelemetry),
-      ])
+    const failures: string[] = []
 
-    const fieldResults = await Promise.all(
-      sourcetypes.map((sourcetype) => this.#knowledge.lookupFields(sourcetype.name)),
+    /**
+     * Run one lookup, recording its failure and substituting `fallback`.
+     *
+     * TWO WAYS A LOOKUP CAN FAIL, and only one of them throws.
+     *
+     * A provider that raises is caught here. But a §17-conformant provider does
+     * NOT raise: it resolves to an empty result and records the failure in its
+     * own ledger, because §17 forbids a knowledge failure from becoming a
+     * refuted hypothesis and a throw is how that happens. So an outage arrives
+     * as a legitimate-looking empty value, and a try/catch alone would report a
+     * totally blind hunt as `available` — the exact silent-degradation error
+     * correction 1 exists to prevent.
+     *
+     * Hence the second check: after a successful call, ask the provider whether
+     * that call was an ANSWER or an OUTAGE. `lastRetrievalFailed` is the
+     * provider's own report and is the authoritative signal; the catch below is
+     * the fallback for a provider that throws anyway (the fake does).
+     */
+    const attempt = async <T>(
+      operation: KnowledgeOperation,
+      subject: string | undefined,
+      concepts: readonly string[] | undefined,
+      run: () => Promise<T>,
+      fallback: T,
+    ): Promise<T> => {
+      const request: KnowledgeRequest = {
+        operation,
+        ...(subject !== undefined ? { subject } : {}),
+        ...(concepts !== undefined ? { concepts } : {}),
+      }
+
+      /**
+       * Record one failure.
+       *
+       * `recorded` guards against double-recording: a provider that has already
+       * written its own ledger entry must not have a second, differently-worded
+       * one appended here, or the failure count — which decides between
+       * `partial` and `unavailable` — would be inflated and the audit trail
+       * would show two failures where one lookup failed.
+       */
+      const recordFailure = (
+        category: string,
+        recoverable: boolean,
+        message: string,
+        recorded: boolean,
+      ): void => {
+        failures.push(`${operation}: ${category}`)
+        if (recorded) return
+        this.knowledgeLedger.record({
+          hypothesisId: hypothesis.id,
+          operation,
+          provider: this.#knowledge.sourceId,
+          request,
+          requestKey: requestKey(request),
+          // §9/correction 2: the provider's REAL status. A failure is never
+          // dressed as a legitimate empty result.
+          status: statusForCategory(category as Parameters<typeof statusForCategory>[0]),
+          cacheHit: false,
+          factIds: [],
+          citations: [],
+          failure: { category, recoverable, message },
+          factCount: 0,
+        })
+      }
+
+      try {
+        const value = await run()
+
+        // §17: the provider resolved, but did it ANSWER? A §17 provider reports
+        // an outage through its own accessor rather than by throwing.
+        if (reportsRetrievalFailure(this.#knowledge)) {
+          const failure = reportedFailure(this.#knowledge)
+          recordFailure(
+            failure.category,
+            failure.recoverable,
+            failure.message,
+            // The §17 provider records the failure in its OWN ledger as it
+            // happens, so writing a second copy here would double-count it.
+            // That is the right call for the COUNT — but not for the AUDIT,
+            // and this is the case worth being careful about, because the two
+            // are not the same requirement.
+            //
+            // A provider keeping its own ledger is an implementation detail of
+            // the provider. The hunt's ledger is the one a reader of THIS hunt
+            // has in hand, and a hunt reported `knowledgeDegraded: true` whose
+            // own ledger is empty is a degradation nobody can audit — the
+            // reader sees the flag, follows it to the ledger, and finds
+            // nothing. So the records are adopted below, after the lookups.
+            true,
+          )
+          return fallback
+        }
+
+        return value
+      } catch (error) {
+        const info = classifyKnowledgeError(operation, error)
+        recordFailure(info.category, info.recoverable, info.message, false)
+        return fallback
+      }
+    }
+
+    const telemetry = await attempt(
+      "telemetry",
+      undefined,
+      hypothesis.requiredTelemetry,
+      () => this.#knowledge.lookupTelemetry(hypothesis.requiredTelemetry),
+      { indexes: [], sourcetypes: [] },
+    )
+    const guidelines = await attempt(
+      "guidelines",
+      undefined,
+      undefined,
+      () => this.#knowledge.lookupSearchGuidelines(),
+      [] as readonly SearchGuideline[],
+    )
+    const dataModels = await attempt(
+      "data-models",
+      undefined,
+      undefined,
+      () => this.#knowledge.lookupDataModels(),
+      [] as readonly DataModelKnowledge[],
     )
 
+    // Correction 5: this one's failure is remembered by NAME, not only counted,
+    // because it changes the detection-overlap verdict from `gap` to `unknown`
+    // downstream — a knowledge outage must not become the positive finding
+    // "nothing here detects this behaviour".
+    let detectionsUnavailable = false
+    const detections = await attempt(
+      "detections",
+      undefined,
+      hypothesis.requiredTelemetry,
+      () => this.#knowledge.lookupExistingDetections(hypothesis.requiredTelemetry),
+      [] as readonly ExistingDetection[],
+    ).then((value) => {
+      // `attempt` resolves to the fallback rather than throwing, so the flag is
+      // derived from whether a failure was recorded for this operation.
+      detectionsUnavailable = failures.some((entry) => entry.startsWith("detections:"))
+      return value
+    })
+
+    // Fields are looked up per sourcetype, so a failure on one sourcetype does
+    // not cost the fields of the others. Each still records its own ledger entry.
+    const fieldResults = await Promise.all(
+      telemetry.sourcetypes.map((sourcetype) =>
+        attempt(
+          "fields",
+          sourcetype.name,
+          undefined,
+          () => this.#knowledge.lookupFields(sourcetype.name),
+          [] as readonly FieldKnowledge[],
+        ),
+      ),
+    )
+
+    // Correction 1: which of the three states this is. `unavailable` is not
+    // "some failures" — it is the total-loss case, where nothing answered and
+    // the hunt is running on evidence alone.
+    const total = 4 + telemetry.sourcetypes.length
+    const availability: KnowledgeAvailability =
+      failures.length === 0
+        ? "available"
+        : failures.length >= total
+          ? "unavailable"
+          : "partial"
+
+    // Adoption, not duplication. A §17 provider records its own failures as they
+    // happen and `recordFailure` above deliberately declined to write a second
+    // copy, so for those the hunt's ledger would otherwise be empty precisely
+    // when it matters most. Append the records it holds that this ledger does
+    // not, so the audit trail is complete and no entry appears twice.
+    if (availability !== "available") {
+      const held = this.knowledgeLedger.all()
+      for (const record of providerRecords(this.#knowledge)) {
+        if (!held.some((entry) => entry.id === record.id)) {
+          this.knowledgeLedger.append(record)
+        }
+      }
+    }
+
     return {
-      indexes,
-      sourcetypes,
+      indexes: telemetry.indexes,
+      sourcetypes: telemetry.sourcetypes,
       fields: fieldResults.flat(),
       dataModels,
       guidelines,
       existingDetections: detections,
       sourceId: this.#knowledge.sourceId,
       retrievedAt: new Date().toISOString(),
+      availability,
+      existingDetectionsUnavailable: detectionsUnavailable,
     }
   }
 

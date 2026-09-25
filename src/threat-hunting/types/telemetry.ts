@@ -115,6 +115,23 @@ export interface ExistingDetection {
 }
 
 /**
+ * Correction 1 (TH6B): how much of the knowledge plane actually answered.
+ *
+ * The knowledge plane degrades rather than aborting (§17) — the hunt continues
+ * on evidence alone. That is the right behaviour and it creates exactly one
+ * hazard: a hunt that ran with NO documentation is externally indistinguishable
+ * from a hunt that ran with all of it, because both produce a verdict.
+ *
+ *   available   — every lookup answered.
+ *   partial     — some answered, some failed. Usable knowledge, incomplete.
+ *   unavailable — nothing answered, or the provider is not configured.
+ *
+ * `partial` and `unavailable` are both "we are missing something", but only
+ * `unavailable` means the verdict was reached with no documentation at all.
+ */
+export type KnowledgeAvailability = "available" | "partial" | "unavailable"
+
+/**
  * §9: the enterprise environment as the KNOWLEDGE plane describes it.
  *
  * This is the output of `KnowledgeProvider` — advisory. It is NOT the
@@ -131,6 +148,41 @@ export interface EnterpriseKnowledge {
   /** Which knowledge source this all came from — for the audit trail. */
   sourceId: string
   retrievedAt: string
+  /**
+   * Correction 1: how much of this is real.
+   *
+   * Optional on the TYPE so every existing construction site keeps compiling —
+   * a synthetic `EnterpriseKnowledge` in a unit test is legitimately
+   * `"available"` and need not say so. Absence is read as `"available"` by
+   * `knowledgeIsDegraded` below, and the orchestrator — the one place that
+   * actually talks to a provider — always sets it explicitly.
+   */
+  availability?: KnowledgeAvailability
+  /**
+   * Correction 5: the existing-detection lookup specifically failed.
+   *
+   * Separate from `availability` because the consequence is different in kind.
+   * A failed guidelines lookup makes the hunt less well-informed; a failed
+   * detection lookup makes the detection-overlap verdict UNKNOWABLE, and
+   * `unknown` is the only honest answer (see `ExistingDetectionRelationship`).
+   */
+  existingDetectionsUnavailable?: boolean
+}
+
+/**
+ * Correction 1: whether this knowledge plane was degraded, and how.
+ *
+ * A function rather than a field read because `availability` is optional and
+ * "absent means available" is a policy decision that should be made in one
+ * place. Note that `existingDetectionsUnavailable` alone makes this true even
+ * when every call succeeded: a hunt that cannot see the enterprise's existing
+ * rules has a gap in what it knows, whether or not the transport was healthy.
+ */
+export function knowledgeIsDegraded(knowledge: EnterpriseKnowledge): boolean {
+  return (
+    (knowledge.availability ?? "available") !== "available" ||
+    knowledge.existingDetectionsUnavailable === true
+  )
 }
 
 /** An index as observed live (§8 discoverIndexes). */

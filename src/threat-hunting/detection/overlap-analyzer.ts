@@ -12,17 +12,21 @@
  * than a step a caller may skip, and the judgement is made against the
  * knowledge plane's own detections WITH the live provider able to confirm them.
  *
- * THE FOUR RELATIONSHIPS
+ * THE FIVE RELATIONSHIPS
  *
  *   covered           — an existing rule already detects exactly this
  *   partially-covered — an existing rule covers part of it
  *   duplicate-risk    — a near-identical rule exists and the new one adds nothing
- *   gap               — nothing detects this
+ *   gap               — we looked, and nothing detects this
+ *   unknown           — we could not look (correction 5); NOT a soft gap
  *
  * `covered` and `duplicate-risk` both mean "do not generate" — but for different
  * reasons, and the recommendation differs: the first is "extend the existing
  * rule's documentation", the second is "the new rule would be a maintenance
  * liability". Collapsing them would lose that.
+ *
+ * `gap` and `unknown` are the same shape and must not be collapsed either. Only
+ * `gap` is evidence that a new rule is needed.
  */
 
 import type {
@@ -39,6 +43,18 @@ export interface OverlapInput {
   mapping: TelemetryMapping
   /** Existing detections, as returned by the knowledge plane and confirmed live. */
   existing: readonly ExistingDetection[]
+  /**
+   * Correction 5: the existing-detection lookup FAILED or was unavailable.
+   *
+   * Required rather than optional-with-a-default, because the default would be
+   * wrong in the direction that matters. A caller that forgot to pass it would
+   * get `false` — i.e. "the lookup succeeded" — and an empty `existing` list
+   * would then be read as `gap`, which is the exact negative evidence §9
+   * forbids. Making it required forces every caller to say which world it is in.
+   *
+   * When true, `existing` MUST be empty and the result is `unknown`.
+   */
+  existingDetectionsUnavailable: boolean
 }
 
 export class DetectionOverlapAnalyzer {
@@ -52,8 +68,20 @@ export class DetectionOverlapAnalyzer {
    * that actually determines whether the enterprise is already covered.
    */
   analyze(input: OverlapInput): ExistingDetectionCheck {
-    const { hypothesis, mapping, existing } = input
+    const { hypothesis, mapping, existing, existingDetectionsUnavailable } = input
     const required = new Set(hypothesis.requiredTelemetry)
+
+    // Correction 5: this branch is FIRST, before the empty-list check, because
+    // the two are otherwise indistinguishable from inside this function — both
+    // arrive as `existing.length === 0` — and only one of them is `gap`.
+    if (existingDetectionsUnavailable) {
+      return {
+        relationship: "unknown",
+        considered: [],
+        recommendation:
+          "The enterprise's existing detections could not be retrieved, so coverage is unknown — not absent. Establish whether a rule already covers this behaviour before building a new one; an outage read as a gap produces a duplicate rule.",
+      }
+    }
 
     if (existing.length === 0) {
       return {
@@ -164,6 +192,11 @@ function recommend(
       return `An existing detection ("${closestName}") covers part of this behaviour. A new candidate should scope itself to the uncovered concepts and cross-reference the existing rule rather than restating it.`
     case "gap":
       return "No existing detection covers this behaviour. A new candidate is justified; record which concepts were considered and found uncovered."
+    case "unknown":
+      // Correction 5: reached only through the unavailable branch above, which
+      // supplies its own recommendation. Kept exhaustive so adding a member to
+      // the union is a compile error here rather than a silent fallthrough.
+      return "Coverage could not be established because the existing detections were unavailable."
   }
 }
 

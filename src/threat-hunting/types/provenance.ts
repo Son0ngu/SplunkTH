@@ -40,6 +40,25 @@ export interface Provenance {
    * knowledge-plane facts should NOT be 1.
    */
   confidence: number
+  /**
+   * §7 (TH6B): which PROVIDER produced a knowledge fact, e.g. `"notebooklm"`.
+   *
+   * Additive and optional so every existing fact — evidence plane included —
+   * is unaffected. It is kept distinct from `sourceId` on purpose: `sourceId`
+   * names the DOCUMENT, and one provider serves many documents. Collapsing them
+   * would make "which runbook said this" and "which system did we ask"
+   * the same question.
+   */
+  provider?: string
+  /**
+   * §7 (TH6B): when a knowledge fact was RETRIEVED, as distinct from when the
+   * source was written.
+   *
+   * The two are different claims and the difference is the useful part: a fact
+   * retrieved today from a document reviewed in 2024 is stale in a way that
+   * `observedAt` alone cannot express.
+   */
+  retrievedAt?: string
 }
 
 export interface Provenanced<T> {
