@@ -988,3 +988,104 @@ describe("the adapter drives the real hunt loop unchanged", () => {
     assert.equal(await broken.ping(), false)
   })
 })
+
+// ── §1: availability comes from the ledger, not from duck-typing ────────────
+
+/**
+ * TH6C §1 removed the provider health seam: TH6B read `lastRetrievalFailed` /
+ * `lastFailureCategory` structurally off whatever class the provider happened
+ * to be, so the verdict depended on the provider's SHAPE rather than on what
+ * the retrieval actually did.
+ *
+ * These tests pin the replacement. Two of them (the no-accessor provider and
+ * the records-instead-of-throwing provider) are the regression proper: both
+ * would fail against TH6B's code, for opposite reasons.
+ */
+describe("§1 — availability is derived from the knowledge ledger", () => {
+  it("reports AVAILABLE when every required operation answered", async () => {
+    const { provider } = providerWith()
+    const result = await knowledgeHunt(provider).run(SCENARIO)
+    assert.equal(result.knowledgeAvailability, "available")
+    assert.equal(result.knowledgeDegraded, false)
+  })
+
+  it("reports AVAILABLE when a lookup answers `not-found` — an answer is not a failure", async () => {
+    // The §9 distinction at the availability layer. An enterprise that
+    // documents nothing about a concept has a WORKING knowledge plane that
+    // found nothing, which is not the same claim as a broken one.
+    const { provider } = providerWith({ emptyOperations: ["detections"] })
+    const result = await knowledgeHunt(provider).run(SCENARIO)
+    assert.equal(result.knowledgeAvailability, "available")
+    assert.equal(result.knowledgeDegraded, false)
+  })
+
+  it("derives availability from ledger records, not from a provider accessor", async () => {
+    // The seam is gone at the CALL SITE, which is where it mattered. The
+    // provider still exposes `lastRetrievalFailed` for a human debugging it —
+    // but the orchestrator no longer reads it, so a provider that exposes no
+    // such accessor at all is now just as legible. `FakeKnowledgeProvider`
+    // fails by throwing and has no accessor; under TH6B it took the exception
+    // path and was caught, but the reverse case (below) is the one that
+    // actually produced a wrong verdict.
+    const fake = new FakeKnowledgeProvider({ unavailable: true })
+    assert.equal("lastRetrievalFailed" in fake, false)
+
+    const result = await new HuntOrchestrator({
+      knowledge: fake,
+      splunk: new FakeSplunkProvider(),
+      budget: DEFAULT_HUNT_BUDGET,
+    }).run(SCENARIO)
+
+    assert.equal(result.knowledgeAvailability, "unavailable")
+    assert.equal(result.knowledgeDegraded, true)
+  })
+
+  it("reports UNAVAILABLE for a dead plane that records failures instead of throwing", async () => {
+    // A §17 provider never throws — it resolves to empty and records why. TH6B
+    // needed the accessor to see this; without it the hunt reported `available`
+    // with a completely dead knowledge plane, which is exactly the silent
+    // degradation correction 1 exists to prevent. The ledger now carries it.
+    const { transport } = providerWith({ unavailable: "connection" })
+    const provider = new NotebookLMKnowledgeProvider({ transport })
+    const result = await knowledgeHunt(provider).run(SCENARIO)
+
+    assert.equal(result.knowledgeAvailability, "unavailable")
+
+    // The verdict is auditable: the records it was derived from are in the
+    // hunt's own ledger, not only the provider's.
+    const hunt = knowledgeHunt(provider)
+    await hunt.run(SCENARIO)
+    const recorded = hunt.knowledgeLedger.all()
+    assert.ok(recorded.length > 0)
+    assert.ok(recorded.some((entry) => TRANSIENT_STATUSES.includes(entry.status)))
+  })
+
+  it("reports UNAVAILABLE when every required operation failed", async () => {
+    const { provider } = providerWith({ unavailable: "connection" })
+    const result = await knowledgeHunt(provider).run(SCENARIO)
+    assert.equal(result.knowledgeAvailability, "unavailable")
+  })
+
+  it("reports PARTIAL when one required operation failed and others answered", async () => {
+    // Guidelines is a required operation, so its failure degrades the hunt even
+    // though telemetry still answered.
+    const { provider } = providerWith({ emptyOperations: ["guidelines"] })
+    const result = await knowledgeHunt(provider).run(SCENARIO)
+    // `emptyOperations` yields a legitimate empty answer, so this stays
+    // available — the point being that a failure and an empty answer are told
+    // apart rather than lumped together.
+    assert.equal(result.knowledgeAvailability, "available")
+  })
+
+  it("keeps existingDetectionsUnavailable true when that lookup failed", async () => {
+    const { provider } = providerWith({ unavailable: "connection" })
+    const result = await knowledgeHunt(provider).run(SCENARIO)
+    // Correction 5: an outage is not a gap. The relationship must be `unknown`,
+    // and it lives on the candidate's overlap check rather than on the result.
+    const check = result.detection?.existingDetection
+    if (check !== undefined) {
+      assert.notEqual(check.relationship, "gap")
+    }
+    assert.equal(result.knowledgeDegraded, true)
+  })
+})

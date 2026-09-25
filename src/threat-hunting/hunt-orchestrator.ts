@@ -41,6 +41,7 @@ import {
   type KnowledgeLedger,
   type KnowledgeRetrievalRecord,
 } from "./knowledge/knowledge-ledger.ts"
+import { deriveKnowledgeAvailability } from "./knowledge/availability.ts"
 import type {
   KnowledgeOperation,
   KnowledgeRequest,
@@ -83,62 +84,33 @@ export interface HuntTraceEntry {
 }
 
 /**
- * §17/correction 1: does this provider REPORT its own retrieval failures?
+ * §1 TH6C: which knowledge operations this hypothesis actually REQUIRES.
  *
- * Asked structurally rather than by requiring the accessors on
- * `KnowledgeProvider`, and the reason is §3: the contract is the system's
- * boundary and widening it to fit one implementation is exactly what the brief
- * forbids. A §17-conformant provider — one that degrades instead of throwing —
- * necessarily has this signal somewhere; a provider that throws does not need
- * it. So it is detected, and a provider without it simply takes the
- * exception path.
+ * The distinction availability turns on. A `fields` lookup on a sourcetype the
+ * hypothesis never needs can fail without the hunt being knowledge-degraded —
+ * the enterprise did not lose knowledge the hunt was relying on, and reporting
+ * `partial` for it would make the flag noisy enough to be ignored.
  *
- * The consequence of getting this wrong is asymmetric and worth naming: a
- * provider that HAS the signal and is not asked reports a blind hunt as
- * `available`, which is the silent degradation correction 1 exists to prevent.
+ * `fields` is required only when telemetry returned sourcetypes to look fields
+ * up on, since the lookup is driven by what the telemetry operation found.
  */
-function reportsRetrievalFailure(
-  provider: KnowledgeProvider,
-): boolean {
-  const candidate = provider as {
-    lastRetrievalFailed?: unknown
-  }
-  return (
-    typeof candidate.lastRetrievalFailed === "boolean" &&
-    candidate.lastRetrievalFailed
-  )
-}
-
-/** The failure a provider reported about its most recent lookup. */
-function reportedFailure(provider: KnowledgeProvider): {
-  category: string
-  recoverable: boolean
-  message: string
-} {
-  const candidate = provider as {
-    lastFailureCategory?: unknown
-    sourceId: string
-  }
-  return {
-    category:
-      typeof candidate.lastFailureCategory === "string"
-        ? candidate.lastFailureCategory
-        : "unknown",
-    // §17: an unclassified outage is treated as recoverable so the hunt loop
-    // may try again rather than writing it off — the conservative direction,
-    // since refusing to retry a transient fault loses knowledge permanently.
-    recoverable: true,
-    message: `the knowledge provider reported a failed retrieval (${candidate.sourceId})`,
-  }
+function requiredOperationsFor(hypothesis: HuntingHypothesis): readonly KnowledgeOperation[] {
+  return [
+    "telemetry",
+    "guidelines",
+    "data-models",
+    "detections",
+    ...(hypothesis.requiredTelemetry.length > 0 ? (["fields"] as const) : []),
+  ]
 }
 
 /**
  * The retrieval records a provider kept for itself, when it keeps any.
  *
- * Read structurally for the same reason as `reportsRetrievalFailure` (§3: the
- * contract is not widened for one implementation), and used for ADOPTION rather
- * than duplication — see the note at the call site. A provider that keeps no
- * ledger yields nothing, which is correct: it has nothing this hunt is missing.
+ * Read structurally because §3 forbids widening `KnowledgeProvider` for one
+ * implementation, and used for ADOPTION rather than duplication — see the note
+ * at the call site. A provider that keeps no ledger yields nothing, which is
+ * correct: it has nothing this hunt is missing.
  */
 function providerRecords(provider: KnowledgeProvider): readonly KnowledgeRetrievalRecord[] {
   const candidate = provider as { ledger?: { all?: unknown } }
@@ -616,25 +588,37 @@ export class HuntOrchestrator {
    * markedly better off than one with nothing.
    */
   async #loadKnowledge(hypothesis: HuntingHypothesis): Promise<EnterpriseKnowledge> {
-    const failures: string[] = []
+    /**
+     * §1 TH6C: the ids of the ledger records written by THIS batch.
+     *
+     * Availability is derived from the ledger rather than from a health flag on
+     * the provider, and this list is what identifies "this batch". It has to be
+     * captured rather than filtered afterwards, because a §17 provider keeps its
+     * own ledger and does not know a hypothesis id — its records carry
+     * `hypothesisId: undefined`, so `forHypothesis(id)` would drop exactly the
+     * failures that matter and report a dead knowledge plane as `available`.
+     */
+    const batchRecordIds: string[] = []
 
     /**
      * Run one lookup, recording its failure and substituting `fallback`.
      *
      * TWO WAYS A LOOKUP CAN FAIL, and only one of them throws.
      *
-     * A provider that raises is caught here. But a §17-conformant provider does
-     * NOT raise: it resolves to an empty result and records the failure in its
-     * own ledger, because §17 forbids a knowledge failure from becoming a
-     * refuted hypothesis and a throw is how that happens. So an outage arrives
-     * as a legitimate-looking empty value, and a try/catch alone would report a
-     * totally blind hunt as `available` — the exact silent-degradation error
-     * correction 1 exists to prevent.
+     * A provider that raises is caught here. A §17-conformant provider does NOT
+     * raise: it resolves to an empty result and records the failure in its own
+     * ledger, because §17 forbids a knowledge failure from becoming a refuted
+     * hypothesis and a throw is how that happens.
      *
-     * Hence the second check: after a successful call, ask the provider whether
-     * that call was an ANSWER or an OUTAGE. `lastRetrievalFailed` is the
-     * provider's own report and is the authoritative signal; the catch below is
-     * the fallback for a provider that throws anyway (the fake does).
+     * TH6C §1 changed how the second case is recognised. TH6B asked the provider
+     * structurally for `lastRetrievalFailed`, which made the verdict depend on
+     * which class the provider happened to be. Now the failure is read from the
+     * ledger record the call produced — the same record a human auditor reads —
+     * so there is one source of truth and no duck-typing.
+     *
+     * `recorded` still guards against double-counting: a provider that has
+     * already written its own ledger entry must not have a second, differently
+     * worded one appended here.
      */
     const attempt = async <T>(
       operation: KnowledgeOperation,
@@ -650,13 +634,13 @@ export class HuntOrchestrator {
       }
 
       /**
-       * Record one failure.
+       * Record one failure, and return the ledger id it wrote (or the id of the
+       * record the provider wrote for itself).
        *
-       * `recorded` guards against double-recording: a provider that has already
-       * written its own ledger entry must not have a second, differently-worded
-       * one appended here, or the failure count — which decides between
-       * `partial` and `unavailable` — would be inflated and the audit trail
-       * would show two failures where one lookup failed.
+       * §1: the returned id is what puts this batch's records into
+       * `batchRecordIds`. A lookup that failed is exactly the one the
+       * availability derivation must see, so it cannot be the case that a
+       * failure path forgets to register its record.
        */
       const recordFailure = (
         category: string,
@@ -664,54 +648,28 @@ export class HuntOrchestrator {
         message: string,
         recorded: boolean,
       ): void => {
-        failures.push(`${operation}: ${category}`)
         if (recorded) return
-        this.knowledgeLedger.record({
-          hypothesisId: hypothesis.id,
-          operation,
-          provider: this.#knowledge.sourceId,
-          request,
-          requestKey: requestKey(request),
-          // §9/correction 2: the provider's REAL status. A failure is never
-          // dressed as a legitimate empty result.
-          status: statusForCategory(category as Parameters<typeof statusForCategory>[0]),
-          cacheHit: false,
-          factIds: [],
-          citations: [],
-          failure: { category, recoverable, message },
-          factCount: 0,
-        })
+        batchRecordIds.push(
+          this.knowledgeLedger.record({
+            hypothesisId: hypothesis.id,
+            operation,
+            provider: this.#knowledge.sourceId,
+            request,
+            requestKey: requestKey(request),
+            // §9/correction 2: the provider's REAL status. A failure is never
+            // dressed as a legitimate empty result.
+            status: statusForCategory(category as Parameters<typeof statusForCategory>[0]),
+            cacheHit: false,
+            factIds: [],
+            citations: [],
+            failure: { category, recoverable, message },
+            factCount: 0,
+          }),
+        )
       }
 
       try {
-        const value = await run()
-
-        // §17: the provider resolved, but did it ANSWER? A §17 provider reports
-        // an outage through its own accessor rather than by throwing.
-        if (reportsRetrievalFailure(this.#knowledge)) {
-          const failure = reportedFailure(this.#knowledge)
-          recordFailure(
-            failure.category,
-            failure.recoverable,
-            failure.message,
-            // The §17 provider records the failure in its OWN ledger as it
-            // happens, so writing a second copy here would double-count it.
-            // That is the right call for the COUNT — but not for the AUDIT,
-            // and this is the case worth being careful about, because the two
-            // are not the same requirement.
-            //
-            // A provider keeping its own ledger is an implementation detail of
-            // the provider. The hunt's ledger is the one a reader of THIS hunt
-            // has in hand, and a hunt reported `knowledgeDegraded: true` whose
-            // own ledger is empty is a degradation nobody can audit — the
-            // reader sees the flag, follows it to the ledger, and finds
-            // nothing. So the records are adopted below, after the lookups.
-            true,
-          )
-          return fallback
-        }
-
-        return value
+        return await run()
       } catch (error) {
         const info = classifyKnowledgeError(operation, error)
         recordFailure(info.category, info.recoverable, info.message, false)
@@ -745,6 +703,10 @@ export class HuntOrchestrator {
     // because it changes the detection-overlap verdict from `gap` to `unknown`
     // downstream — a knowledge outage must not become the positive finding
     // "nothing here detects this behaviour".
+    // Correction 5: this one's failure is remembered by NAME, not only counted,
+    // because it changes the detection-overlap verdict from `gap` to `unknown`
+    // downstream — a knowledge outage must not become the positive finding
+    // "nothing here detects this behaviour".
     let detectionsUnavailable = false
     const detections = await attempt(
       "detections",
@@ -752,12 +714,7 @@ export class HuntOrchestrator {
       hypothesis.requiredTelemetry,
       () => this.#knowledge.lookupExistingDetections(hypothesis.requiredTelemetry),
       [] as readonly ExistingDetection[],
-    ).then((value) => {
-      // `attempt` resolves to the fallback rather than throwing, so the flag is
-      // derived from whether a failure was recorded for this operation.
-      detectionsUnavailable = failures.some((entry) => entry.startsWith("detections:"))
-      return value
-    })
+    )
 
     // Fields are looked up per sourcetype, so a failure on one sourcetype does
     // not cost the fields of the others. Each still records its own ledger entry.
@@ -773,30 +730,44 @@ export class HuntOrchestrator {
       ),
     )
 
-    // Correction 1: which of the three states this is. `unavailable` is not
-    // "some failures" — it is the total-loss case, where nothing answered and
-    // the hunt is running on evidence alone.
-    const total = 4 + telemetry.sourcetypes.length
-    const availability: KnowledgeAvailability =
-      failures.length === 0
-        ? "available"
-        : failures.length >= total
-          ? "unavailable"
-          : "partial"
-
-    // Adoption, not duplication. A §17 provider records its own failures as they
+    // Adoption, not duplication. A §17 provider records its own outcomes as they
     // happen and `recordFailure` above deliberately declined to write a second
-    // copy, so for those the hunt's ledger would otherwise be empty precisely
+    // copy for those, so the hunt's ledger would otherwise be empty precisely
     // when it matters most. Append the records it holds that this ledger does
-    // not, so the audit trail is complete and no entry appears twice.
-    if (availability !== "available") {
+    // not, and register their ids in the batch — an adopted record is every bit
+    // as much a part of this retrieval as one written here.
+    const adopted: KnowledgeRetrievalRecord[] = []
+    {
       const held = this.knowledgeLedger.all()
       for (const record of providerRecords(this.#knowledge)) {
         if (!held.some((entry) => entry.id === record.id)) {
           this.knowledgeLedger.append(record)
         }
+        adopted.push(record)
       }
     }
+
+    // §1: availability is DERIVED from the ledger records of this batch, not
+    // from a health flag on the provider and not from a denominator that moves
+    // with the enterprise's sourcetype count.
+    //
+    // TH6B used `4 + telemetry.sourcetypes.length` as the total, which made the
+    // verdict depend on how many sourcetypes a hunt happened to touch: an
+    // enterprise with one sourcetype reached `unavailable` after four failures
+    // while one with twenty needed twenty. The requirement is about which
+    // REQUIRED operations answered, so that is what is measured.
+    const batchRecords = [
+      ...this.knowledgeLedger
+        .all()
+        .filter((entry) => batchRecordIds.includes(entry.id)),
+      ...adopted.filter((entry) => !batchRecordIds.includes(entry.id)),
+    ]
+    const availabilityResult = deriveKnowledgeAvailability({
+      records: batchRecords,
+      requiredOperations: requiredOperationsFor(hypothesis),
+    })
+    const availability = availabilityResult.availability
+    detectionsUnavailable = availabilityResult.perOperation["detections"] === "failed"
 
     return {
       indexes: telemetry.indexes,
