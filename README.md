@@ -2,15 +2,20 @@
 
 **SplunkTH is an experimental AI harness for enterprise threat hunting and detection engineering.**
 
-> ⚠️ **Status: the generic harness core is IMPLEMENTED and tested offline.**
-> The Splunk threat-hunting specialization below is **still design-stage** — no Splunk domain code
-> exists in this repository. See [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for what actually
-> runs, and what is verified versus unverified.
+> ⚠️ **Status: the generic harness core AND the Splunk threat-hunting specialization are
+> IMPLEMENTED and tested offline.** See [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for what
+> actually runs, and what is verified versus unverified.
 >
-> **Runtime-verified:** the agent loop, tool runtime, permission subsystem, fake provider, and a
-> deterministic multi-turn lifecycle — 93 offline tests, strict typecheck clean.
-> **Not verified:** live DeepSeek connectivity (no credential was available; the adapter is written
-> against the documented API contract and covered offline, but has never called the real service).
+> **Current milestone:** TH6C CLOSED — knowledge / evidence reconciliation.
+> **Current checkpoint:** `v0.3.0-threat-hunting-core`.
+> **Next work:** LIVE-01, LIVE-02, TH7-01 — see [docs/BACKLOG.md](docs/BACKLOG.md).
+> **Frozen state:** 387/387 offline tests, strict typecheck clean.
+>
+> **No live MCP environment has been verified.** The Splunk MCP provider, the NotebookLM knowledge
+> adapter and the DeepSeek provider are all implemented and offline-tested, but none has ever
+> called a real service. Every reconciliation this repository has performed was between two
+> **synthetic** planes. Nothing here is production-ready, and TH7 (autonomous model
+> orchestration) has not been started.
 
 ---
 
@@ -73,7 +78,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 93 offline tests, no network, no credentials
+npm test               # 387 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -119,24 +124,26 @@ The generic harness core (milestones M0–M3, plus an unverified M4 adapter):
 
 Tools: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`.
 
-### Planned SplunkTH specialization
+### SplunkTH specialization
 
-All of the following are **planned work, not implemented.**
+Implemented across TH0–TH6C. **Offline-tested; the Splunk and NotebookLM
+integrations are not live-verified.**
 
-| Component | Planned responsibility |
-|---|---|
-| `ThreatInterpreter` | Parse a threat idea / PoC / CVE / TI report into testable behaviors |
-| `HuntPlanner` | Turn behaviors into a hunt plan and hypothesis set |
-| `EnterpriseKnowledgeProvider` | Serve curated knowledge about the environment |
-| `TelemetryProfiler` | Discover what data actually exists and how it is shaped |
-| `QueryPlanner` | Map behaviors onto candidate data sources |
-| `SPLOptimizer` | Rewrite SPL for cost and correctness |
-| `QueryGuard` | Enforce safety policy on every search before execution |
-| `SplunkAdapter` | Execute searches and normalize results |
-| `ResultReducer` | Reduce raw results before they reach the model |
-| `EvidenceAnalyzer` | Decide whether evidence confirms, refutes, or is inconclusive |
-| `DetectionBuilder` | Emit a candidate detection rule |
-| `DetectionValidator` | Test the rule against known-good and known-bad data |
+| Component | Status | Responsibility |
+|---|---|---|
+| `ThreatInterpreter` | **working** | Parse a threat idea / PoC / CVE / TI report into testable behaviors |
+| `HypothesisBuilder` | **working** | Turn behaviors into a hunt plan and hypothesis set |
+| `KnowledgeProvider` | **working** | Serve curated knowledge about the environment (fake + NotebookLM adapter) |
+| `TelemetryMapper` | **working** | Discover what data actually exists and how it is shaped |
+| `QueryPlanner` | **working** | Map behaviors onto candidate data sources |
+| `SplOptimizer` | **working** | Rewrite SPL for cost and correctness |
+| `QueryGuard` | **working** | Enforce safety policy on every search before execution |
+| `SplunkProvider` | **working (offline)** | Execute searches and normalize results — MCP adapter not live-verified |
+| `ResultReducer` | **working** | Reduce raw results before they reach the model |
+| `EvidenceAnalyzer` | **working** | Decide whether evidence confirms, refutes, or is inconclusive |
+| `ReconciliationEngine` | **working** | Resolve knowledge vs. live per subject; one authority, no model |
+| `DetectionBuilder` | **working** | Emit a candidate detection rule |
+| `DetectionValidator` | **not started** | Test the rule against known-good and known-bad data (TH7/Det-01) |
 
 ### Runtime flow (generic harness)
 
@@ -209,7 +216,7 @@ is the failure mode this architecture is built to avoid.
 | Content | human-curated enterprise knowledge | live Splunk data |
 | Examples | environment docs, data onboarding notes, known-good baselines, team conventions | actual field values, actual sourcetypes, actual event shapes |
 | Freshness | curated, changes slowly | changes continuously |
-| Integration | future NotebookLM / MCP integration | direct search execution |
+| Integration | NotebookLM adapter (offline-tested) | MCP provider (offline-tested) |
 | Role | tells the agent **where and how** to search | confirms **what actually exists now** |
 
 **Design principle:**
@@ -220,7 +227,10 @@ is the failure mode this architecture is built to avoid.
 The agent must never assume a field, index, or sourcetype exists because documentation says so.
 Documentation narrows the search space; a live query establishes ground truth.
 
-*Not implemented yet.*
+**Implemented in TH6B/TH6C.** The two planes are never merged; where they conflict, live wins for
+execution and the disagreement is recorded — the knowledge fact is retained, not overwritten. In
+neither case may the model be asked which plane to trust; that policy is deterministic code
+(`ReconciliationEngine`). See [docs/threat-hunting/RECONCILIATION.md](docs/threat-hunting/RECONCILIATION.md).
 
 ---
 
@@ -252,10 +262,13 @@ src/
   tools/          Read, Write, Edit, Glob, Grep, Bash
   cli/            The only terminal-facing code
   util/           glob, walk, secret redaction
-tests/            Offline test suite (node:test), 93 tests
+  threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation
+tests/            Offline test suite (node:test), 387 tests
 scripts/          Opt-in live provider smoke test
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs
+docs/milestones/  Frozen milestone checkpoints (TH6C-RECONCILIATION.md)
+docs/BACKLOG.md   Not-started work — LIVE-01, LIVE-02, TH7-01, DET-01
 ```
 
 `design/` documents describe the generic harness layer: goals, architecture, message model, agent
@@ -271,9 +284,17 @@ the design and why.
 |---|---|---|
 | 0 | Generic harness design | **complete** |
 | 1 | Generic harness implementation | **M0–M3 complete; M4 implemented, not live-verified** |
-| 2 | Splunk specialization design | not started |
-| 3 | Splunk tooling and query layer | not started |
-| 4 | Threat hunting pipeline | not started |
+| 2 | Splunk specialization design | **complete** |
+| 3 | Splunk tooling and query layer | **TH0–TH6C complete, offline-tested** |
+| 4 | Threat hunting pipeline | **TH0–TH6C complete, offline-tested** |
+| 5 | Live MCP verification | **not started** — LIVE-01, LIVE-02 |
+| 6 | Autonomous hunt orchestration | **not started** — TH7-01 |
+
+Live verification is deliberately **not** marked complete for anything Splunk- or
+NotebookLM-facing: no server binary, SDK or `.mcp.json` exists in this
+environment, so every reconciliation so far has been between two synthetic planes.
+Marking it complete would claim something that was not verified. See
+[docs/BACKLOG.md](docs/BACKLOG.md).
 
 M4 is deliberately **not** marked complete. The DeepSeek adapter is covered by 13 offline tests
 that assert the request body, the SSE reassembly of fragmented tool calls, the error mapping, and
