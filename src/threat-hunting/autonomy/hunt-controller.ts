@@ -70,6 +70,7 @@ import {
 } from "./planner-ledger.ts"
 import type { HuntPlanner, PlannerOutcome } from "./planner.ts"
 import { plannerStateBytes, type PlannerConceptMapping, type PlannerHuntState } from "./planner-state.ts"
+import { selectConcept } from "./concept-selection.ts"
 
 import type { KnowledgeProvider } from "../knowledge/knowledge-provider.ts"
 import {
@@ -927,47 +928,22 @@ export class HuntController {
             .map((entity) => ({ field: entity.field, value: entity.value }))
         : []
 
-    // §19: the planner NAMES the concepts it wants observed, so the mapping is
-    // selected by that name rather than by position. Taking the first executable
-    // mapping would silently run the query against whichever concept happened to
-    // sort first — a file-creation search answering a process-creation question,
-    // which is exactly the substitution the `concept` field on `QueryIntent`
-    // exists to prevent.
+    // §1/§19 (TH7C): the concept is chosen by the named policy, never inline.
     //
-    // An EVIDENCE search carries no concepts of its own — it narrows from a
-    // candidate an aggregate already surfaced — so its concept is resolved from
-    // the hypothesis's `requiredTelemetry`, ranked by what the BEHAVIOUR says
-    // the indicator needs.
+    // The planner NAMES the concepts it wants observed on an aggregate, so the
+    // mapping is selected by that name rather than by position. An EVIDENCE
+    // search carries no concepts of its own — it narrows from a candidate an
+    // aggregate already surfaced — so its concept is resolved by what the
+    // BEHAVIOUR says the indicator needs.
     //
-    // Deriving it from the ENTITY's field was tried and is wrong: `host`/`user`
-    // map to `host_name`/`user_name` in every concept's `fieldMapping`, so
-    // `host_name:host-014` matches `file creation` and `process creation`
-    // equally, and whichever sorts first wins.
-    //
-    // Matching `requiredTelemetry` in order is ALSO not enough, and the way it
-    // failed is worth recording. `requiredTelemetry` for this behaviour is
-    // `["file creation", "process creation"]`, so the first match was the file
-    // concept: the hunt ran
-    // `index=endpoint sourcetype=acme:file ... fields file_name file_path
-    // host_name user_name`, a query that structurally cannot contain a command
-    // line. The analyzer then reported `neutral` about a host that had in fact
-    // downloaded a payload — a true statement about a search that was asked the
-    // wrong question. So when the behaviour says the command line carries the
-    // signal, the concept whose telemetry can exhibit one is preferred, and the
-    // rest of `requiredTelemetry` follows in order.
-    const wanted: readonly string[] =
-      action.type === "RUN_AGGREGATE_SEARCH"
-        ? action.concepts.map((concept) => concept.toLowerCase())
-        : this.#rankConcepts(target)
-    const executable = mappingResult.mappings.filter(
-      (candidate) => candidate.verification !== "absent",
-    )
-    const mapping =
-      wanted
-        .map((concept) =>
-          executable.find((candidate) => candidate.concept.toLowerCase() === concept),
-        )
-        .find((candidate) => candidate !== undefined) ?? executable.at(0)
+    // Both wrong rules this replaced (entity-field membership, then
+    // `requiredTelemetry` order) are documented in `concept-selection.ts`, along
+    // with the passing-but-wrong hunt each produced. The policy is where that
+    // reasoning now lives, and it is tested there in isolation.
+    const requestedConcepts =
+      action.type === "RUN_AGGREGATE_SEARCH" ? action.concepts : []
+    const selection = selectConcept(target.behavior, mappingResult.mappings, requestedConcepts)
+    const mapping = selection?.selected
     if (mapping === undefined) {
       return {
         summary: action.objective,
@@ -1305,33 +1281,6 @@ export class HuntController {
       evidenceAvailability: input.evidenceAvailability,
       remaining: this.#budget.remaining(),
     }
-  }
-
-  /**
-   * §19: rank the hypothesis's telemetry concepts for an EVIDENCE search.
-   *
-   * The behaviour already says WHERE its signal lives, and that is a better
-   * guide than the order the concepts happen to appear in `requiredTelemetry`.
-   * A behaviour whose command line is the signal needs the concept that can
-   * carry one; a behaviour that is about files needs the file concept. Without
-   * this the hunt answers `file creation` first simply because it sorts first,
-   * retrieves a field set with no command line in it, and reports `neutral`
-   * about a host that was in fact compromised.
-   *
-   * `network connection` is ranked alongside the process concept when a payload
-   * is downloaded, because a download is visible from either side and the index
-   * the mapping chose decides which is available.
-   */
-  #rankConcepts(hypothesis: HuntingHypothesis): readonly string[] {
-    const declared = hypothesis.requiredTelemetry.map((concept) => concept.toLowerCase())
-    const behaviour = hypothesis.behavior
-    const preferred: string[] = []
-    if (behaviour.network.downloadsPayload || behaviour.process.commandLineRelevant) {
-      preferred.push("process creation", "network connection", "payload download")
-    }
-    if (behaviour.process.parentChildRelevant) preferred.push("process creation")
-    const ranked = [...new Set([...preferred, ...declared])]
-    return ranked
   }
 
   #mappingResult(
