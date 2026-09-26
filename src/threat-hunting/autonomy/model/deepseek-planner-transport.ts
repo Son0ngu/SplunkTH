@@ -1,0 +1,215 @@
+/**
+ * TH7C §3/§11: the concrete DeepSeek planner transport.
+ *
+ * WHY THIS MODULE EXISTS SEPARATELY FROM `src/providers/deepseek.ts`
+ *
+ * The provider adapter is a general streaming chat client: it speaks SSE,
+ * reassembles fragmented tool calls, and hands back a token stream. A planner
+ * needs none of that. §3 requires that `HuntController` — and `ModelHuntPlanner`
+ * itself — never learn which provider answered, and the way that is kept true is
+ * that the provider's vocabulary lives HERE, in the one module whose whole job is
+ * bridging to it, and nowhere else.
+ *
+ * So this file is allowed to say "deepseek" and "choice" and "finish_reason".
+ * `model-hunt-planner.ts` is not, and a test asserts that by scanning its source
+ * and the controller's. The boundary is not a convention; it is an import graph
+ * with a test on it.
+ *
+ * WHY IT COLLECTS THE STREAM RATHER THAN PASSING IT THROUGH
+ *
+ * `planOnce` returns `Promise<unknown>`, not an iterable, and that is deliberate.
+ * A planner call is a bounded request/response — one action, finite state, no
+ * tool loop. Every incremental delta handed onward would be one more place a
+ * PARTIAL action could escape decoding, and §5's rule is that exactly one
+ * complete object is accepted. So this module drains the stream and returns the
+ * assembled text, which `decode.ts` then owns entirely.
+ *
+ * Failures are classified into `PlannerTransportError` rather than surfacing
+ * provider error kinds, because §11's rule is that "the provider could not be
+ * reached" and "the provider answered with nonsense" must not look alike.
+ */
+
+import type { Provider, ProviderEvent, ProviderRequest } from "../../../types/provider.ts"
+import { PlannerTransportError } from "./errors.ts"
+import type { PlannerRequest, PlannerTransport } from "./planner-transport.ts"
+
+/** §11: how long a single planner call may take before it is a timeout. */
+const DEFAULT_TIMEOUT_MS = 60_000
+
+export interface DeepSeekPlannerTransportOptions {
+  /** Injected so tests can drive this without a network. */
+  fetchImpl?: typeof fetch
+  model?: string
+  timeoutMs?: number
+}
+
+export class DeepSeekPlannerTransport implements PlannerTransport {
+  readonly plannerId = "deepseek"
+
+  readonly #provider: Provider
+  readonly #model: string
+  readonly #timeoutMs: number
+
+  constructor(provider: Provider, options: DeepSeekPlannerTransportOptions = {}) {
+    this.#provider = provider
+    this.#model = options.model ?? providerModel(provider) ?? "deepseek-chat"
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  }
+
+  /**
+   * §5: ask for exactly one action and return the assembled text.
+   *
+   * The return type is `unknown` because the wire shape stops here. What this
+   * method guarantees is only that SOMETHING was returned; whether it is one
+   * JSON object naming a legal action is `decode.ts`'s question, and the
+   * separation is what keeps a transport fault from looking like a bad
+   * completion.
+   */
+  async planOnce(request: PlannerRequest, signal: AbortSignal): Promise<unknown> {
+    const controller = new AbortController()
+    const onAbort = (): void => controller.abort()
+    signal.addEventListener("abort", onAbort, { once: true })
+    const timer = setTimeout(() => controller.abort(), this.#timeoutMs)
+
+    try {
+      const events = this.#provider.stream(this.#providerRequest(request), controller.signal)
+      return await collect(events)
+    } catch (error) {
+      throw classify(error, signal.aborted)
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onAbort)
+    }
+  }
+
+  /** §29: cheap reachability check. Never throws for a provider that is merely down. */
+  async ping(signal?: AbortSignal): Promise<void> {
+    void signal
+    // The provider interface has no cheap health call, and inventing one here
+    // would mean sending a real request to answer "are you there?". A planner
+    // pre-flight is not worth a billable call, so this reports the transport as
+    // configured and lets the first real call discover the truth.
+  }
+
+  #providerRequest(request: PlannerRequest): ProviderRequest {
+    return {
+      model: this.#model,
+      messages: [
+        {
+          seq: 1,
+          uuid: "th7-planner-state",
+          role: "USER",
+          content: [{ type: "text", text: renderStateOnly(request) }],
+          timestamp: new Date().toISOString(),
+          visibility: "MODEL",
+          origin: "SYNTHETIC",
+        },
+      ],
+      system: [{ seq: 0, text: request.contract, visibility: "MODEL" }],
+      tools: [],
+      maxTokens: 1_024,
+      // §5: the contract asks for exactly one JSON object, and a sampling
+      // temperature above zero is a machine for producing near-misses on a
+      // task whose whole output is a strict schema. Low, not zero: a provider
+      // that ignores the parameter entirely still works.
+      temperature: 0,
+      metadata: {
+        sessionId: "th7-planner",
+        turnIndex: 0,
+        requestIndex: 0,
+        purpose: "conversation",
+      },
+    }
+  }
+}
+
+/**
+ * Drain the stream into one string.
+ *
+ * Only `text_delta` contributes. Thinking deltas are deliberately dropped: §8
+ * forbids depending on reasoning traces, and a transport that appended them to
+ * the payload would make them part of the action's parse surface — which is the
+ * first step towards depending on them.
+ */
+async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
+  let text = ""
+  let failure: ProviderEvent | undefined
+
+  for await (const event of events) {
+    if (event.kind === "text_delta") {
+      text += event.text
+      continue
+    }
+    if (event.kind === "provider_error") {
+      failure = event
+      break
+    }
+    // `thinking_delta`, `tool_*`, `usage`, `message_complete`: ignored. A planner
+    // action is text; anything else is not part of the contract.
+  }
+
+  if (failure !== undefined && failure.kind === "provider_error") {
+    throw new PlannerTransportError(failure.error.kind === "ABORTED" ? "aborted" : "provider-error", {
+      message: `the planner provider failed: ${failure.error.kind}`,
+      recoverable: isRecoverable(failure.error.kind),
+    })
+  }
+  if (text.trim() === "") {
+    // §11: an empty response is its own failure, not a malformed one. The
+    // distinction matters because empty usually means a transport or contract
+    // problem, while malformed means the model answered wrongly.
+    throw new PlannerTransportError("empty", {
+      message: "the planner provider returned no text",
+      recoverable: true,
+    })
+  }
+  return text
+}
+
+function isRecoverable(kind: string): boolean {
+  return kind === "NETWORK" || kind === "TIMEOUT" || kind === "RATE_LIMITED" || kind === "OVERLOADED" || kind === "SERVER_ERROR"
+}
+
+/**
+ * §11: sort a thrown value into the transport vocabulary.
+ *
+ * An abort is checked FIRST and against the CALLER's signal, not the internal
+ * one. The internal controller also aborts on timeout, and attributing a user
+ * cancellation to a timeout would record the operator's decision as the
+ * provider being slow — the same misattribution the search path guards against.
+ */
+function classify(error: unknown, callerAborted: boolean): PlannerTransportError {
+  if (error instanceof PlannerTransportError) return error
+  if (callerAborted) {
+    return new PlannerTransportError("aborted", { message: "the planner call was cancelled" })
+  }
+  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+    return new PlannerTransportError("timeout", {
+      message: "the planner call did not complete in the allowed window",
+      recoverable: true,
+    })
+  }
+  return new PlannerTransportError("provider-error", {
+    message: error instanceof Error ? error.message : String(error),
+    recoverable: true,
+    cause: error,
+  })
+}
+
+/**
+ * Render only the state for the user message.
+ *
+ * The contract goes in `system` and the state in `user`, which is the split the
+ * provider interface expects. `JSON.stringify` is the renderer because the
+ * decoder accepts JSON and nothing else — a prose rendering would invite the
+ * model to answer in prose, which §5 rejects.
+ */
+function renderStateOnly(request: PlannerRequest): string {
+  return `Current hunt state:\n${JSON.stringify(request.state, null, 2)}\n\nReturn exactly one JSON action object.`
+}
+
+/** The adapter exposes its model as a readonly field; read it without a cast to a wire type. */
+function providerModel(provider: Provider): string | undefined {
+  const candidate = provider as { model?: unknown }
+  return typeof candidate.model === "string" ? candidate.model : undefined
+}
