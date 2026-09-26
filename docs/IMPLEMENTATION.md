@@ -361,6 +361,10 @@ The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 | TH6A — Splunk MCP evidence adapter | **complete, offline-tested** | §28 |
 | TH6B — NotebookLM knowledge adapter | **complete, offline-tested** | §28 |
 | TH6C — knowledge/evidence reconciliation | **complete, offline-tested** | only synthetic planes exist |
+| TH7A — action protocol + controller state machine | **complete, offline-tested** | §2, §6 |
+| TH7B — scripted planner, offline E2E | **complete, offline-tested** | §7, §23 |
+| TH7C — structured model planner adapter | **complete, offline-tested — no live call made** | §3–§11 |
+| TH7D — adversarial, budget, loop, degraded-plane, cancellation closure | **complete, offline-tested** | §13–§36 |
 | Live verification against either server | **not started — no server available** | §24, §27 |
 
 **M4 is deliberately not marked complete.** The adapter is written against the

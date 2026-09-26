@@ -3,7 +3,7 @@
 Work that is **not** started. Every item here is a plan, not a claim.
 
 Current checkpoint: [TH6C CLOSED](milestones/TH6C-RECONCILIATION.md) —
-`v0.3.0-threat-hunting-core`, 387/387 offline tests, no live verification.
+`v0.3.0-threat-hunting-core`, 530/530 offline tests, no live verification.
 
 Ordering note: LIVE-01 and LIVE-02 are verification work on adapters that already
 exist. TH7-01 is architecture that may be developed against fake adapters before
@@ -82,6 +82,15 @@ reviewed cannot support the staleness reporting the knowledge plane exists for.
 
 ## TH7-01 — Autonomous Hunt Orchestration
 
+> **DELIVERED as TH7A–TH7D (offline-tested).** The boundaries below were built
+> and closed; see [threat-hunting/AUTONOMOUS-HUNTING.md](threat-hunting/AUTONOMOUS-HUNTING.md).
+> One item did **not** land as written: TH7-01 anticipated the model would
+> "propose a `DetectionCandidate`", and TH7 chose the stricter rule instead —
+> the model may not supply a candidate or its SPL, and `DetectionBuilder` is its
+> only producer. That is recorded in the TH7D closure rather than quietly
+> applied, because it is a narrowing of the model's role.
+> The entry is left below as the original statement of intent.
+
 **Goal:** allow the model to choose the **NEXT bounded investigation step**.
 
 Today `HuntOrchestrator` is deterministic and authoritative; the model has no
@@ -96,7 +105,7 @@ planning role. TH7-01 gives it one, inside boundaries that do not move.
 - request a narrowed evidence search
 - refine a `SearchPlan`
 - decide that more evidence is needed
-- propose a `DetectionCandidate`
+- ~~propose a `DetectionCandidate`~~ — **not granted; see the note above**
 
 ### The model MUST NOT override
 

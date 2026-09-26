@@ -6,16 +6,17 @@
 > IMPLEMENTED and tested offline.** See [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for what
 > actually runs, and what is verified versus unverified.
 >
-> **Current milestone:** TH6C CLOSED — knowledge / evidence reconciliation.
+> **Current milestone:** TH7 CLOSED — autonomous model orchestration
+> (TH7A–TH7D). TH6C remains CLOSED — knowledge / evidence reconciliation.
 > **Current checkpoint:** `v0.3.0-threat-hunting-core`.
-> **Next work:** LIVE-01, LIVE-02, TH7-01 — see [docs/BACKLOG.md](docs/BACKLOG.md).
-> **Frozen state:** 387/387 offline tests, strict typecheck clean.
+> **Next work:** LIVE-01, LIVE-02, DET-01 — see [docs/BACKLOG.md](docs/BACKLOG.md).
+> **Frozen state:** 530/530 offline tests, strict typecheck clean.
 >
-> **No live MCP environment has been verified.** The Splunk MCP provider, the NotebookLM knowledge
-> adapter and the DeepSeek provider are all implemented and offline-tested, but none has ever
-> called a real service. Every reconciliation this repository has performed was between two
-> **synthetic** planes. Nothing here is production-ready, and TH7 (autonomous model
-> orchestration) has not been started.
+> **No live environment of any kind has been verified.** The Splunk MCP provider, the NotebookLM
+> knowledge adapter and the DeepSeek provider are all implemented and offline-tested, but none has
+> ever called a real service. Every reconciliation this repository has performed was between two
+> **synthetic** planes, and the autonomous hunt has only ever been driven by a scripted planner or
+> a fake transport. Nothing here is production-ready.
 
 ---
 
@@ -263,12 +264,12 @@ src/
   cli/            The only terminal-facing code
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation
-tests/            Offline test suite (node:test), 387 tests
+tests/            Offline test suite (node:test), 530 tests
 scripts/          Opt-in live provider smoke test
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs
 docs/milestones/  Frozen milestone checkpoints (TH6C-RECONCILIATION.md)
-docs/BACKLOG.md   Not-started work — LIVE-01, LIVE-02, TH7-01, DET-01
+docs/BACKLOG.md   Not-started work — LIVE-01, LIVE-02, DET-01 (TH7-01 delivered)
 ```
 
 `design/` documents describe the generic harness layer: goals, architecture, message model, agent
@@ -288,7 +289,7 @@ the design and why.
 | 3 | Splunk tooling and query layer | **TH0–TH6C complete, offline-tested** |
 | 4 | Threat hunting pipeline | **TH0–TH6C complete, offline-tested** |
 | 5 | Live MCP verification | **not started** — LIVE-01, LIVE-02 |
-| 6 | Autonomous hunt orchestration | **not started** — TH7-01 |
+| 6 | Autonomous hunt orchestration | **TH7A–TH7D complete, offline-tested** |
 
 Live verification is deliberately **not** marked complete for anything Splunk- or
 NotebookLM-facing: no server binary, SDK or `.mcp.json` exists in this
