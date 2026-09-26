@@ -52,6 +52,16 @@ export interface AllowedActionInput {
   hasEvidence: boolean
   knowledgeAvailability: KnowledgeAvailability
   evidenceAvailability: EvidenceAvailability
+  /**
+   * §19: the telemetry-verification CEILING, so rule (5b) can tell whether a
+   * verification turn has run at all.
+   *
+   * `remaining.telemetryVerificationsRemaining` alone cannot say: from a full
+   * budget a remaining count equal to the ceiling means "none yet", and the
+   * policy has no way to know the ceiling. Passing the limit keeps the two
+   * numbers that have to be compared in the same object.
+   */
+  maxTelemetryVerifications: number
   /** §11: remaining counts, so the list excludes actions with no budget left. */
   remaining: {
     plannerTurnsRemaining: number
@@ -157,9 +167,43 @@ export function allowedActions(input: AllowedActionInput): readonly HuntActionTy
       if (remaining.telemetryVerificationsRemaining > 0) {
         allowed.push("VERIFY_TELEMETRY")
       }
+      // (5b) §19: an AGGREGATE requires the telemetry step first.
+      //
+      // Without this, a planner's opening action could be a search: the seeded
+      // hypothesis exists before the loop starts, so `hasOpenHypothesis` is true
+      // on turn 1 and rule (5) offered the search immediately. The turn was
+      // accepted and EXECUTED — a real query, before anything had established
+      // which fields the environment actually carries. That is the failure
+      // TH7A's "do not generate SPL until enough telemetry mapping exists"
+      // exists to prevent, and the entity rule (6) cannot catch it because an
+      // aggregate names no entities.
+      //
+      // The signal is the VERIFICATION COUNTER, and it is chosen deliberately
+      // over the two obvious-looking alternatives:
+      //
+      //   - `hasExecutableMapping` is computed from the same mapping scan and is
+      //     true from turn 0, so it gates nothing.
+      //   - `hasLiveVerification` requires a mapping whose `verification` is
+      //     `"verified"`, which needs a field BOTH documented and live-observed
+      //     at usable coverage. The synthetic environment deliberately degrades
+      //     `parent_process_name` to 12% coverage, and the mapper takes the
+      //     WORST status across a concept's fields — so the concept the canonical
+      //     hunt actually searches on can never be `"verified"`, and that gate
+      //     would permanently deadlock every hunt.
+      //
+      // `telemetryVerificationsRemaining < maxTelemetryVerifications` is exact,
+      // needs no new plumbing, and is the thing the rule is about: a
+      // `VERIFY_TELEMETRY` turn has completed, so the environment has been
+      // re-profiled against the hypothesis before any query is planned from it.
+      // §23's canonical script already orders the four steps this way, so the
+      // allow-list now agrees with the sequence the hunt is designed around
+      // rather than permitting a shortcut past it.
+      const telemetryVerified =
+        remaining.telemetryVerificationsRemaining < input.maxTelemetryVerifications
       if (
         remaining.aggregateSearchesRemaining > 0 &&
-        remaining.plannerTurnsRemaining > 0
+        remaining.plannerTurnsRemaining > 0 &&
+        telemetryVerified
       ) {
         allowed.push("RUN_AGGREGATE_SEARCH")
       }

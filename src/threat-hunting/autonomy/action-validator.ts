@@ -84,7 +84,17 @@ export const MAX_REQUESTED_SAMPLES = 10_000
  * is not "the planner put `spl` at the top" — it is "the planner put SPL
  * somewhere and hoped a downstream consumer would find it".
  */
-function findForbiddenField(value: unknown, path = ""): Violation | undefined {
+/**
+ * §5 (TH7C): find a field that would make this an execution request.
+ *
+ * EXPORTED so the model planner's decoder can reuse it rather than write a
+ * second one. Two implementations of this rule would be two things to keep in
+ * agreement, and the whole point of the check is that it cannot be skipped or
+ * softened in one path — a decoder that stripped forbidden fields instead of
+ * rejecting them would be exactly the "salvage a half-valid action" behaviour
+ * §5 forbids, and it would look like a passing test.
+ */
+export function findForbiddenField(value: unknown, path = ""): Violation | undefined {
   if (value === null || typeof value !== "object") return undefined
   if (Array.isArray(value)) {
     for (const [index, item] of value.entries()) {

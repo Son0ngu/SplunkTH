@@ -1279,6 +1279,7 @@ export class HuntController {
       hasEvidence: this.evidenceLedger.all().length > 0,
       knowledgeAvailability: input.knowledgeAvailability,
       evidenceAvailability: input.evidenceAvailability,
+      maxTelemetryVerifications: this.#budget.limit.maxTelemetryVerifications,
       remaining: this.#budget.remaining(),
     }
   }
