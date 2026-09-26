@@ -146,8 +146,30 @@ describe("§3 — the controller is provider-agnostic, asserted structurally", (
       "utf8",
     )
     assert.ok(
-      !source.includes("model/") && !source.includes("ModelHuntPlanner"),
+      !source.includes("ModelHuntPlanner") && !source.includes("planner-transport"),
       "the controller must not import the model planner (§3)",
+    )
+
+    // §24 changed the shape of this check, and the reason is worth recording.
+    // The controller now imports ONE thing from `model/` — `isAbortError` —
+    // because cancellation is raised from inside awaited steps and the search
+    // path's `catch` has to tell an operator's abort from a provider outage.
+    // That is not a leak of the provider boundary: `isAbortError` is a pure
+    // predicate over a thrown value that names no provider, no wire type and no
+    // transport. What must stay forbidden is importing the PLANNER — the
+    // concrete implementation, or the transport whose task is to reach a model.
+    //
+    // So the rule is stated as an allow-list of one, and every other module in
+    // `model/` is enumerated as forbidden. A blanket `!includes("model/")` would
+    // have to be deleted the moment any honest helper was shared, which is how
+    // a boundary check quietly dies.
+    const fromModel = [...source.matchAll(/from\s+"\.\/model\/([\w-]+)\.ts"/g)].map(
+      (match) => match[1]!,
+    )
+    assert.deepEqual(
+      [...new Set(fromModel)].sort(),
+      ["errors"],
+      "the controller may import only the provider-neutral abort predicate from model/ (§3)",
     )
   })
 

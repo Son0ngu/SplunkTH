@@ -71,6 +71,23 @@ import {
 import type { HuntPlanner, PlannerOutcome } from "./planner.ts"
 import { plannerStateBytes, type PlannerConceptMapping, type PlannerHuntState } from "./planner-state.ts"
 import { selectConcept } from "./concept-selection.ts"
+import { isAbortError } from "./model/errors.ts"
+
+/**
+ * §24: cancellation, raised from inside an awaited step.
+ *
+ * A distinct class rather than a sentinel value because the search path's
+ * `catch` cannot otherwise tell "the operator aborted us" from "the provider
+ * broke" — and those two must not share a ledger record. `isAbortError` also
+ * recognises a provider's own `AbortError`, so a signal passed through to a
+ * provider that honours it lands in the same branch.
+ */
+export class HuntCancelledError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "HuntCancelledError"
+  }
+}
 
 import type { KnowledgeProvider } from "../knowledge/knowledge-provider.ts"
 import {
@@ -185,8 +202,19 @@ export interface HuntOutcome {
   terminationDetail: string
   hypotheses: readonly HuntingHypothesis[]
   transitions: readonly HypothesisTransition[]
-  /** §21: the status the CONTROLLER settled on, never merely the planner's claim. */
-  finalStatus: "open" | "supported" | "refuted" | "inconclusive"
+  /**
+   * §21: the status the CONTROLLER settled on, never merely the planner's claim.
+   *
+   * `insufficient-environment` is its own value, not folded into
+   * `inconclusive`. §32 lists it separately for a reason: "we could not verify
+   * this here" is a finding about the ENVIRONMENT, and it is the only one of the
+   * two a reader can act on — the remedy is to widen collection or reach another
+   * index, whereas `inconclusive` says the evidence itself was ambiguous and no
+   * infrastructure change would help. Collapsing them loses exactly the part
+   * that tells an operator what to do next. The action union has carried the
+   * distinction since §32; it was only the exit status that dropped it.
+   */
+  finalStatus: "open" | "supported" | "refuted" | "inconclusive" | "insufficient-environment"
   plannerTurns: number
   allowedActionsByTurn: readonly (readonly HuntActionType[])[]
   /** §25: the ids of this hunt's planner-ledger records. */
@@ -247,6 +275,29 @@ export class HuntController {
   #currentProfile: SplunkEnvironmentProfile = blankProfile()
   #lastReductionWarnings: readonly string[] = []
 
+  /**
+   * §24: the signal for the run in progress, held as a field.
+   *
+   * Cancellation used to reach the planner call and nothing else: the
+   * between-turns check at the top of the loop, and `#callPlanner`, were the
+   * only two places that looked at it. So an abort landing during a knowledge
+   * lookup, a telemetry profile or a search left that await to run to
+   * completion — real provider work, and sometimes a real SPL execution, AFTER
+   * the hunt had been cancelled. §24's five phases require the check to be
+   * *after each await*, and the phases are reached through helpers
+   * (`#retrieve`, `#runSearch`, `#profileEnvironment`) that do not take a
+   * signal.
+   *
+   * Threading it through those signatures would mean every caller could forget
+   * it — a call site that omits the argument still compiles. A per-run field
+   * cannot be forgotten: `#retrieve` and `#runSearch` read `this.#signal`, so a
+   * new call path is covered the moment it exists. The field is reset at the
+   * top of every `run`, and the default never-aborting signal is used when the
+   * caller passes none, so a controller run without cancellation behaves
+   * exactly as before.
+   */
+  #signal: AbortSignal = new AbortController().signal
+
   constructor(options: HuntControllerOptions) {
     this.#knowledge = options.knowledge
     this.#splunk = options.splunk
@@ -285,6 +336,7 @@ export class HuntController {
    */
   async run(input: ThreatInput, options: { signal?: AbortSignal } = {}): Promise<HuntOutcome> {
     const signal = options.signal ?? new AbortController().signal
+    this.#signal = signal
     const huntId = `hunt-${input.id}`
 
     // ── 1. interpret + first hypothesis (deterministic, not planner-driven) ──
@@ -300,9 +352,41 @@ export class HuntController {
     const recentActions: PlannerHuntState["recentActions"][number][] = []
 
     // ── 2. knowledge + evidence planes (deterministic, §16/§17) ─────────────
-    const loaded = await this.#loadKnowledge(hypotheses[0]!)
+    //
+    // §24 covers the pre-loop phases too: an operator who gives up during the
+    // opening profile must not have the hunt run to the turn budget first. The
+    // plane loaders read `this.#signal` and throw, so the whole prologue is
+    // wrapped rather than each call checked.
+    let loaded: LoadedKnowledge
+    let profiled: { profile: SplunkEnvironmentProfile; availability: EvidenceAvailability }
+    try {
+      loaded = await this.#loadKnowledge(hypotheses[0]!)
+      const loadedKnowledge = loaded.knowledge
+      profiled = await this.#profileEnvironment(loadedKnowledge)
+    } catch (error) {
+      if (!(error instanceof HuntCancelledError) && !isAbortError(error)) throw error
+      // §25: no turn is recorded, because no turn ran. The planner was never
+      // called before the prologue, so a ledger entry here would claim a
+      // planner call that never happened — the opposite of completeness. The
+      // outcome carries the cancellation instead.
+      return this.#outcome({
+        huntId,
+        input,
+        hypotheses,
+        termination: "cancelled",
+        terminationDetail:
+          error instanceof Error ? error.message : "the hunt was cancelled before the first turn (§24)",
+        knowledgeAvailability: "unavailable",
+        evidenceAvailability: "unavailable",
+        // §26: a hunt cancelled before its first turn has no reconciled
+        // environment and no reconciliation records. The id is minted anyway so
+        // the outcome keeps ONE shape — a reader never has to branch on whether
+        // a snapshot exists to know which fields are present.
+        snapshotId: `snap-cancelled-${huntId}`,
+        reconciliationRecordIds: [],
+      })
+    }
     let knowledge = loaded.knowledge
-    const profiled = await this.#profileEnvironment(knowledge)
     let profile = profiled.profile
     let reconciled = this.#reconcile(knowledge, profile, loaded.availability, profiled.availability)
 
@@ -499,22 +583,59 @@ export class HuntController {
 
       // ── 3f. apply the transition (§16–§21) ───────────────────────────────
       const before = this.#facts(hypotheses, candidateEntities)
-      const applied = await this.#apply({
-        action,
-        hypotheses,
-        transitions,
-        priorStatements,
-        candidateEntities,
-        knowledge,
-        profile,
-        reconciled,
-        lastAssessment,
-        resolve: (next) => {
-          knowledge = next.knowledge
-          profile = next.profile
-          reconciled = next.reconciled
-        },
-      })
+      let applied: AppliedAction
+      try {
+        applied = await this.#apply({
+          action,
+          hypotheses,
+          transitions,
+          priorStatements,
+          candidateEntities,
+          knowledge,
+          profile,
+          reconciled,
+          lastAssessment,
+          resolve: (next) => {
+            knowledge = next.knowledge
+            profile = next.profile
+            reconciled = next.reconciled
+          },
+        })
+      } catch (error) {
+        // §24: a cancellation raised from inside an awaited phase — a knowledge
+        // lookup, an environment profile, a search — lands here. §25 still wants
+        // the turn on the ledger, so the refusal is recorded as a turn that was
+        // chosen and NOT executed, and then the loop stops.
+        if (!(error instanceof HuntCancelledError) && !isAbortError(error)) throw error
+        const cancelledRecordId = this.plannerLedger.record({
+          huntId,
+          plannerTurn: turn,
+          stateSnapshotId: reconciled.snapshotId,
+          allowedActions: allowed,
+          allowListReason: relevance,
+          plannerCall: { status: "ok", elapsedMs: plannerOutcome.elapsedMs },
+          chosenAction: {
+            type: action.type,
+            ...("hypothesisId" in action && action.hypothesisId !== undefined
+              ? { hypothesisId: action.hypothesisId }
+              : {}),
+            reason: action.reason,
+            fingerprint: actionFingerprint(action),
+          },
+          validation: { accepted: true, violations: [] },
+          execution: execution("not-executed", "the hunt was cancelled during this action (§24)"),
+          materialProgress: false,
+          progressDetail: "cancelled before the action completed",
+          repetitionCount: 0,
+        })
+        termination = "cancelled"
+        terminationDetail =
+          error instanceof Error
+            ? error.message
+            : `the hunt was cancelled during \`${action.type}\` (§24)`
+        this.#markTermination(cancelledRecordId, termination)
+        break
+      }
       if (applied.assessment !== undefined) lastAssessment = applied.assessment
 
       // ── 3g. progress, loop detection, ledger (§14/§15/§25) ───────────────
@@ -630,25 +751,75 @@ export class HuntController {
       }
     }
 
-    const plannerRecords = this.plannerLedger.forHunt(huntId)
-    return {
+    return this.#outcome({
       huntId,
-      objective: `${input.kind}: ${input.title}`,
+      input,
+      hypotheses,
       termination,
       terminationDetail,
-      hypotheses,
-      transitions,
       finalStatus,
-      plannerTurns: this.#budget.turnsUsed,
-      allowedActionsByTurn: plannerRecords.map((record) => record.allowedActions),
-      plannerRecordIds: plannerRecords.map((record) => record.id),
+      transitions,
       rejectedConclusions,
       knowledgeAvailability: loaded.availability,
       evidenceAvailability: profiled.availability,
       snapshotId: reconciled.snapshotId,
       reconciliationRecordIds: snapshotIds,
-      ...(detection !== undefined ? { detection } : {}),
       maxPlannerStateBytes,
+      ...(detection !== undefined ? { detection } : {}),
+    })
+  }
+
+  /**
+   * §26: assemble the outcome, deriving the trace from the ledger.
+   *
+   * Shared with the pre-turn cancellation path, which has no profile, no
+   * snapshot and no detection to report. The trace is built HERE rather than at
+   * the call sites so a hunt that stopped early still yields the same shape: a
+   * reader walking `PlannerAction → QueryRecord → Evidence` gets the partial
+   * chain up to where the hunt actually got, instead of a differently-shaped
+   * object that a strict consumer would have to special-case.
+   */
+  #outcome(input: {
+    huntId: string
+    input: ThreatInput
+    hypotheses: readonly HuntingHypothesis[]
+    termination: TerminationReason
+    terminationDetail: string
+    finalStatus?: HuntOutcome["finalStatus"]
+    transitions?: readonly HypothesisTransition[]
+    rejectedConclusions?: readonly { conclusion: HuntConclusion; reason: string }[]
+    knowledgeAvailability: KnowledgeAvailability
+    evidenceAvailability: EvidenceAvailability
+    snapshotId: string
+    reconciliationRecordIds: readonly string[]
+    detection?: DetectionCandidate
+    maxPlannerStateBytes?: number
+  }): HuntOutcome {
+    const plannerRecords = this.plannerLedger.forHunt(input.huntId)
+    const finalStatus =
+      input.finalStatus ??
+      this.#settleStatus([...input.hypotheses], [], input.termination, {
+        evidenceAvailability: input.evidenceAvailability,
+      })
+    const snapshotIds = input.reconciliationRecordIds ?? []
+    return {
+      huntId: input.huntId,
+      objective: `${input.input.kind}: ${input.input.title}`,
+      termination: input.termination,
+      terminationDetail: input.terminationDetail,
+      hypotheses: [...input.hypotheses],
+      transitions: [...(input.transitions ?? [])],
+      finalStatus,
+      plannerTurns: this.#budget.turnsUsed,
+      allowedActionsByTurn: plannerRecords.map((record) => record.allowedActions),
+      plannerRecordIds: plannerRecords.map((record) => record.id),
+      rejectedConclusions: [...(input.rejectedConclusions ?? [])],
+      knowledgeAvailability: input.knowledgeAvailability,
+      evidenceAvailability: input.evidenceAvailability,
+      snapshotId: input.snapshotId,
+      reconciliationRecordIds: snapshotIds,
+      ...(input.detection !== undefined ? { detection: input.detection } : {}),
+      maxPlannerStateBytes: input.maxPlannerStateBytes ?? 0,
       trace: [
         { from: "Hypothesis", to: "PlannerAction", ids: plannerRecords.map((record) => record.id) },
         {
@@ -662,7 +833,7 @@ export class HuntController {
           ids: plannerRecords.flatMap((record) => record.execution.causedEvidenceEntryIds),
         },
         { from: "Evidence", to: "Reconciliation", ids: snapshotIds },
-        { from: "Reconciliation", to: "EnvironmentSnapshot", ids: [reconciled.snapshotId] },
+        { from: "Reconciliation", to: "EnvironmentSnapshot", ids: [input.snapshotId] },
       ],
     }
   }
@@ -1057,6 +1228,16 @@ export class HuntController {
           ? await this.#splunk.runAggregateSearch(search)
           : await this.#splunk.runEvidenceSearch(search)
 
+      // §24: the abort may have landed while the provider was working. The
+      // query DID reach Splunk — that part cannot be undone — but nothing may
+      // be built on it, and no record may transition to successful completion
+      // after cancellation. So this throws before reduction, which is what
+      // closes the record and which is where evidence entries, assessments and
+      // detection candidates are created.
+      if (this.#signal.aborted) {
+        throw new HuntCancelledError("the search was cancelled after the provider was called (§24)")
+      }
+
       const context_ = { queryId: candidate.id, hypothesisId: target.id, lookbackSeconds: timeRangeSeconds }
       const reduced: ReducedEvidence =
         "rows" in result
@@ -1138,6 +1319,24 @@ export class HuntController {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      // §24: an abort is NOT a provider outage. The controller's own
+      // `HuntCancelledError` and an `AbortError` escaping a slow provider are
+      // both cancellation; classifying either as `provider-error` would record
+      // the operator's decision as the environment failing, and would leave the
+      // ledger claiming a search that was abandoned had errored on its own.
+      if (error instanceof HuntCancelledError || isAbortError(error)) {
+        this.queryLedger.complete?.(recordId, {
+          executionStatus: "error",
+          failure: { category: "cancelled", recoverable: false, message },
+        })
+        return {
+          summary: action.objective,
+          outcomeLine: "search cancelled",
+          execution: execution("error", "cancelled (§24)", [recordId]),
+          fingerprint,
+          hypothesisId: target.id,
+        }
+      }
       this.queryLedger.complete?.(recordId, {
         executionStatus: "error",
         failure: { category: "provider-error", recoverable: true, message },
@@ -1173,6 +1372,9 @@ export class HuntController {
     const target = context.hypotheses[index]
     if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
     context.hypotheses[index] = { ...target, status: conclusionToStatus(action.conclusion) }
+    // §32: keep the planner's own conclusion, so `insufficient-environment`
+    // survives to the outcome instead of being flattened by the status mapping.
+    context.settledConclusion = action.conclusion
     return {
       summary: `conclude ${action.conclusion}`,
       outcomeLine: `hypothesis status set to \`${conclusionToStatus(action.conclusion)}\``,
@@ -1430,6 +1632,16 @@ export class HuntController {
   ): Promise<{ value: T; recordId: string }> {
     try {
       const value = await run()
+
+      // §24: name the cancellation BEFORE the knowledge availability is derived.
+      // A cancelled lookup recorded as `provider-error` would make a live plane
+      // look dead, and §22's whole point is that an outage and a gap are
+      // different findings. Throwing here means the run's outer handler — not
+      // this function's catch — decides what a cancellation is.
+      if (this.#signal.aborted) {
+        throw new HuntCancelledError(`the ${operation} lookup was cancelled after the provider was called (§24)`)
+      }
+
       const found = count(value)
       return {
         value,
@@ -1445,6 +1657,11 @@ export class HuntController {
         ),
       }
     } catch (error) {
+      // §24: an abort is not a provider fault. Re-thrown so it reaches the
+      // run's handler, which terminates the hunt as `cancelled` rather than
+      // recording a knowledge outage the environment never had.
+      if (error instanceof HuntCancelledError || isAbortError(error)) throw error
+
       // §17 (TH6B): a knowledge FAILURE resolves to EMPTY and is recorded. It
       // never becomes a negative finding — absence of knowledge is not evidence
       // of absence.
@@ -1568,9 +1785,25 @@ export class HuntController {
       [],
     )
 
+    // §24: profiling is the phase most likely to be mid-flight when an operator
+    // gives up — it is one discovery call per sourcetype against the search
+    // head. The checks are here rather than in `safely` because `safely` maps
+    // EVERY throw to `ok: false`, which is right for a provider fault and wrong
+    // for an abort: a cancelled profile swallowed as a failed one would report
+    // the environment as `unavailable` and drive §22's "we could not look"
+    // termination for what was really "we stopped looking".
+    if (this.#signal.aborted) {
+      throw new HuntCancelledError("the environment profile was cancelled during discovery (§24)")
+    }
+
     const fields: FieldProfile[] = []
     let fieldFailures = 0
     for (const sourcetype of sourcetypes.value) {
+      // Not `continue`: a cancelled run must not keep profiling the remaining
+      // sourcetypes one discovery call at a time.
+      if (this.#signal.aborted) {
+        throw new HuntCancelledError("the environment profile was cancelled during field profiling (§24)")
+      }
       const profiled = await safely<readonly FieldProfile[]>(
         () => this.#splunk.profileFields(sourcetype.name, sourcetype.index),
         [],
@@ -1721,12 +1954,21 @@ export class HuntController {
     hypotheses: HuntingHypothesis[],
     transitions: HypothesisTransition[],
     termination: TerminationReason,
-    context: { evidenceAvailability: EvidenceAvailability; assessment?: HypothesisAssessment },
-  ): "open" | "supported" | "refuted" | "inconclusive" {
+    context: {
+      evidenceAvailability: EvidenceAvailability
+      assessment?: HypothesisAssessment
+      settledConclusion?: HuntConclusion
+    },
+  ): "open" | "supported" | "refuted" | "inconclusive" | "insufficient-environment" {
     const current = hypotheses[0]!
+    // §32: an explicit `insufficient-environment` conclusion outlives the status
+    // collapse. `HypothesisStatus` has no such member, so the hypothesis reads
+    // `inconclusive`; but the hunt's FINDING was about the environment, and that
+    // is the part an operator acts on.
+    if (context.settledConclusion === "insufficient-environment") return "insufficient-environment"
     if (current.status !== "open") return current.status
-    if (termination === "environment-unavailable") return "inconclusive"
-    if (context.evidenceAvailability === "unavailable") return "inconclusive"
+    if (termination === "environment-unavailable") return "insufficient-environment"
+    if (context.evidenceAvailability === "unavailable") return "insufficient-environment"
 
     const verdict = context.assessment?.verdict
     if (verdict === undefined || verdict === "needs-more-evidence") return "inconclusive"
@@ -1806,6 +2048,17 @@ interface ApplyContext {
   profile: SplunkEnvironmentProfile
   reconciled: ReconciledEnvironment
   lastAssessment: HypothesisAssessment | undefined
+  /**
+   * §32: the conclusion the planner actually chose, when it concluded.
+   *
+   * The hypothesis STATUS collapses `insufficient-environment` into
+   * `inconclusive` (`HypothesisStatus` has no such member, and this task does
+   * not widen the frozen TH6 hypothesis type), but the OUTCOME must not: the two
+   * conclusions are different findings, and the planner already had to pick
+   * between them. Recording the choice here is what lets the exit status report
+   * which one it was.
+   */
+  settledConclusion?: HuntConclusion
   resolve: (next: {
     knowledge: EnterpriseKnowledge
     profile: SplunkEnvironmentProfile
