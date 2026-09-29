@@ -2,8 +2,16 @@
 
 Work that is **not** started. Every item here is a plan, not a claim.
 
-Current checkpoint: [TH6C CLOSED](milestones/TH6C-RECONCILIATION.md) —
-`v0.3.0-threat-hunting-core`, 530/530 offline tests, no live verification.
+Two checkpoints exist:
+
+- [TH6C CLOSED](milestones/TH6C-RECONCILIATION.md) —
+  `v0.3.0-threat-hunting-core`, 530/530 offline tests, no live verification.
+- [DET-01 COMPLETE](milestones/DET-01-COMPLETION.md) — offline-tested,
+  **uncommitted**, 648/648 tests, no live verification. Its own backlog
+  (DET-01-01 … DET-01-06) is in
+  [DET-01-LIMITATIONS.md](DET-01-LIMITATIONS.md) rather than duplicated here.
+
+The items below are the cross-cutting ones.
 
 Ordering note: LIVE-01 and LIVE-02 are verification work on adapters that already
 exist. TH7-01 is architecture that may be developed against fake adapters before
