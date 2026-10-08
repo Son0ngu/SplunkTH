@@ -17,14 +17,20 @@ that matters most — **what has not been verified**.
 | Adapter implemented | **Yes** |
 | Contract-tested against a scripted transport | **Yes** — 40 tests, no network |
 | Driven through the real hunt loop | **Yes** — 29 tests, no network |
+| **Concrete transport implemented** (LIVE-01 Phase D) | **Yes** — see §11 |
+| **Transport tested over an injected `fetch`** | **Yes** — 100 tests, no network |
 | **Verified against a live Splunk server** | **NO — not attempted, no credentials** |
 
 **There is no live verification in this work, and none is claimed.** No MCP
 server binary, SDK, `.mcp.json`, or `SPLUNK_*` configuration exists in this
 repository or on this machine. §24's smoke test was therefore *skipped*, not
-passed. Every response in every test is scripted; the tests show the adapter is
-**correct against a described MCP server**, not that a real Splunk server
-behaves as described.
+passed. Every response in every test is scripted or served by an injected
+`fetch`; the tests show the adapter is **correct against a described MCP
+server**, not that a real Splunk server behaves as described.
+
+The last two rows were added by LIVE-01 Phase D. They change what "described"
+means — see §11 — but they do not move the last row, which is the one that
+matters.
 
 ---
 
@@ -300,18 +306,28 @@ trail is worse than no audit trail, because it is trusted.
 
 Stated plainly, because §27 requires it and because the gap is the useful part:
 
-- **No live Splunk server was contacted.** All 69 TH6A adapter tests are
-  offline. The §24 smoke test was skipped — no credentials, no configuration, no
-  server.
-- **The MCP wire format is described, not observed.** The adapter is correct
-  against the transport contract; whether a given MCP server's real payloads
-  parse is unknown until one is run.
+- **No live Splunk server was contacted.** All 169 adapter and transport tests
+  are offline. The §24 smoke test was skipped — no credentials, no
+  configuration, no server.
+- **The MCP wire format is now implemented against the specification, but still
+  not observed in the wild.** LIVE-01 Phase D (§11) removed one layer of
+  description: the *transport* is no longer hypothetical, and the wire client
+  implements the Streamable HTTP shape — handshake, `Mcp-Session-Id`, SSE
+  framing — rather than assuming it. What remains unobserved is the **server's
+  own payloads**: the tool names, the argument shapes, and the prose the tools
+  return. Those are still inferred from §2's inspection, and whether a given
+  server's real responses parse is unknown until one is run.
 - **The generic-search hazard is contained, not eliminated.** A `BoundedQuery`
   still eventually reaches a generic search tool, because that is the only
   primitive MCP offers. The containment is the type narrowing and the guard, not
   the absence of the capability.
 - **Cost estimation is whatever the backend reports.** No estimation is
   invented; where a backend reports nothing, the ledger says unknown.
+- **No endpoint, credential, or variable name is configured.** The concrete
+  transport takes its endpoint through its constructor. SplunkTH holds no Splunk
+  credential and the client has no field for one; the external MCP server owns
+  authenticating to Splunk. Deploying one is a separate step and is not
+  authorised by this document. See §11.
 
 ---
 
@@ -321,8 +337,9 @@ Stated plainly, because §27 requires it and because the gap is the useful part:
 |---|---|---|
 | `splunk-mcp-adapter.test.ts` | 40 | the contract in isolation (§22, §23) |
 | `live-adapter-integration.test.ts` | 29 | the real hunt loop (§14, §15, §17, §18) |
+| `splunk-mcp-http-client.test.ts` | 100 | the wire client and concrete transport, over an injected `fetch` (§11) |
 
-Neither requires network access or credentials.
+None requires network access or credentials.
 
 Run them with:
 
@@ -331,5 +348,56 @@ npm run typecheck
 npm test
 ```
 
-The suite stands at **231 tests, 0 failures**, against a pre-TH6A baseline of
-162. No existing test was weakened to accommodate the adapter.
+The TH6A suite stood at **231 tests, 0 failures**, against a pre-TH6A baseline of
+162. LIVE-01 Phase D adds its 100 without touching either, and no existing test
+was weakened to accommodate the adapter.
+
+---
+
+## 11. The concrete transport (LIVE-01 Phase D)
+
+Until Phase D, `SplunkMCPTransport` was a contract with no implementation, and
+§2's schema was *described*. Two files now exist:
+
+| File | Role |
+|---|---|
+| `src/threat-hunting/splunk/mcp/http-client.ts` | The MCP **wire** client: JSON-RPC 2.0 over Streamable HTTP. Knows framing, headers, timeouts and cancellation; knows nothing about Splunk. |
+| `src/threat-hunting/splunk/mcp/splunk-mcp-client.ts` | `HttpSplunkMCPTransport`: composes bounded operations into guarded SPL and parses the server's prose back into the contract's types. Knows nothing about framing. |
+
+The split mirrors the containment §2 argues for: the thing that speaks the wire
+has no idea what a sourcetype is, and the thing that knows about sourcetypes has
+no way to send an arbitrary request.
+
+**What the containment buys, now that there is an implementation to check.** The
+tests for this file assert on **observed requests**, not on return values — a
+fixture records every call the transport makes. That distinction is load-bearing:
+a test asserting only that `listSourcetypes()` returned rows would pass against
+an implementation that ran `index=*` to get them. Asserting the composed SPL
+names an explicit index, an explicit sourcetype, and a bounded window is what
+makes the guard's presence checkable rather than assumed. Where the guard
+refuses, the tests assert the refusal **and** that no `tools/call` was made and
+the request counter never advanced — the guard is proven to sit *outside* the
+wire, not inside a handler that forgot to run.
+
+**Two defects were found by these tests and fixed.** Both were in error
+classification, and both are recorded at the site of the fix:
+
+1. A **real timeout classified as `unknown`**. The client enforces its own
+   deadline — MCP offers no request-timeout header — so it produces no
+   `AbortError`, only a message. The classifier's timeout branch keyed on the
+   `AbortError` name and filed it as `unknown`. Because `timeout` is recoverable
+   and `unknown` is not, the loop would have abandoned a hunt it could have
+   salvaged.
+2. A **pre-existing latent bug** in the `rejected` pattern: an unbounded
+   `search.*(not found|error)` matched any message containing "search" then
+   "error" — including every backend execution fault — which made the
+   `execution` branch below it unreachable. A recoverable execution failure was
+   being recorded as a non-recoverable rejection.
+
+Neither was visible from a passing suite before Phase D. That is the argument for
+the fixture observing requests: the adapter's 69 tests were green throughout both.
+
+**What this section does not claim.** The transport is **implemented** and
+**offline-tested**. It is **not live-verified** — see §9. In particular, the
+server-side payload shapes in §2 remain described rather than observed, and
+whether `tstats` is available on any given estate is untested.
