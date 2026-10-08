@@ -1,0 +1,530 @@
+/**
+ * The MCP-over-HTTP client — TH6A's transport contract, made concrete.
+ *
+ * WHAT THIS FILE IS, AND WHAT IT IS NOT
+ *
+ * `mcp/transport.ts` declares `SplunkMCPTransport` and deliberately does not
+ * implement it. This file implements the WIRE half: JSON-RPC 2.0 over MCP's
+ * Streamable HTTP, exactly as the selected server (`@tocharianou/splunk-mcp`,
+ * MCP_TRANSPORT=http) exposes it. `splunk-mcp-client.ts` is the other half — the
+ * BOUNDED half, which turns that wire into `listIndexes`/`listSourcetypes`/
+ * `profileFields`.
+ *
+ * The split exists because the two halves have different review obligations.
+ * This half is about bytes on a socket and must be read against the server's
+ * actual source. That half is about what may be ASKED and must be read against
+ * `QueryGuard`.
+ *
+ * WHY THERE IS NO MCP SDK DEPENDENCY (§20 / the zero-dependency invariant)
+ *
+ * The brief says to prefer Node built-ins and existing facilities, and to add a
+ * dependency only if inspection proves it necessary. Inspection says it is not:
+ * the observed server uses `StreamableHTTPServerTransport` with a single
+ * `app.all('/mcp', ...)` handler and NO injected `sessionIdGenerator`, which
+ * means `stateless: true` and therefore no `Mcp-Session-Id` on the response and
+ * no session lifecycle to track. What remains is four JSON-RPC method names and
+ * a `fetch` call. Vendoring a transport library to send four messages would add
+ * a supply-chain edge to save nothing.
+ *
+ * THE PROTOCOL, AS OBSERVED — NOT AS USUALLY DESCRIBED
+ *
+ * Read from the package's own `dist/index.js`:
+ *
+ *     const httpTransport = new StreamableHTTPServerTransport({
+ *         sessionIdGenerator: () => `session-${Date.now()}`,
+ *     });
+ *     app.all('/mcp', async (req, res) => { await httpTransport.handleRequest(req, res); });
+ *     await server.connect(httpTransport);
+ *
+ * Read from `@modelcontextprotocol/sdk`'s `streamableHttp.js`, which follows the
+ * spec the server was built against:
+ *
+ *   - Accept must contain BOTH `application/json` and `text/event-stream`, in
+ *     that order, or the request is answered 406. This is not optional
+ *     politeness; it is a precondition.
+ *   - When the request's Accept contains `application/json`, responses are plain
+ *     JSON. When it does not, they are SSE frames. We send JSON-and-SSE, so we
+ *     must handle both shapes anyway — a proxy or a version bump could flip it.
+ *   - `Mcp-Session-Id` is attached to the response ONLY when the server was
+ *     constructed with a session id generator AND the server has been
+ *     `connect`ed. This server does pass a generator, so a session id MAY
+ *     appear; the spec's client behaviour is to echo it back if it does. So we
+ *     capture it opportunistically and send it when present, and never require
+ *     it. That is the whole of our session handling, and it is what the observed
+ *     implementation supports — no more.
+ *
+ * WHAT IS DELIBERATELY NOT IMPLEMENTED
+ *
+ * The brief asks for several behaviours "if the actual implementation requires
+ * them", and for nothing merely because MCP makes it common. Each of these was
+ * checked against the server's source and found either unnecessary or
+ * unsupported:
+ *
+ *   - GET /mcp for server-initiated streams: this server registers the endpoint
+ *     with `app.all`, so a GET does not 405, but nothing in it ever calls
+ *     `send()` outside a request — the client never needs the stream, so
+ *     opening one would add a socket and a lifecycle that no observed behaviour
+ *     justifies.
+ *   - DELETE /mcp session termination: there is no session to terminate, since
+ *     we never create one deliberately.
+ *   - `notifications/cancelled`: not sent. The server has no cancellation
+ *     handler; it cannot interrupt `handleSearchSplunk`'s poll loop, and a
+ *     notification it ignores would be a lie about what we did. Cancellation is
+ *     an AbortSignal on our socket — see `#fetchJsonRpc` — and its real
+ *     effect is that we stop waiting and drop the connection.
+ *   - Resumability / `Last-Event-ID`: the transport is stateless and replays
+ *     nothing.
+ *   - Server-initiated `sampling` / `roots` / `elicitation`: this server declares
+ *     no such capability and issues no requests, so there is nothing to answer.
+ *
+ * NO MCP TYPE ESCAPES THIS FILE. Nothing here is exported except the class and
+ * its options, and the class's one public method returns `unknown` — the same
+ * containment `runBoundedQuery` uses.
+ *
+ * §19 — NO CREDENTIAL IS HELD, SENT, OR LOGGED
+ *
+ * This client speaks to the MCP SERVER. It has no Splunk token, no Splunk
+ * username, and no way to acquire one: its options carry a URL and nothing else.
+ * The server owns the Splunk credential (runtime-decision §4), which is what
+ * makes a compromise of this process a compromise of a client and not of an
+ * estate.
+ */
+
+/** Thrown for anything that went wrong on the wire. Rethrown, never exported upward. */
+export class McpHttpError extends Error {
+  override readonly name: string = "McpHttpError"
+  /** HTTP status, when the failure had one. `undefined` for transport-level faults. */
+  readonly status?: number
+  /** JSON-RPC error code, when the failure was a JSON-RPC error. */
+  readonly rpcCode?: number
+  constructor(message: string, options: { status?: number; rpcCode?: number; cause?: unknown } = {}) {
+    super(message, { cause: options.cause })
+    if (options.status !== undefined) this.status = options.status
+    if (options.rpcCode !== undefined) this.rpcCode = options.rpcCode
+  }
+}
+
+/** Thrown when the caller's AbortSignal fired. Distinct so it is never filed as a timeout. */
+export class McpAbortError extends Error {
+  override readonly name: string = "AbortError"
+}
+
+export interface HttpMcpClientOptions {
+  /**
+   * The MCP server endpoint — scheme, host, port and path, e.g.
+   * `http://127.0.0.1:3008/mcp`.
+   *
+   * A URL, not a host and a port and a flag. The server's own configuration
+   * (`MCP_HTTP_PORT ?? 3008`, `app.all('/mcp', ...)`) is the server's business;
+   * what this client needs to be told is where the finished endpoint is. There
+   * is deliberately no default: a default endpoint is a configuration that
+   * silently points somewhere.
+   */
+  endpoint: string
+  /** Milliseconds before an in-flight request is abandoned. Default 30s. */
+  timeoutMs?: number
+  /** Injected for tests. Defaults to global `fetch`. */
+  fetchImpl?: typeof fetch
+  /**
+   * Sent as `initialize.params.clientInfo`.
+   *
+   * Provenance only — the server does not branch on it. Defaults to this
+   * repository's identity so a server-side log can say who called.
+   */
+  clientName?: string
+  clientVersion?: string
+  /**
+   * The protocol revision this client speaks.
+   *
+   * Defaults to the revision the observed SDK (`@modelcontextprotocol/sdk`
+   * 1.23.0) negotiates. Overridable because the revision is the one field that
+   * may legitimately differ across deployments, and a hard-coded constant in a
+   * client is a claim about a server we have not met.
+   */
+  protocolVersion?: string
+}
+
+/** What the client knows after a successful `initialize`. */
+export interface InitializeOutcome {
+  /** The revision the SERVER chose, which may differ from the one we offered. */
+  protocolVersion?: string
+  serverName?: string
+  serverVersion?: string
+  /** The session id, when the server issued one. Echoed on later requests. */
+  sessionId?: string
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000
+const DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+const DEFAULT_CLIENT_NAME = "splunkth"
+const DEFAULT_CLIENT_VERSION = "0.1.0"
+
+/** An SSE `data:` frame, or a bare JSON body. Both are legal replies. */
+function parseBody(contentType: string, body: string): unknown {
+  const type = contentType.toLowerCase()
+  if (!type.includes("text/event-stream")) {
+    try {
+      return JSON.parse(body)
+    } catch {
+      // A body that is neither JSON nor SSE cannot be read. The caller turns
+      // this into `malformed`; it is never treated as an empty success.
+      throw new McpHttpError("the MCP response body was not valid JSON")
+    }
+  }
+  // SSE: concatenate every `data:` payload. A single JSON-RPC message may be
+  // split across several data lines by the framing rules, so joining is the
+  // correct read, not merely a tolerant one.
+  const payloads: string[] = []
+  for (const line of body.split(/\r?\n/)) {
+    if (!line.startsWith("data:")) continue
+    payloads.push(line.slice(5).replace(/^ /, ""))
+  }
+  if (payloads.length === 0) {
+    throw new McpHttpError("the MCP response was an event stream with no data frame")
+  }
+  try {
+    return JSON.parse(payloads.join("\n"))
+  } catch {
+    throw new McpHttpError("the MCP event stream carried a data frame that was not valid JSON")
+  }
+}
+
+/**
+ * Read `result.content[].text` out of a `tools/call` result.
+ *
+ * The observed server returns exactly one text block per tool:
+ *
+ *     return { content: [{ type: 'text', text: result }] };
+ *     return { content: [{ type: 'text', text: `Error: ${...}` }], isError: true };
+ *
+ * So this reads that shape and nothing else. A result with no text block is not
+ * "empty" — it is a shape we do not understand, and folding the two together
+ * would make an unrecognised reply read as a successful empty answer. That is
+ * the same distinction `parseRawQueryResult` draws upstream.
+ *
+ * Multiple text blocks are joined with a newline rather than being ignored: the
+ * spec allows a tool to answer in pieces, and concatenation is the only reading
+ * that loses nothing.
+ */
+function readToolText(result: unknown): string {
+  if (result === null || typeof result !== "object") {
+    throw new McpHttpError("the MCP tool result was not an object")
+  }
+  const content = (result as { content?: unknown }).content
+  if (!Array.isArray(content)) {
+    throw new McpHttpError("the MCP tool result carried no content array")
+  }
+  const texts: string[] = []
+  for (const block of content) {
+    if (block === null || typeof block !== "object") continue
+    const typed = block as { type?: unknown; text?: unknown }
+    if (typed.type === "text" && typeof typed.text === "string") texts.push(typed.text)
+  }
+  if (texts.length === 0) {
+    throw new McpHttpError("the MCP tool result carried no text content")
+  }
+  return texts.join("\n")
+}
+
+export class HttpMcpClient {
+  #endpoint: string
+  #timeoutMs: number
+  #fetch: typeof fetch
+  #clientName: string
+  #clientVersion: string
+  #protocolVersion: string
+
+  /** The session id the server issued, if any. Empty until `initialize` succeeds. */
+  #sessionId = ""
+  #initialized = false
+  #initializePromise: Promise<InitializeOutcome> | undefined
+  #nextId = 1
+
+  constructor(options: HttpMcpClientOptions) {
+    if (options.endpoint.trim() === "") {
+      throw new Error("HttpMcpClient requires an endpoint; there is no default MCP server")
+    }
+    this.#endpoint = options.endpoint
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    // Bound to `globalThis` because an unbound `fetch` throws "Illegal
+    // invocation" when called off its receiver — a failure that would only
+    // appear on a real request, never under a test that injects its own.
+    this.#fetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis)
+    this.#clientName = options.clientName ?? DEFAULT_CLIENT_NAME
+    this.#clientVersion = options.clientVersion ?? DEFAULT_CLIENT_VERSION
+    this.#protocolVersion = options.protocolVersion ?? DEFAULT_PROTOCOL_VERSION
+  }
+
+  /** The negotiated revision, once `initialize` has completed. */
+  get protocolVersion(): string | undefined {
+    return this.#initialized ? this.#serverProtocolVersion : undefined
+  }
+  #serverProtocolVersion: string | undefined
+
+  /** The session id, when the server issued one. Never a credential. */
+  get sessionId(): string {
+    return this.#sessionId
+  }
+
+  /**
+   * §1: perform the MCP handshake, at most once per client.
+   *
+   * Concurrent first callers share one handshake rather than racing two. The
+   * promise is cleared on failure so a transient connection error does not
+   * poison the client forever — a hunt that retries after the server comes back
+   * must be able to.
+   */
+  async initialize(signal?: AbortSignal): Promise<InitializeOutcome> {
+    if (this.#initialized) return this.#outcome()
+    this.#initializePromise ??= this.#handshake(signal).catch((error: unknown) => {
+      this.#initializePromise = undefined
+      throw error
+    })
+    return this.#initializePromise
+  }
+
+  #outcome(): InitializeOutcome {
+    const outcome: InitializeOutcome = {}
+    if (this.#serverProtocolVersion !== undefined) outcome.protocolVersion = this.#serverProtocolVersion
+    if (this.#serverName !== undefined) outcome.serverName = this.#serverName
+    if (this.#serverVersion !== undefined) outcome.serverVersion = this.#serverVersion
+    if (this.#sessionId !== "") outcome.sessionId = this.#sessionId
+    return outcome
+  }
+  #serverName: string | undefined
+  #serverVersion: string | undefined
+
+  async #handshake(signal?: AbortSignal): Promise<InitializeOutcome> {
+    const result = await this.#request(
+      "initialize",
+      {
+        protocolVersion: this.#protocolVersion,
+        capabilities: {},
+        clientInfo: { name: this.#clientName, version: this.#clientVersion },
+      },
+      signal,
+    )
+
+    if (result !== null && typeof result === "object") {
+      const typed = result as { protocolVersion?: unknown; serverInfo?: unknown }
+      if (typeof typed.protocolVersion === "string") this.#serverProtocolVersion = typed.protocolVersion
+      if (typed.serverInfo !== null && typeof typed.serverInfo === "object") {
+        const info = typed.serverInfo as { name?: unknown; version?: unknown }
+        if (typeof info.name === "string") this.#serverName = info.name
+        if (typeof info.version === "string") this.#serverVersion = info.version
+      }
+    }
+
+    // The spec's `notifications/initialized` is fire-and-forget: the server
+    // returns 202 with an empty body. It is sent, and its failure is NOT fatal
+    // — the handshake has already succeeded, and a server that ignores the
+    // notification is still a working server. Making it fatal would turn a
+    // cosmetic omission into an outage.
+    await this.#notify("notifications/initialized", {}, signal).catch(() => undefined)
+
+    this.#initialized = true
+    return this.#outcome()
+  }
+
+  /**
+   * §1: call one MCP tool and return its TEXT payload.
+   *
+   * Text, not a parsed object, and that is the honest signature: the observed
+   * server formats every tool's answer as prose (`lines.join('\n')`). A client
+   * that promised an object here would be promising something the server does
+   * not send. Reading that prose is the bounded half's job, and it is where the
+   * format is documented against the handler that emits it.
+   */
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    await this.initialize(signal)
+    const result = await this.#request("tools/call", { name, arguments: args }, signal)
+
+    if (result !== null && typeof result === "object") {
+      const typed = result as { isError?: unknown }
+      // The observed server reports a tool failure as a successful JSON-RPC
+      // response carrying `isError: true` and an `Error: ...` text block. Left
+      // unread, that would be indistinguishable from a tool that legitimately
+      // answered with the word "Error" — so it is turned into a throw HERE,
+      // where the JSON-RPC layer can still see the flag.
+      //
+      // The server's own wording is passed through UNMODIFIED, and that is
+      // deliberate. `classifyMcpError` reads prose, and its patterns are
+      // ordered: a message naming "invalid spl" is a rejection, one naming
+      // "403" is auth, one naming "failed" is an execution fault. A wrapper
+      // prefix of our own would be matched FIRST and would flatten all three
+      // into whichever category its wording happened to trigger — which is how
+      // a transport stops reporting what the backend actually said.
+      //
+      // So an `isError` whose text matches nothing classifies as `unknown`,
+      // and that is the correct outcome rather than a gap: we genuinely do not
+      // know whether the query ran.
+      if (typed.isError === true) {
+        throw new McpHttpError(`the ${name} tool reported an error: ${readToolText(result)}`)
+      }
+    }
+
+    return readToolText(result)
+  }
+
+  // ── the wire ──────────────────────────────────────────────────────────────
+
+  /**
+   * One JSON-RPC request, with the handshake done first.
+   *
+   * The `initialize` call itself comes through here, which is why the handshake
+   * is a separate method: `#request` must not recurse into `callTool`.
+   */
+  async #request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+    const id = this.#nextId
+    this.#nextId += 1
+    const message = await this.#post({ jsonrpc: "2.0", id, method, params }, signal)
+
+    if (message === null || typeof message !== "object") {
+      throw new McpHttpError(`the ${method} response was not a JSON-RPC object`)
+    }
+    const envelope = message as { id?: unknown; result?: unknown; error?: unknown }
+
+    // Correlation. A reply bearing a different id is not our answer, and
+    // accepting it would mean attributing one query's rows to another's.
+    if (envelope.id !== id) {
+      throw new McpHttpError(
+        `the ${method} response carried id ${JSON.stringify(envelope.id)}, expected ${id}`,
+      )
+    }
+
+    if (envelope.error !== undefined && envelope.error !== null) {
+      const error = envelope.error as { code?: unknown; message?: unknown; data?: unknown }
+      const code = typeof error.code === "number" ? error.code : undefined
+      const detail =
+        typeof error.message === "string" && error.message !== ""
+          ? error.message
+          : typeof error.data === "string"
+            ? error.data
+            : "no message"
+      // The wording matters, because `classifyMcpError` reads PROSE — MCP
+      // defines no machine-readable error taxonomy, so classification has to be
+      // inferred from text. A JSON-RPC error is a REFUSAL: the server was asked
+      // and answered no. Phrasing it without that word ("Invalid params", say)
+      // leaves every pattern unmatched and files it as `unknown`, which tells
+      // the loop nothing and reads in a ledger as an unclassifiable fault.
+      //
+      // The word is therefore carried here deliberately, and the JSON-RPC code
+      // is attached as `rpcCode` for a reader that wants the precise reason.
+      // This is not a second taxonomy: it is the existing one, given a sentence
+      // it can actually parse.
+      throw new McpHttpError(`the ${method} call was rejected by the MCP server: ${detail}`, {
+        ...(code !== undefined ? { rpcCode: code } : {}),
+      })
+    }
+
+    if (!("result" in envelope)) {
+      throw new McpHttpError(`the ${method} response carried neither result nor error`)
+    }
+    return envelope.result
+  }
+
+  /** A JSON-RPC notification. No id, and a 202 with no body is the expected reply. */
+  async #notify(method: string, params: unknown, signal?: AbortSignal): Promise<void> {
+    await this.#post({ jsonrpc: "2.0", method, params }, signal)
+  }
+
+  /**
+   * POST one JSON-RPC message and return the decoded body.
+   *
+   * Cancellation lives here and nowhere else, because a socket in flight is the
+   * only thing there is to cancel (§17). Two aborts can end this request — the
+   * caller's signal and our own timeout — and they are deliberately kept
+   * distinguishable:
+   *
+   *   - the caller's abort throws `AbortError`, which `classifyMcpError` files
+   *     as `cancelled`;
+   *   - the timeout throws a plain error mentioning the window, which the same
+   *     classifier files as `timeout`.
+   *
+   * Collapsing them would make a hunt that the operator stopped indistinguishable
+   * from one that ran too long, and the loop branches differently on the two.
+   */
+  async #post(message: unknown, signal?: AbortSignal): Promise<unknown> {
+    const controller = new AbortController()
+    const onAbort = (): void => controller.abort(signal?.reason)
+    if (signal !== undefined) {
+      if (signal.aborted) throw new McpAbortError("the MCP call was cancelled before it started")
+      signal.addEventListener("abort", onAbort, { once: true })
+    }
+    const timer = setTimeout(() => controller.abort(new Error("timeout")), this.#timeoutMs)
+
+    let response: Response
+    try {
+      response = await this.#fetch(this.#endpoint, {
+        method: "POST",
+        headers: this.#headers(),
+        body: JSON.stringify(message),
+        signal: controller.signal,
+      })
+    } catch (error) {
+      // The caller's signal, not ours, is what decides which of these this is.
+      // `controller.abort()` produces the same `AbortError` either way, so the
+      // discriminator has to be the ORIGINAL signal's state.
+      if (signal?.aborted === true) {
+        throw new McpAbortError("the MCP call was cancelled")
+      }
+      if (controller.signal.aborted) {
+        // The word "timeout" is in the message because `classifyMcpError` reads
+        // prose and its timeout branch keys on the `AbortError` name, which a
+        // `fetch` rejection does NOT reliably carry: the built-in `fetch`
+        // rejects a signal-aborted request as `TypeError: fetch failed` when
+        // the abort comes from the socket layer rather than from a pre-aborted
+        // signal. Without a recognisable word here, a real timeout files as
+        // `unknown`, and the loop loses the one bit it branches on — §16's
+        // "timeout is recoverable, narrow and retry".
+        throw new McpHttpError(
+          `the MCP call timed out after ${this.#timeoutMs}ms without a response`,
+          { cause: error },
+        )
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
+    }
+
+    // The observed server answers 406 when Accept is wrong, 4xx for a malformed
+    // JSON-RPC frame, and 5xx for a handler that threw past its own catch. The
+    // body is included because MCP carries its diagnostics there.
+    if (!response.ok) {
+      const body = await response.text().catch(() => "")
+      throw new McpHttpError(
+        `the MCP server answered HTTP ${response.status}${body.trim() === "" ? "" : `: ${body.slice(0, 200)}`}`,
+        { status: response.status },
+      )
+    }
+
+    // Session capture. The spec says the server MAY attach `Mcp-Session-Id` on
+    // the initialize response, and a client that then omits it on later calls
+    // would be silently unauthenticated. We echo it when offered and never
+    // require it, which is exactly what this server's configuration supports.
+    const sessionId = response.headers.get("mcp-session-id")
+    if (sessionId !== null && sessionId !== "") this.#sessionId = sessionId
+
+    // A 202 means "accepted, nothing to say" — the reply to a notification.
+    if (response.status === 202) return undefined
+
+    const body = await response.text()
+    if (body.trim() === "") {
+      throw new McpHttpError("the MCP server returned an empty response body")
+    }
+    return parseBody(response.headers.get("content-type") ?? "", body)
+  }
+
+  #headers(): Record<string, string> {
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      // Both media types, in this order. `StreamableHTTPServerTransport` rejects
+      // the request with 406 without the pair, and the order is part of how it
+      // decides whether to answer with JSON or an event stream.
+      accept: "application/json, text/event-stream",
+    }
+    if (this.#sessionId !== "") headers["mcp-session-id"] = this.#sessionId
+    return headers
+  }
+}

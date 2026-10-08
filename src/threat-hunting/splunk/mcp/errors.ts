@@ -113,13 +113,49 @@ export function classifyMcpError(
   if (error instanceof McpTransportError) {
     return { category: error.category, recoverable: error.recoverable, message: error.message }
   }
+  // §16: an unguarded query is a REJECTION, and saying so is not a convenience.
+  //
+  // `UnguardedQueryError` is raised by `boundedQuery` when a query it was handed
+  // was never authorised — a `DENY`, or empty SPL. That is the guard refusing,
+  // which is the definition of `rejected`, and the loop already responds to
+  // `rejected` by not retrying.
+  //
+  // Left to the pattern-matching below it would fall through to `unknown`,
+  // because its message says "refusing to construct an executable query from a
+  // DENIED guard decision" and none of the regexes match "refusing" or
+  // "DENIED". `unknown` is *safe* — it is not retried either — but it is
+  // WRONG: a reader of the ledger would see a guard refusal recorded as an
+  // unclassifiable fault, and would go looking for a network problem that does
+  // not exist.
+  //
+  // Detected by name rather than by `instanceof` because this module must not
+  // import `transport.ts`: that would make the failure vocabulary depend on the
+  // transport contract, and `transport.ts` already imports nothing from here,
+  // which is a direction worth keeping.
+  if (error instanceof Error && error.name === "UnguardedQueryError") {
+    return {
+      category: "rejected",
+      recoverable: false,
+      message: `the ${operation} query was refused by QueryGuard before execution`,
+    }
+  }
 
   const name = error instanceof Error ? error.name : ""
   const raw = error instanceof Error ? error.message : String(error)
   const text = scrubMessage(raw).toLowerCase()
 
   // §17: cancellation is not a failure and must not be recorded as one.
-  if (name === "AbortError" || text.includes("aborted")) {
+  //
+  // THREE SPELLINGS, because a timeout reaches here in three shapes and only
+  // the first was covered. `AbortError` is what the MCP SDK raises. A bare
+  // "aborted" in the text is what an undici socket teardown often leaves. And
+  // a client that enforced its OWN deadline — `HttpMcpClient` does, because the
+  // MCP server has no request-timeout header — has no `AbortError` to show,
+  // only a sentence saying so. Without the third spelling that case classified
+  // as `unknown`, which is the one outcome §16 exists to prevent: `timeout` is
+  // recoverable (narrow and retry) and `unknown` is not, so the loop would
+  // abandon a hunt it could have salvaged.
+  if (name === "AbortError" || text.includes("aborted") || /timed out|timeout/.test(text)) {
     return options.callerAborted === true
       ? { category: "cancelled", recoverable: false, message: `the ${operation} call was cancelled` }
       : {
@@ -153,7 +189,25 @@ export function classifyMcpError(
     }
   }
 
-  if (/search.*(not found|error)|unknown search|parse|syntax|invalid spl|rejected/.test(text)) {
+  // The `error` here is deliberately qualified by an ADJACENT `search`, and the
+  // gap is bounded. Two earlier forms were wrong, and both misfiled executions
+  // as rejections:
+  //
+  //   - a bare `|error|` alternative matched the literal word "error", which
+  //     every backend failure message contains;
+  //   - `search.*error` matched across the whole string, so
+  //     "search_splunk tool reported an error" matched — i.e. again everything.
+  //
+  // `\s+` bounds it to the phrase "search error", which is what a refusal to
+  // run a query looks like. A rejection is a refusal to RUN; an execution
+  // failure is a query that ran and went wrong. §16 keeps them apart because
+  // the loop treats them differently, and `execution` is the recoverable one.
+  //
+  // "search failed" is deliberately NOT in this set. A search that failed had
+  // begun to run, which makes it an execution fault — and `failed` is exactly
+  // the word the execution branch below keys on. Putting it here would have
+  // made the two branches disagree about the same sentence.
+  if (/search\s+(?:error|not found)|unknown search|parse|syntax|invalid spl|rejected/.test(text)) {
     return {
       category: "rejected",
       recoverable: false,

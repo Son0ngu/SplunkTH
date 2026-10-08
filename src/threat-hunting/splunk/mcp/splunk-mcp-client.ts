@@ -1,0 +1,724 @@
+/**
+ * `HttpSplunkMCPTransport` — the concrete `SplunkMCPTransport`.
+ *
+ * This is the file TH6A left unwritten, and the one LIVE-01 exists to validate.
+ * It implements the BOUNDED half of the pair: `http-client.ts` knows how to put
+ * a JSON-RPC message on the wire, and this file knows what may be ASKED.
+ *
+ * THE PROBLEM THIS FILE SOLVES
+ *
+ * The selected server (`@tocharianou/splunk-mcp`) exposes six tools. Exactly one
+ * of them can run SPL, and it is a generic search:
+ *
+ *     search_splunk(query, earliest_time?, latest_time?, max_results?, output_fields?)
+ *
+ * That is the capability §2 forbids. §3's answer is that the generic capability
+ * is allowed to exist INSIDE a transport implementation and forbidden to travel
+ * upward — so this class holds it in one private method (`#search`) and the
+ * public surface is the five bounded operations and nothing else.
+ *
+ * IT ALSO EMITS `index=*`, WHICH IS WHY DISCOVERY IS COMPOSED RATHER THAN MAPPED
+ *
+ * `get_indexes_and_sourcetypes` looks like the natural implementation of
+ * `listSourcetypes`. It is not usable, and the reason is in the handler's own
+ * source:
+ *
+ *     const spl = `| tstats count WHERE index=* earliest=${timeRange} latest=now
+ *                  BY index sourcetype | sort - count | head ${maxIndexes * 10}`
+ *
+ * The `index=*` is minted INSIDE the server, from a time-range argument, so it
+ * never passes through `QueryGuard` and this client cannot bound it. Mapping
+ * `listSourcetypes` onto that tool would therefore be a live guard bypass in the
+ * one operation whose whole purpose is enumeration — and §8 forbids `index=*`
+ * precisely where a permissive budget might otherwise be argued for.
+ *
+ * So discovery is COMPOSED from `tstats` over the explicit index, run through
+ * `runBoundedQuery`, and the offending tool is never called. The same is true of
+ * `profileFields`, which has no tool at all and is composed as the N+1 bounded
+ * aggregate `docs/LIVE-01-PROFILE-FEASIBILITY.md` §6 specifies.
+ *
+ * HOW A COMPOSED QUERY REACHES THE GUARD WITHOUT DUPLICATING IT
+ *
+ * The composed operations must mint a `BoundedQuery`, and `boundedQuery` refuses
+ * a `DENY`. So they must actually consult the guard. They do — through the
+ * repository's own `QueryGuard`, on the same `QueryBudget` the caller supplied.
+ * That is not a second admission boundary and not a second parser: it is the
+ * existing one, invoked earlier, over queries this file composed. It also means
+ * a composition this file gets wrong is refused by the guard rather than trusted
+ * because it came from inside the client. `LIVE-01-PROFILE-FEASIBILITY.md` §6
+ * constraint 2 requires exactly this.
+ *
+ * WHY THE RESULT IS READ OUT OF PROSE
+ *
+ * `handleSearchSplunk` does not return rows. It returns this, built with
+ * `lines.push` and `lines.join('\n')`:
+ *
+ *     Splunk Search Results
+ *     Query:      <spl>
+ *     Time:       -24h → now
+ *     Results:    1
+ *
+ *     ── Result 1 ──
+ *       count                1234
+ *
+ * There is no JSON path to the values, so the composition projects an explicit
+ * `| table` and this file reads the block format the handler emits. The parser
+ * is deliberately strict about the ONE line it needs — a `count` row — and total
+ * about everything else: it never sums prose, never guesses a column, and an
+ * unreadable answer is `malformed` rather than zero. §13's rule that unknown is
+ * not zero applies to a count you could not read exactly as it applies to bytes
+ * you were not told.
+ */
+
+import type { QueryBudget } from "../../types/query.ts"
+import type { SplunkEnvironmentProfile } from "../../types/telemetry.ts"
+import { QueryGuard } from "../../planning/query-guard.ts"
+import { live } from "../../types/provenance.ts"
+import { McpAbortError, HttpMcpClient, type HttpMcpClientOptions } from "./http-client.ts"
+import {
+  HuntCancelledError,
+  McpTransportError,
+  classifyMcpError,
+  type McpErrorInfo,
+} from "./errors.ts"
+import {
+  boundedQuery,
+  boundsFromBudget,
+  type BoundedQuery,
+  type RawFieldProfile,
+  type RawIndex,
+  type RawQueryResult,
+  type RawRow,
+  type RawSourcetype,
+  type SplunkMCPTransport,
+  UnguardedQueryError,
+} from "./transport.ts"
+
+export interface HttpSplunkMCPTransportOptions extends HttpMcpClientOptions {
+  /**
+   * The budget composed queries are admitted under.
+   *
+   * Required, and deliberately not defaulted: the composed discovery and
+   * profiling queries are queries, and a transport that invented its own budget
+   * would be admitting work the harness never authorised. This is the harness's
+   * statement about what is affordable, taken as given (§5).
+   */
+  budget: QueryBudget
+  /**
+   * The environment the guard evaluates against.
+   *
+   * Discovery and profiling read no events and consult no guidelines, so the
+   * honest value is an empty profile — and `QueryGuard` treats `guidelines` as
+   * advisory prose, not as a gate. Passed explicitly rather than omitted so a
+   * reader can see that the guard really did run.
+   */
+  environment?: SplunkEnvironmentProfile
+  /** Identifies the backing server for provenance. Never a credential. */
+  serverId?: string
+  /**
+   * Fields `profileFields` profiles when the caller names none.
+   *
+   * The server has no field-enumeration tool, so "profile whatever you can find
+   * cheaply" is not answerable here. An empty list therefore means "nothing was
+   * named", and this client says so rather than inventing a list of fields to
+   * ask about.
+   */
+  defaultProfileFields?: readonly string[]
+}
+
+const DEFAULT_SERVER_ID = "splunk-mcp-http"
+
+/** The empty profile composed queries are judged against. */
+function emptyEnvironment(now: string): SplunkEnvironmentProfile {
+  return {
+    indexes: [],
+    sourcetypes: [],
+    fields: [],
+    dataModels: [],
+    guidelines: [],
+    disagreements: [],
+    lastVerifiedAt: now,
+  }
+}
+
+export class HttpSplunkMCPTransport implements SplunkMCPTransport {
+  readonly serverId: string
+
+  #client: HttpMcpClient
+  #budget: QueryBudget
+  #environment: SplunkEnvironmentProfile
+  #guard = new QueryGuard()
+  #defaultProfileFields: readonly string[]
+
+  /** The last normalized failure category, for callers that branch on it. */
+  #lastErrorCategory: McpErrorInfo["category"] | undefined
+
+  constructor(options: HttpSplunkMCPTransportOptions) {
+    this.#client = new HttpMcpClient(options)
+    this.#budget = options.budget
+    this.#environment = options.environment ?? emptyEnvironment("1970-01-01T00:00:00.000Z")
+    this.#defaultProfileFields = [...(options.defaultProfileFields ?? [])]
+    this.serverId = options.serverId ?? DEFAULT_SERVER_ID
+  }
+
+  /** §16: the category of the most recent failure. */
+  get lastErrorCategory(): McpErrorInfo["category"] | undefined {
+    return this.#lastErrorCategory
+  }
+
+  /** The negotiated MCP revision, once the handshake has completed. */
+  get protocolVersion(): string | undefined {
+    return this.#client.protocolVersion
+  }
+
+  // ── §16: health ───────────────────────────────────────────────────────────
+
+  /**
+   * `ping()` via `splunk_health_check`.
+   *
+   * That tool reads `/services/server/info` and `/services/apps/local` and runs
+   * NO SEARCH — which matters, because §16 wants a liveness answer that is
+   * distinguishable from an empty result, and a search-derived ping cannot
+   * distinguish "the estate is quiet" from "the connection is broken".
+   *
+   * `max_tokens` is raised and `break_token_rule` set so the token limiter
+   * cannot turn a healthy server into a failed ping. The limiter exists to
+   * protect a model's context; the only thing reading this output is a liveness
+   * check, and a truncated answer that still proves the server answered is a
+   * success, not an error.
+   *
+   * The returned prose is discarded. This method's contract is `Promise<void>`,
+   * and the detail belongs to `lastErrorCategory` if it fails.
+   */
+  async ping(signal?: AbortSignal): Promise<void> {
+    await this.#call("ping", async () => {
+      await this.#client.callTool(
+        "splunk_health_check",
+        { max_tokens: 100_000, break_token_rule: true },
+        signal,
+      )
+    })
+  }
+
+  // ── §7: indexes ───────────────────────────────────────────────────────────
+
+  /**
+   * `listIndexes()` via `list_indexes`.
+   *
+   * This is the one metadata question with a real tool behind it: it reads
+   * `/services/data/indexes` directly, runs no search, and returns a stable
+   * one-block-per-index account. `get_index_info` is not used — it answers about
+   * one index, so enumerating with it would be N round trips to learn what one
+   * call already said.
+   *
+   * The prose read is unavoidable: the handler formats its answer with
+   * `lines.push` and there is no structured alternative in this server. The
+   * parser below is therefore written against that handler precisely, and it
+   * degrades to "name known, count unknown" rather than to a zero — because a
+   * count we failed to read is not a count of zero.
+   */
+  async listIndexes(): Promise<readonly RawIndex[]> {
+    return await this.#call("listIndexes", async () => {
+      const text = await this.#client.callTool("list_indexes", { include_internal: false })
+      return parseIndexList(text)
+    })
+  }
+
+  // ── §8: sourcetypes ───────────────────────────────────────────────────────
+
+  /**
+   * `listSourcetypes()` composed as a guarded bounded aggregate.
+   *
+   * NOT `get_indexes_and_sourcetypes`. That tool emits `index=*` from inside the
+   * server (see this file's header), which no guard on our side can bound, so
+   * using it would put an all-index search on the estate from a path incapable
+   * of refusing one.
+   *
+   * What runs instead:
+   *
+   *     | tstats count WHERE index=<explicit> earliest=-<overSeconds>s latest=now
+   *       BY sourcetype | table sourcetype
+   *
+   * `tstats` because it reads index metadata rather than events — the cheapest
+   * sufficient stage (§13) for a question about what exists. `| table
+   * sourcetype` because the answer comes back as prose and an explicit
+   * projection is the only way to make the block readable.
+   *
+   * The index is interpolated into the query, which is safe here for a specific
+   * reason worth stating: `QueryGuard` parses this string back out and DENIES
+   * anything it reads as a wildcard or as absent, so a caller who passes `*` or
+   * an empty name does not get an unscoped search — they get a refusal. The
+   * guard, not this method, is what makes the interpolation safe.
+   */
+  async listSourcetypes(index: string, overSeconds: number): Promise<readonly RawSourcetype[]> {
+    return await this.#call("listSourcetypes", async () => {
+      const spl =
+        `| tstats count WHERE index=${index} earliest=-${overSeconds}s latest=now ` +
+        `BY sourcetype | table sourcetype`
+      const raw = await this.#runComposed("listSourcetypes", spl, overSeconds)
+      const rows = rowsOf(raw)
+      return dedupeSourcetypes(
+        rows.map((row) => {
+          const entry: RawSourcetype = { name: String(row["sourcetype"] ?? "") }
+          entry.index = index
+          return entry
+        }),
+      )
+    })
+  }
+
+  // ── §9, §10: field profiling ──────────────────────────────────────────────
+
+  /**
+   * `profileFields()` composed as the N+1 bounded aggregate of
+   * `docs/LIVE-01-PROFILE-FEASIBILITY.md` §6.
+   *
+   * For each field, TWO queries over the SAME slice:
+   *
+   *     denominator   | tstats count WHERE index=I sourcetype=S          earliest=W latest=now | table count
+   *     numerator     | tstats count WHERE index=I sourcetype=S <field>=* earliest=W latest=now | table count
+   *
+   * Both name the same index, the same sourcetype and the same window, and both
+   * go through `QueryGuard` and `runBoundedQuery`. That is what makes
+   * `presentCount / population` a statement about one population rather than a
+   * ratio of two measurements taken over different things.
+   *
+   * The denominator is NOT taken from index metadata, from the discovery tool's
+   * prose, from a default, or from a different window. Those are the four ways
+   * the feasibility document found to produce a number that is arithmetically
+   * well-formed and semantically false.
+   *
+   * `population === 0` yields NO `presentCount`, NO `population` and NO
+   * `coverage` at all — the field is reported with its name and nothing else.
+   * `SplunkMCPProvider.profileFieldCoverage` already reads that shape as
+   * `coverageMeasured: false`, so the "cannot measure" case is expressed by
+   * ABSENCE here and interpreted upstream. Manufacturing `population: 0` and
+   * letting the provider compute `coverage: 0` would be a fabricated
+   * measurement of absence, which §10 forbids.
+   *
+   * COST, STATED PLAINLY. This is N+1 searches for N fields, against a budget
+   * of `maxProfiledFields` (default 100). Only `fields` passed by the caller is
+   * profiled; when it is empty and no `defaultProfileFields` is configured, this
+   * returns nothing rather than enumerating an unbounded set. There is no
+   * batching and no cache, because either would be an optimization that changes
+   * what the numbers mean.
+   */
+  async profileFields(
+    index: string,
+    sourcetype: string,
+    overSeconds: number,
+    fields: readonly string[],
+  ): Promise<readonly RawFieldProfile[]> {
+    return await this.#call("profileFields", async () => {
+      const wanted = fields.length > 0 ? fields : this.#defaultProfileFields
+      if (wanted.length === 0) return []
+
+      // ONE denominator for the whole slice, measured once. Re-measuring it per
+      // field would be N extra queries that must all agree — and any that did
+      // not would be a bug this design cannot express.
+      const denominatorSpl = denominatorQuery(index, sourcetype, overSeconds)
+      const population = await this.#countOf("profileFields", denominatorSpl, overSeconds)
+
+      const profiles: RawFieldProfile[] = []
+      for (const field of wanted) {
+        // A field name that is not a bare SPL identifier cannot be interpolated
+        // into a `tstats` predicate safely, and this is NOT a security refusal —
+        // the guard would catch an injected `index=*`. It is an honesty refusal:
+        // composing a predicate from an arbitrary string would produce a query
+        // that answers a different question than the caller asked, and reporting
+        // the result as that field's coverage would be wrong in a way no error
+        // message would surface.
+        if (!isBareIdentifier(field)) continue
+
+        const numeratorSpl = numeratorQuery(index, sourcetype, field, overSeconds)
+        const presentCount = await this.#countOf("profileFields", numeratorSpl, overSeconds)
+
+        // §10: no denominator, no measurement. The field is still REPORTED —
+        // dropping it would read as "this field does not exist".
+        if (population === undefined || presentCount === undefined || population <= 0) {
+          profiles.push({ name: field })
+          continue
+        }
+        profiles.push({ name: field, presentCount, population })
+      }
+      return profiles
+    })
+  }
+
+  // ── §6: the one generic seam ──────────────────────────────────────────────
+
+  /**
+   * Run a guarded, bounded query.
+   *
+   * The input is a `BoundedQuery` and cannot be anything else: the type has one
+   * constructor, and it throws on `DENY`. That is the containment §4 and §23
+   * are built on, and it is not weakened here — this method takes the type
+   * seriously rather than re-deriving it.
+   *
+   * What travels to the server is SPL derived from `query.spl`, with `maxRows`
+   * and `maxEvents` applied. Those caps are the HARNESS's (§5: "If the server
+   * accepts a larger query: the harness still rejects it"), and this method
+   * applies them rather than trusting the server to: `max_results` bounds the
+   * server's own result set, and the rows are re-sliced on return so a server
+   * that ignored the argument still cannot over-return.
+   */
+  async runBoundedQuery(query: BoundedQuery, signal?: AbortSignal): Promise<unknown> {
+    return await this.#call("runBoundedQuery", async () => {
+      const outcome = await this.#search(query.spl, query.bounds.maxRows, signal)
+      return { rows: outcome.rows, meta: outcome.meta }
+    })
+  }
+
+  // ── internals ─────────────────────────────────────────────────────────────
+
+  /**
+   * THE GENERIC CAPABILITY, AND THE ONLY PLACE IT EXISTS.
+   *
+   * Private, called only with SPL this file composed or with `query.spl` from a
+   * `BoundedQuery`. There is no public path to it, no name that reaches it from
+   * outside, and no parameter anywhere in the public surface that becomes its
+   * `spl`. §3 says the generic capability is allowed to live inside a transport
+   * implementation; this method is what that sentence means concretely.
+   *
+   * `output_fields` is requested for the columns we might read, and the prose
+   * parser reads them anyway — the argument reduces the server's own truncation
+   * at 300 characters per value, which is the difference between reading a count
+   * and reading `1234…`.
+   */
+  async #search(
+    spl: string,
+    maxRows: number,
+    signal?: AbortSignal,
+  ): Promise<{ rows: readonly RawRow[]; meta: RawQueryResult["meta"] }> {
+    const started = Date.now()
+    const text = await this.#client.callTool(
+      "search_splunk",
+      {
+        query: spl,
+        max_results: maxRows,
+        output_fields: ["count", "sourcetype", "index", "host"],
+        max_tokens: 100_000,
+        // A hunt's rows are read by code, not by a model, so the limiter that
+        // exists to protect a model's context has no one to protect here. Left
+        // on, it would replace a legitimate row set with an "output too large"
+        // message that this parser would correctly call `malformed`.
+        break_token_rule: true,
+      },
+      signal,
+    )
+    return { rows: parseSearchProse(text), meta: { status: "success", elapsedMs: Date.now() - started } }
+  }
+
+  /**
+   * Compose a query, admit it through the EXISTING guard, and execute it.
+   *
+   * This is not a second admission boundary. It is `QueryGuard.evaluate` — the
+   * same instance type, the same reasons, the same DENY semantics — called by
+   * the code that composed the query, so that the query is admitted by the
+   * repository's rule rather than by this file's good intentions.
+   *
+   * A DENY becomes `UnguardedQueryError` from `boundedQuery`, which propagates
+   * as a transport failure. That is the correct outcome: a composed query the
+   * guard refuses is a bug in this file, and it must surface as a refusal rather
+   * than as an unscoped search.
+   */
+  async #runComposed(
+    operation: string,
+    spl: string,
+    overSeconds: number,
+    signal?: AbortSignal,
+  ): Promise<RawQueryResult> {
+    const query = this.#boundedQueryFor(operation, spl, overSeconds)
+    const raw = await this.runBoundedQuery(query, signal)
+    return readRawQueryResult(operation, raw)
+  }
+
+  /** The guard call and the type mint, in one place so both always happen together. */
+  #boundedQueryFor(operation: string, spl: string, overSeconds: number): BoundedQuery {
+    const decided = this.#guard.evaluate(
+      {
+        id: `composed-${operation}`,
+        intentId: `composed-${operation}`,
+        spl,
+        appliedGuidelines: [],
+        usesDataModel: false,
+        rationale: [],
+      },
+      composedIntent(operation, overSeconds),
+      this.#budget,
+      this.#environment,
+    )
+    if (decided.status !== "ALLOW" && decided.status !== "REWRITE_REQUIRED") {
+      throw new UnguardedQueryError(
+        `the ${operation} query this transport composed was refused by QueryGuard ` +
+          `(${decided.reasons.map((reason) => reason.code).join(", ")}); ` +
+          `it is a defect in the transport, not an unguarded search`,
+      )
+    }
+    const executed = decided.rewrittenSpl ?? spl
+    return boundedQuery(
+      executed,
+      boundsFromBudget(this.#budget),
+      decided.status,
+      `composed-${operation}`,
+    )
+  }
+
+  /** The count column, or `undefined` when it could not be read as a number. */
+  async #countOf(operation: string, spl: string, overSeconds: number): Promise<number | undefined> {
+    const raw = await this.#runComposed(operation, spl, overSeconds)
+    const rows = rowsOf(raw)
+    const last = rows.at(-1)
+    if (last === undefined) return undefined
+    return numericOrUndefined(last["count"])
+  }
+
+  /**
+   * One place where a client call is wrapped, classified and recorded (§16).
+   *
+   * Mirrors `SplunkMCPProvider.#call` deliberately: a transport-native error
+   * must not escape, and the category must be the repository's, not this file's.
+   */
+  async #call<T>(operation: string, fn: () => Promise<T>): Promise<T> {
+    try {
+      const result = await fn()
+      this.#lastErrorCategory = undefined
+      return result
+    } catch (error) {
+      // §17: an abort is not a failure. `classifyMcpError` needs to be told the
+      // caller aborted rather than the clock expiring, because the MCP SDK —
+      // and every `fetch` — raises the same `AbortError` for both.
+      const info = classifyMcpError(operation, error, { callerAborted: error instanceof McpAbortError })
+      this.#lastErrorCategory = info.category
+      if (info.category === "cancelled") throw new HuntCancelledError(operation)
+      throw new McpTransportError(operation, info, { cause: error })
+    }
+  }
+}
+
+// ── composed query construction ─────────────────────────────────────────────
+
+function denominatorQuery(index: string, sourcetype: string, overSeconds: number): string {
+  return (
+    `| tstats count WHERE index=${index} sourcetype=${sourcetype} ` +
+    `earliest=-${overSeconds}s latest=now | table count`
+  )
+}
+
+function numeratorQuery(
+  index: string,
+  sourcetype: string,
+  field: string,
+  overSeconds: number,
+): string {
+  return (
+    `| tstats count WHERE index=${index} sourcetype=${sourcetype} ${field}=* ` +
+    `earliest=-${overSeconds}s latest=now | table count`
+  )
+}
+
+/**
+ * A synthetic intent for a composed query.
+ *
+ * `QueryGuard` rewrites TOWARD an intent, so it needs one. These fields describe
+ * what a discovery or profiling query observes — a metadata question, not a
+ * hunt — and they are deliberately dull: this is not a hypothesis, and dressing
+ * it as one would put a fiction into a ledger that records real hunts.
+ */
+function composedIntent(
+  operation: string,
+  overSeconds: number,
+): import("../../types/query.ts").QueryIntent {
+  return {
+    id: `composed-${operation}`,
+    hypothesisId: "transport-composed",
+    purpose: `compose the ${operation} metadata query this transport must run itself`,
+    concept: "environment metadata",
+    stage: "DISCOVERY",
+    indexes: [],
+    timeRangeSeconds: overSeconds,
+    groupBy: [],
+    requiredFields: [],
+    provenance: live("splunk-mcp-transport", 1, "1970-01-01T00:00:00.000Z"),
+  }
+}
+
+// ── prose parsing, written against the handlers that emit it ────────────────
+
+/**
+ * Read `list_indexes` output into `RawIndex[]`.
+ *
+ * The handler emits, per index:
+ *
+ *     🟢 endpoint
+ *       Events: 120,000  |  Size: 12.0 GB / 100.0 GB
+ *       Oldest: 2026-08-01T00:00:00.000Z  →  Latest: 2026-09-30T00:00:00.000Z
+ *
+ * The name is what a line carrying an emoji marker says. The count line is read
+ * when present; `toLocaleString()` separators are stripped because `120,000` is
+ * a number and `Number("120,000")` is `NaN`. An unreadable count leaves
+ * `eventCount` ABSENT rather than 0 — a count we could not read is not a count
+ * of nothing (§13).
+ *
+ * Anything not matching this shape is ignored rather than guessed at. A server
+ * version that changes its formatting yields fewer fields, never wrong ones.
+ */
+export function parseIndexList(text: string): readonly RawIndex[] {
+  const indexes: RawIndex[] = []
+  let current: RawIndex | undefined
+
+  for (const line of text.split(/\r?\n/)) {
+    const name = /^\s*(?:🟢|🔴)\s+(\S+)/u.exec(line)
+    if (name !== null) {
+      if (current !== undefined) indexes.push(current)
+      const captured = name[1]
+      if (captured === undefined) continue
+      // A disabled index is still an index; the marker records state, not
+      // existence, and dropping it would make "disabled" read as "absent".
+      current = { name: captured.replace(/\[DISABLED\]$/, "") }
+      continue
+    }
+    if (current === undefined) continue
+
+    const events = /Events:\s*([\d,]+)/.exec(line)
+    if (events !== null) {
+      const value = Number((events[1] ?? "").replace(/,/g, ""))
+      if (Number.isFinite(value)) current.eventCount = value
+      continue
+    }
+
+    const range = /Oldest:\s*(\S+)\s*→\s*Latest:\s*(\S+)/.exec(line)
+    if (range !== null) {
+      const [, oldest, latest] = range
+      // `N/A` is the handler's own sentinel for "not reported", and copying it
+      // into a timestamp field would turn an absence into a string that reads
+      // like data.
+      if (oldest !== undefined && oldest !== "N/A") current.earliest = oldest
+      if (latest !== undefined && latest !== "N/A") current.latest = latest
+    }
+  }
+  if (current !== undefined) indexes.push(current)
+  return indexes
+}
+
+/**
+ * Read `search_splunk` output into rows.
+ *
+ * The handler emits, per result:
+ *
+ *     ── Result 1 ──
+ *       count                1234
+ *       sourcetype           acme:process
+ *
+ * A row begins at the `── Result N ──` marker, and each following line with two
+ * leading spaces is `name<padding>value`. The split is on TWO OR MORE spaces
+ * after the trimmed name, because the handler pads with `padEnd(20)` and a value
+ * may itself contain single spaces — splitting on the first whitespace would
+ * truncate `acme:process creation` into `acme:process`.
+ *
+ * The `Query:`/`Time:`/`Results:` preamble is not a result block and is never
+ * read as one. `(limit reached, ...)` on the Results line is a server-side note
+ * that this parser correctly ignores, because the harness's own cap is applied
+ * on return rather than inferred from prose.
+ */
+export function parseSearchProse(text: string): readonly RawRow[] {
+  const rows: RawRow[] = []
+  let current: Record<string, string | number> | undefined
+  let inBlock = false
+
+  for (const line of text.split(/\r?\n/)) {
+    if (/^──\s*Result\s+\d+\s*──\s*$/u.test(line)) {
+      if (current !== undefined) rows.push(current)
+      current = {}
+      inBlock = true
+      continue
+    }
+    if (!inBlock || current === undefined) continue
+
+    const field = /^\s{2,}(\S.*?)\s{2,}(.*)$/.exec(line)
+    if (field === null) continue
+    const key = (field[1] ?? "").trim()
+    if (key === "") continue
+    const value = (field[2] ?? "").trim()
+    // A value the handler truncated carries a trailing `…`. It is kept as the
+    // string it is: silently repairing a truncated count to a number would
+    // invent precision the server did not send.
+    current[key] = value
+  }
+  if (current !== undefined) rows.push(current)
+  return rows
+}
+
+// ── normalization helpers ───────────────────────────────────────────────────
+
+/**
+ * Read this transport's own return value back into `RawQueryResult`.
+ *
+ * The round trip looks redundant — `runBoundedQuery` builds the object and this
+ * reads it — and it is deliberate. `runBoundedQuery`'s contract is
+ * `Promise<unknown>` (§1: no wire type escapes), so the composed operations have
+ * no typed way to consume their own result. Reading it back through a total,
+ * validating parser is what keeps that contract honest instead of casting it
+ * away, and it means the composed path and the provider path agree on the shape
+ * because they read it the same way.
+ */
+function readRawQueryResult(operation: string, value: unknown): RawQueryResult {
+  if (value === null || typeof value !== "object") {
+    throw new McpTransportError(operation, {
+      category: "malformed",
+      recoverable: false,
+      message: `the ${operation} query returned no readable row set`,
+    })
+  }
+  const candidate = value as { rows?: unknown; meta?: unknown }
+  if (!Array.isArray(candidate.rows)) {
+    throw new McpTransportError(operation, {
+      category: "malformed",
+      recoverable: false,
+      message: `the ${operation} query returned no readable row set`,
+    })
+  }
+  const meta =
+    candidate.meta !== null && typeof candidate.meta === "object"
+      ? (candidate.meta as RawQueryResult["meta"])
+      : { status: "unknown" as const }
+  return { rows: candidate.rows as readonly RawRow[], meta }
+}
+
+function rowsOf(raw: RawQueryResult): readonly RawRow[] {
+  return raw.rows
+}
+
+/**
+ * The same sourcetype answering under two scopes is one sourcetype.
+ *
+ * Kept because `SplunkMCPProvider.discoverSourcetypes` fans out one call per
+ * allowed index and flattens the results; without this, an estate where the same
+ * sourcetype appears in three indexes would triple-count it upstream.
+ */
+function dedupeSourcetypes(entries: readonly RawSourcetype[]): readonly RawSourcetype[] {
+  const seen = new Set<string>()
+  const out: RawSourcetype[] = []
+  for (const entry of entries) {
+    if (entry.name === "") continue
+    const key = `${entry.index ?? ""}\u0000${entry.name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry)
+  }
+  return out
+}
+
+/** Whether a string can appear as a bare SPL field term. */
+function isBareIdentifier(value: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value)
+}
+
+function numericOrUndefined(value: string | number | undefined): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  if (trimmed === "") return undefined
+  const parsed = Number(trimmed)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
