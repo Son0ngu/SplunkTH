@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Generic agent harness core (provider-independent). SplunkTH threat-hunting specialization is not implemented.",
+  "description": "Generic agent harness core (provider-independent), plus the SplunkTH threat-hunting specialization and its hunting program layer. Offline-tested only; no live service has been verified.",
   "license": "MIT",
   "engines": {
     "node": ">=23.6.0"

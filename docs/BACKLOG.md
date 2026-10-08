@@ -5,17 +5,19 @@ Work that is **not** started. Every item here is a plan, not a claim.
 Two checkpoints exist:
 
 - [TH6C CLOSED](milestones/TH6C-RECONCILIATION.md) —
-  `v0.3.0-threat-hunting-core`, 530/530 offline tests, no live verification.
+  `v0.3.0-threat-hunting-core`, no live verification.
 - [DET-01 COMPLETE](milestones/DET-01-COMPLETION.md) — offline-tested,
-  **uncommitted**, 648/648 tests, no live verification. Its own backlog
+  **uncommitted**, no live verification. Its own backlog
   (DET-01-01 … DET-01-06) is in
   [DET-01-LIMITATIONS.md](DET-01-LIMITATIONS.md) rather than duplicated here.
+- [PEAK-01 DELIVERED](threat-hunting/HUNT-PROGRAM.md) — the hunt program layer,
+  offline-tested, no live verification. See the entry below.
 
 The items below are the cross-cutting ones.
 
 Ordering note: LIVE-01 and LIVE-02 are verification work on adapters that already
-exist. TH7-01 is architecture that may be developed against fake adapters before
-either closes, but real enterprise testing needs them.
+exist. TH7-01 and PEAK-01 are architecture that may be developed against fake
+adapters before either closes, but real enterprise testing needs them.
 
 ---
 
@@ -134,6 +136,85 @@ Concretely, the surface must still not express `splunk_search(spl)` or
 `run_any_spl(...)` or `ask_notebook(prompt)`. The bounded semantic operation is
 the unit, not the wire primitive — which is the same containment TH6A and TH6B
 already use.
+
+---
+
+## PEAK-01 — The hunt program layer
+
+> **DELIVERED (offline-tested).** See
+> [threat-hunting/HUNT-PROGRAM.md](threat-hunting/HUNT-PROGRAM.md) for the
+> architecture and [threat-hunting/GAP-REGISTER.md](threat-hunting/GAP-REGISTER.md)
+> for the register. The entry is left below as the statement of intent.
+
+**Goal:** take PEAK's thinking — Prepare, Execute, Act with Knowledge — into the
+project, as a layer **above** the pipeline rather than a change to it.
+
+**The diagnosis, verified by reading source rather than docs.** SplunkTH is a
+complete *hunt execution engine*; PEAK is a complete *hunting program*. Every
+ledger is constructed inside the runner and dies with it, so **the code can
+detect a gap but can never say a gap recurred**. `ReconciliationEngine` already
+emits an `EnvironmentDriftReport` with seven named categories,
+`TelemetryMappingResult` already carries `unmappedConcepts`,
+`ExistingDetectionRelationship` already has a `"gap"` member, and
+`ReductionWarning` already reports truncation — all computed per hunt, consumed
+by that hunt, and discarded.
+
+So the gap register is an **accumulation problem, not a detection problem**.
+
+**Scope as delivered:**
+
+- `HuntBacklogItem` — PEAK Prepare. A hunt is a test, so the hypothesis is stated
+  *before* the hunt and ATT&CK techniques live here rather than on the frozen
+  `ThreatBehavior`.
+- `GapRecord` + `program/gap-register.ts` — PEAK Act. Derived from what the
+  pipeline already computed; the only authored field is a human's disposition.
+- `program/metrics.ts` — derived counts, with `insufficient-environment` kept
+  apart from `inconclusive`.
+- `program/hunt-report.ts` — the stakeholder artifact, with "what we found" and
+  "what we could not see" as separate fields that nothing merges.
+- `program/hunt-program.ts` — the facade, plus `proposeFromGap`, the arrow that
+  closes the loop.
+- `program/store.ts` — `InMemory` + `JsonFile`, no new runtime dependency.
+
+**What did NOT change:** the orchestrator, the controller, the action union, the
+guard, the budgets, the detection/review-decision path, and the model tool
+surface (still eight tools). `tests/threat-hunting/program/program-boundary.test.ts`
+enforces that by source-scanning the layer against an import allowlist.
+
+### Honest gaps recorded rather than papered over
+
+- **Neither runner exposes reduction warnings.** `sources.reduction` is `false`
+  on both adapter paths, so the register reports `bounding-gap:record-source:reduction`
+  instead of defaulting to "not truncated". The gap closes by itself the day a
+  runner exposes its warnings.
+- **`HuntOrchestrator` has no `insufficient-environment` verdict.**
+  `AssessmentVerdict` offers four values and none means "we could not look", so
+  the adapter splits a non-committal verdict on a mapping that could not plan.
+  That is a judgement, stated in the source so it can be disagreed with.
+
+---
+
+## PEAK-02 — Baseline / EDA hunting
+
+**Goal:** PEAK's second hunt type — profile the estate and rank what is unusual,
+with **no hypothesis**.
+
+**Not started.** Deferred out of PEAK-01 on purpose, for two reasons:
+
+1. It needs a **new engine**, not a new report. PEAK-01 could be built from
+   values the pipeline already computed; this cannot.
+2. PEAK's own warning — *"abnormal is not malicious"* — collides with a rule this
+   repository already learned the hard way
+   ([AUTONOMOUS-HUNTING.md](threat-hunting/AUTONOMOUS-HUNTING.md) §3, "high volume
+   is not suspicion"). The ranking must therefore be **entity-rarity and
+   diversity weighted, not volume weighted**, and that definition deserves its own
+   milestone rather than a sub-phase of another one.
+
+**The seam is already built**, which is why it was worth designing now: the
+`HuntSource` union already has `"baseline-outlier"`, and `HuntBacklogItem`
+already carries `requiredConcepts` + `hypothesisToTest`, so a baseline engine can
+emit backlog items with **no type change**. It reuses `SplOptimizer` +
+`QueryGuard` + `ResultReducer` + `SplunkProvider` unchanged.
 
 ---
 
