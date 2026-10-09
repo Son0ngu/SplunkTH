@@ -1200,8 +1200,11 @@ export class HuntController {
       }
     }
 
-    // §16 (TH6C): `guardedSearch` is the only constructor of a `GuardedSearch`,
-    // and this is its only call site. There is no unguarded path to the provider.
+    // §16 (TH6C): this site takes its status from the `QueryGuard.evaluate`
+    // call above, so a `DENY` never reaches `guardedSearch`. It is NOT the only
+    // call site — there are five, and the model-facing tool module was the one
+    // that asserted `"ALLOW"` until GUARD-01 fixed it (see docs/BACKLOG.md).
+    // The property is per-site, not global.
     const search: GuardedSearch = guardedSearch(
       decision.rewrittenSpl ?? candidate.spl,
       this.#queryBudget,

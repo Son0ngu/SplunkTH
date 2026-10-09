@@ -8,13 +8,17 @@ Scope: this document covers the **provider-independent generic harness core**.
 The core is **closed** — no core file was modified to accommodate the domain work
 that followed it.
 
-The **Splunk threat-hunting specialization** (TH0–TH5) is now also implemented,
-as a separate vertical slice under `src/threat-hunting/`. It is documented in
+The **Splunk threat-hunting specialization** is now also implemented, as a
+separate vertical slice under `src/threat-hunting/`. It is documented in
 `docs/threat-hunting/` (ARCHITECTURE, KNOWLEDGE-PLANE, EVIDENCE-PLANE,
 QUERY-PIPELINE, SAFETY) rather than here, because its concerns — the two planes,
 the query pipeline, the guard — do not belong in a document about provider
-abstraction. **Live MCP integration remains unimplemented by design** (§28); the
-specialization runs entirely offline against deterministic fakes.
+abstraction. The slice now runs from TH0 through TH6C, plus TH7, DET-01, PEAK-01
+and PEAK-02; the layers built after TH6C each have their own document, linked from
+`docs/threat-hunting/ARCHITECTURE.md`. **Neither the Splunk nor the NotebookLM
+adapter has been live-verified** (§28): both are implemented behind the existing
+provider interfaces and offline-tested, and the specialization runs entirely
+against deterministic fakes.
 
 ---
 
@@ -115,12 +119,12 @@ things hold it in place:
 
 ### Test suite
 
-162 tests across 21 files, all offline and deterministic. The figure splits as:
-
-| | tests | files |
-|---|---|---|
-| Generic harness core | 106 | 18 |
-| Threat-hunting specialization | 56 | 3 |
+**953 tests, all offline and deterministic** — no network, no credentials, no
+Splunk and no NotebookLM. The figure was 162 across 21 files when TH5 closed,
+split 106 in the generic harness core and 56 in the threat-hunting
+specialization. The core has not moved since, because no generic test has been
+modified, skipped or weakened; every milestone after TH5 (TH6A–TH6C, TH7, DET-01,
+PEAK-01, PEAK-02, and GUARD-01) added tests rather than changing those.
 
 The central core test is `tests/multi-turn.test.ts`: it drives `FakeProvider →
 AgentLoop → ToolRuntime → PermissionCoordinator → Read → tool_result → the NEXT
@@ -129,10 +133,11 @@ reaches the second request (not merely that a result was produced).
 
 The central domain test is `tests/threat-hunting/synthetic-hunt.test.ts`: the
 §25 offline end-to-end hunt, which drives a threat input through the whole
-lifecycle and asserts on **decisions** rather than on SPL text. The other two
-domain suites are `efficiency.test.ts` (§26 cases A–H) and `domain-model.test.ts`
-(provenance, the hypothesis lifecycle, mapping trust, stage escalation, the
-ledger, and the §21 null-result distinction).
+lifecycle and asserts on **decisions** rather than on SPL text. The TH5-era
+suites alongside it are `efficiency.test.ts` (§26 cases A–H) and
+`domain-model.test.ts` (provenance, the hypothesis lifecycle, mapping trust,
+stage escalation, the ledger, and the §21 null-result distinction). Everything
+added after TH5 lives under `tests/threat-hunting/`.
 
 ---
 
@@ -342,7 +347,7 @@ Threat-hunting specialization — gaps, all deliberate:
 
 | Milestone | Status | Note |
 |---|---|---|
-| M0 — scaffold, types, purity boundaries | **complete** | 162 offline tests green, strict typecheck clean |
+| M0 — scaffold, types, purity boundaries | **complete** | strict typecheck clean; the generic core suite has been green and unmodified since |
 | M1 — FakeProvider + AgentLoop | **complete** | text and tool-call scripts, retries, transitions |
 | M2 — tool runtime + permissions | **complete** | Read/Write/Edit/Glob/Grep/Bash, fail-closed coordinator |
 | M3 — multi-turn lifecycle | **complete** | the deterministic end-to-end test passes |

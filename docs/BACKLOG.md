@@ -128,6 +128,13 @@ today and becomes live the moment the tools are registered.
 2. Tests added — 13, including the source scan.
 3. The comments corrected. The file header now states the rule and names GUARD-01
    rather than asserting a property the code did not have.
+4. Two comments *outside* that module were stale for the same reason and are now
+   corrected too — the finding above lists them, and neither was in the original
+   scope: `splunk-provider.ts` claimed "unguarded SPL reached the provider is a
+   COMPILE error" (it is not — a caller can assert `"ALLOW"`, which is what this
+   gap was), and `hunt-controller.ts` claimed `guardedSearch` "is its only call
+   site" (there are five). Both now state what is actually true: the property is
+   per-site, enforced by test and review rather than by the type.
 
 **Two holes on the same path were found while fixing it, and closed with it** —
 neither was in the original finding:
@@ -419,15 +426,18 @@ someone makes it reachable they have to mean it.
 > it had to pass to *begin*, and it is kept as the record of that gate — the boxes
 > are left unticked because they were a precondition, not a status.
 >
-> **One of the nine boxes does not hold today, and it is recorded here rather than
-> asserted away.** "`QueryGuard` cannot be bypassed" is **false**: the four
-> guard-derived search paths are intact, but `tools/register-threat-hunting-tools.ts`
-> constructs a `GuardedSearch` marked `"ALLOW"` at three sites without ever calling
-> `QueryGuard.evaluate` — see **GUARD-01** above, and "Where the guard sits" in
+> **One of the nine boxes did not hold when this was written, and the correction is
+> kept rather than asserted away.** "`QueryGuard` cannot be bypassed" was **false**:
+> the four guard-derived search paths were intact, but
+> `tools/register-threat-hunting-tools.ts` constructed a `GuardedSearch` marked
+> `"ALLOW"` at three sites without ever calling `QueryGuard.evaluate` — that was
+> **GUARD-01**. **It has since been fixed**, so all nine boxes hold today: the three
+> tool sites now evaluate the guard through `admitSearch` and refuse on `DENY`. See
+> the GUARD-01 entry above, and "Where the guard sits" in
 > [threat-hunting/ARCHITECTURE.md](threat-hunting/ARCHITECTURE.md) for the five call
-> sites side by side. The other eight boxes hold, including the last two: the tool
-> surface is bounded and still has no `splunk_search(spl)`, which is exactly why
-> GUARD-01 is a missing second control rather than an escape hatch.
+> sites side by side. The last two boxes never depended on this: the tool surface is
+> bounded and still has no `splunk_search(spl)`, which is exactly why GUARD-01 was a
+> missing second control rather than an escape hatch.
 
 TH7-01 may begin only when every box is checked. These are not aspirations; each
 one is checkable against the repository.

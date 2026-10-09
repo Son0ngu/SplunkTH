@@ -40,10 +40,16 @@ import type {
 /**
  * SPL that has been through the guard (§16).
  *
- * The brand exists so "unguarded SPL reached the provider" is a COMPILE error
- * rather than a code-review question. Only `QueryGuard`'s result path constructs
- * one — `guardedSearch` below is the sole constructor, and it lives here so the
- * type cannot be minted from a module that never saw a budget.
+ * The brand exists so a refused query cannot be *expressed* as an executable
+ * search: `"DENY"` is not a member of `guardStatus`. It does **not** make an
+ * unguarded search a compile error — a caller can still assert `"ALLOW"` with
+ * nothing tying it to a guard decision, and asserting one compiles. That is
+ * exactly what GUARD-01 was, at three sites in the model-facing tool module.
+ *
+ * `guardedSearch` below is the sole constructor and lives here so the type
+ * cannot be minted from a module that never saw a budget. The discipline that
+ * each caller obtained its status from a real `QueryGuard.evaluate` call is
+ * enforced per call site — by test and review, not by the type.
  */
 export interface GuardedSearch {
   readonly spl: string
