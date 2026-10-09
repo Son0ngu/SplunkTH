@@ -75,6 +75,7 @@ const ALLOWED = new Set([
   "src/threat-hunting/types/evidence.ts",
   "src/threat-hunting/types/detection.ts",
   "src/threat-hunting/reconciliation/types.ts",
+  "src/threat-hunting/baseline/types.ts",
 
   // the runner contracts
   "src/threat-hunting/hunt-orchestrator.ts",
@@ -86,16 +87,25 @@ const ALLOWED = new Set([
 ])
 
 /**
- * The runner modules, which must be type-only imports.
+ * The modules that must be type-only imports.
  *
  * `hunt-orchestrator.ts` is a 1500-line module with a live `QueryGuard`, an
  * optimizer and four ledger instances in it. A VALUE import of it would pull all
  * of that into this layer's runtime graph and make every claim about the
  * boundary a matter of discipline rather than of construction.
+ *
+ * `baseline/types.ts` is a much smaller module, and it is here for the same
+ * structural reason rather than because of its size. It is the vocabulary of
+ * PEAK-02's engine — the one engine in this repository that is NOT under the
+ * program layer and DOES build queries. Importing it as a value would put a
+ * runtime edge from the layer that may not build a query to the layer that does,
+ * and the next author to reach across that edge would find it already there.
+ * Types erase; a promise does not.
  */
 const TYPE_ONLY = new Set([
   "src/threat-hunting/hunt-orchestrator.ts",
   "src/threat-hunting/autonomy/hunt-controller.ts",
+  "src/threat-hunting/baseline/types.ts",
 ])
 
 /**
@@ -141,17 +151,24 @@ function programSources(): readonly { file: string; source: string }[] {
 function importsOf(file: string, source: string): readonly Imported[] {
   const found: Imported[] = []
 
-  const fromImport = /import\s+(type\s+)?([^;]*?)\s+from\s*["']([^"']+)["']/g
+  // Anchored to the start of a line, and that anchor is load-bearing rather
+  // than tidy. Without it the pattern starts matching at the word "import"
+  // inside a COMMENT and runs on to the next real `from "..."` — so a source
+  // whose prose mentions importing something has its following real import
+  // reported as a value import. That is a false positive on the one assertion
+  // this file exists for, produced by a comment. A statement is at line start;
+  // prose is not.
+  const fromImport = /(^|\n)[ \t]*import\s+(type\s+)?([^;]*?)\s+from\s*["']([^"']+)["']/g
   for (const match of source.matchAll(fromImport)) {
     found.push({
       file,
-      specifier: match[3] ?? "",
-      typeOnly: match[1] !== undefined,
+      specifier: match[4] ?? "",
+      typeOnly: match[2] !== undefined,
     })
   }
 
   // A bare `import "x"` has no `from` and would slip past the pattern above.
-  const bareImport = /(^|\n)\s*import\s*["']([^"']+)["']/g
+  const bareImport = /(^|\n)[ \t]*import\s*["']([^"']+)["']/g
   for (const match of source.matchAll(bareImport)) {
     found.push({ file, specifier: match[2] ?? "", typeOnly: false })
   }
