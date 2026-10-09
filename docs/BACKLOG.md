@@ -12,6 +12,8 @@ Two checkpoints exist:
   [DET-01-LIMITATIONS.md](DET-01-LIMITATIONS.md) rather than duplicated here.
 - [PEAK-01 DELIVERED](threat-hunting/HUNT-PROGRAM.md) — the hunt program layer,
   offline-tested, no live verification. See the entry below.
+- [PEAK-02 DELIVERED](threat-hunting/BASELINE-HUNT.md) — the baseline / EDA
+  engine, offline-tested, no live verification. See the entry below.
 
 The items below are the cross-cutting ones.
 
@@ -196,25 +198,42 @@ enforces that by source-scanning the layer against an import allowlist.
 
 ## PEAK-02 — Baseline / EDA hunting
 
+> **DELIVERED (offline-tested).** See
+> [threat-hunting/BASELINE-HUNT.md](threat-hunting/BASELINE-HUNT.md). The entry is
+> left below as the statement of intent, with the one claim in it that did not
+> hold corrected in place — because a backlog that quietly rewrites its own
+> predictions is a backlog nobody can check.
+
 **Goal:** PEAK's second hunt type — profile the estate and rank what is unusual,
 with **no hypothesis**.
 
-**Not started.** Deferred out of PEAK-01 on purpose, for two reasons:
+Delivered for the two reasons the entry gave:
 
-1. It needs a **new engine**, not a new report. PEAK-01 could be built from
-   values the pipeline already computed; this cannot.
+1. It needed a **new engine**, not a new report. `HuntOrchestrator.run()` and
+   `HuntController.run()` both begin with a `ThreatInput`; a baseline run has no
+   threat and no claim to test, so it has its own loop.
 2. PEAK's own warning — *"abnormal is not malicious"* — collides with a rule this
    repository already learned the hard way
    ([AUTONOMOUS-HUNTING.md](threat-hunting/AUTONOMOUS-HUNTING.md) §3, "high volume
-   is not suspicion"). The ranking must therefore be **entity-rarity and
-   diversity weighted, not volume weighted**, and that definition deserves its own
-   milestone rather than a sub-phase of another one.
+   is not suspicion"). The ranking is therefore **entity-rarity and diversity
+   weighted, not volume weighted**, and that definition got its own milestone.
 
-**The seam is already built**, which is why it was worth designing now: the
-`HuntSource` union already has `"baseline-outlier"`, and `HuntBacklogItem`
-already carries `requiredConcepts` + `hypothesisToTest`, so a baseline engine can
-emit backlog items with **no type change**. It reuses `SplOptimizer` +
-`QueryGuard` + `ResultReducer` + `SplunkProvider` unchanged.
+**The seam held, exactly as predicted.** `HuntSource` already had
+`"baseline-outlier"`, and `HuntBacklogItem` already carried `requiredConcepts` +
+`hypothesisToTest`, so the engine emits backlog items with **no type change**.
+
+**The reuse claim was wrong, and is corrected here rather than quietly applied.**
+This entry said PEAK-02 "reuses `SplOptimizer` + `QueryGuard` + `ResultReducer` +
+`SplunkProvider` unchanged." Two of the four hold:
+
+- `QueryGuard`, `SplunkProvider` — **unchanged, yes.**
+- `SplOptimizer` — reused, but only through a `TelemetryMapping` the engine
+  constructs from live observation, because the optimizer's contract requires a
+  mapping and the mapper that would normally supply one is hypothesis-bound.
+- `ResultReducer` — **not reused.** It flattens the per-entity cross-tab the
+  ranking needs, and lists `process_command_line` among its `NOISY_FIELDS` —
+  precisely the column a baseline profile is usually about. PEAK-02 reuses its
+  `ReductionWarning` **type** and emits its own bounds warnings.
 
 ---
 

@@ -6,20 +6,26 @@
 > IMPLEMENTED and tested offline.** See [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for what
 > actually runs, and what is verified versus unverified.
 >
-> **Current milestone:** PEAK-01 DELIVERED — the hunt program layer
+> **Current milestone:** PEAK-02 DELIVERED — baseline / EDA hunting, PEAK's
+> **second hunt type** (profile the estate, rank what is unusual, **no
+> hypothesis**), a new engine beside the frozen pipeline.
+> PEAK-01 DELIVERED — the hunt program layer
 > (backlog · gap register · metrics · report), a layer **above** the frozen
 > pipeline. TH7 CLOSED — autonomous model orchestration (TH7A–TH7D). TH6C
 > remains CLOSED — knowledge / evidence reconciliation.
 > **Current checkpoint:** `v0.3.0-threat-hunting-core`.
-> **Next work:** LIVE-01, LIVE-02, DET-01, PEAK-02 — see
+> **Next work:** LIVE-01, LIVE-02, DET-01 — see
 > [docs/BACKLOG.md](docs/BACKLOG.md).
-> **Frozen state:** 879/879 offline tests, 0 fail, **and `npm run typecheck`
+> **Frozen state:** 940/940 offline tests, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
 > rather than type-checks. All four are fixed: three unsafe
 > `as HuntExecution["detection"]` casts in `tests/threat-hunting/program/gap-register.test.ts`,
 > and one invented termination reason (`"budget-exhausted"`, which is not a member of
 > `TerminationReason`) in `tests/threat-hunting/program/hunt-program.test.ts`.
+> It was run again after PEAK-02 and exits 0 with no diagnostics — the new
+> `baseline/` modules and their four test files were written against the frozen
+> contracts and type-check without a single cast or widening.
 >
 > **No live environment of any kind has been verified.** The Splunk MCP provider, the NotebookLM
 > knowledge adapter and the DeepSeek provider are all implemented and offline-tested, but none has
@@ -88,7 +94,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 879 offline tests, no network, no credentials
+npm test               # 940 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -272,13 +278,13 @@ src/
   tools/          Read, Write, Edit, Glob, Grep, Bash
   cli/            The only terminal-facing code
   util/           glob, walk, secret redaction
-  threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation, program
-tests/            Offline test suite (node:test), 879 tests
+  threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation, program, baseline
+tests/            Offline test suite (node:test), 940 tests
 scripts/          Opt-in live provider smoke test
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs
 docs/milestones/  Frozen milestone checkpoints (TH6C-RECONCILIATION.md)
-docs/BACKLOG.md   Not-started work — LIVE-01, LIVE-02, DET-01, PEAK-02 (TH7 and PEAK-01 delivered)
+docs/BACKLOG.md   Not-started work — LIVE-01, LIVE-02, DET-01 (TH7, PEAK-01 and PEAK-02 delivered)
 ```
 
 `design/` documents describe the generic harness layer: goals, architecture, message model, agent
@@ -299,7 +305,8 @@ the design and why.
 | 4 | Threat hunting pipeline | **TH0–TH6C complete, offline-tested** |
 | 5 | Live MCP verification | **not started** — LIVE-01, LIVE-02 |
 | 6 | Autonomous hunt orchestration | **TH7A–TH7D complete, offline-tested** |
-| 7 | Hunting program layer (PEAK Prepare/Act) | **PEAK-01 complete, offline-tested**; PEAK-02 (baseline) not started |
+| 7 | Hunting program layer (PEAK Prepare/Act) | **PEAK-01 complete, offline-tested** |
+| 8 | Baseline / EDA hunting (PEAK's second hunt type) | **PEAK-02 complete, offline-tested** |
 
 Live verification is deliberately **not** marked complete for anything Splunk- or
 NotebookLM-facing: no server binary, SDK or `.mcp.json` exists in this

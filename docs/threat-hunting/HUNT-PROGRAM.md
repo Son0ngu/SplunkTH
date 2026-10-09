@@ -327,17 +327,32 @@ HuntBacklogItem
 and the claim the layer exists for: run the same hunt twice and assert the
 register reports **one** record with **two** occurrences, not two records.
 
-## Deferred — PEAK-02 (baseline / EDA)
+## PEAK-02 — baseline / EDA
+
+> **DELIVERED.** PEAK's second hunt type now exists as its own engine in
+> `src/threat-hunting/baseline/`, described in
+> [BASELINE-HUNT.md](BASELINE-HUNT.md). This section is kept because the seam it
+> predicted is the seam that was used, and because one claim in it did not hold.
 
 PEAK's second hunt type has no hypothesis: it profiles the estate and ranks what
-is unusual. It is deferred because it needs a **new engine**, and because PEAK's
+is unusual. It was deferred because it needs a **new engine**, and because PEAK's
 own warning — "abnormal is not malicious" — collides with a rule SplunkTH already
 learned the hard way ([AUTONOMOUS-HUNTING.md](AUTONOMOUS-HUNTING.md) §3, "high
-volume is not suspicion"). The ranking must therefore be entity-rarity and
-diversity weighted, not volume weighted, and that definition deserves its own
-milestone rather than a sub-phase here.
+volume is not suspicion"). The ranking is therefore entity-rarity and diversity
+weighted, not volume weighted, and that definition got its own milestone.
 
-**The seam is already built.** `HuntSource` has a `"baseline-outlier"` member,
-and `HuntBacklogItem` already carries `requiredConcepts` + `hypothesisToTest`, so
-a baseline engine can emit backlog items with **no type change**. PEAK-02 reuses
-`SplOptimizer` + `QueryGuard` + `ResultReducer` + `SplunkProvider` unchanged.
+**The seam held.** `HuntSource` had a `"baseline-outlier"` member, and
+`HuntBacklogItem` already carried `requiredConcepts` + `hypothesisToTest`, so the
+baseline engine emits backlog items with **no type change** — the promise the
+union member was added to make.
+
+**The reuse claim did not hold, and the correction is recorded rather than
+quietly applied.** This section said PEAK-02 reuses "`SplOptimizer` + `QueryGuard`
++ `ResultReducer` + `SplunkProvider` unchanged". Two of the four do:
+`QueryGuard` and `SplunkProvider` are untouched. `SplOptimizer` is reused only
+through a `TelemetryMapping` the engine builds from live observation, because the
+optimizer requires a mapping and the mapper that supplies one is hypothesis-bound.
+`ResultReducer` is **not** reused at all — it flattens the per-entity cross-tab
+the ranking needs, and lists `process_command_line` among its `NOISY_FIELDS`,
+which is exactly the column a baseline profile is usually about. The full
+accounting is in [BASELINE-HUNT.md](BASELINE-HUNT.md#what-the-engine-reuses-and-what-it-deliberately-does-not).

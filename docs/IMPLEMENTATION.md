@@ -366,7 +366,7 @@ The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 | TH7C — structured model planner adapter | **complete, offline-tested — no live call made** | §3–§11 |
 | TH7D — adversarial, budget, loop, degraded-plane, cancellation closure | **complete, offline-tested** | §13–§36 |
 | PEAK-01 — the hunt program layer (backlog, gap register, metrics, report) | **complete, offline-tested** | [HUNT-PROGRAM.md](threat-hunting/HUNT-PROGRAM.md) |
-| PEAK-02 — baseline / EDA hunting | **not started — seam designed only** | [BACKLOG.md](BACKLOG.md) |
+| PEAK-02 — baseline / EDA hunting | **complete, offline-tested** | [BASELINE-HUNT.md](threat-hunting/BASELINE-HUNT.md) |
 | Live verification against either server | **not started — no server available** | §24, §27 |
 
 **M4 is deliberately not marked complete.** The adapter is written against the
