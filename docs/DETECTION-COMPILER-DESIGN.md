@@ -200,11 +200,12 @@ constructor, so no new path to execution is opened.
 sole constructor is the function `guardedSearch(spl, budget, guardStatus)` — a plain
 record-builder that checks nothing — and `execute` is one of **five** call sites of
 it, not the only one. It was four of five at the time; the fifth,
-`tools/register-threat-hunting-tools.ts`, passes the literal `"ALLOW"` without
-calling `QueryGuard.evaluate` at all. The compiler design's own conclusion is
+`tools/register-threat-hunting-tools.ts`, passed the literal `"ALLOW"` without
+calling `QueryGuard.evaluate` at all. That site has since been fixed by **GUARD-01**,
+so all five now evaluate the guard. The compiler design's own conclusion is
 unaffected — it adds no `GuardedSearch` producer, which is the claim this table
 exists to make — but the reason it gave was not the reason that holds. See
-**GUARD-01** in [docs/BACKLOG.md](BACKLOG.md).
+[docs/BACKLOG.md](BACKLOG.md).
 
 ### 2.2 Allowed dependencies for `DetectionCompiler`
 
@@ -855,7 +856,7 @@ The acceptance criteria the brief listed, each resolved:
 | DetectionIR remains provider independent | **yes** — unchanged; the compiler takes it by value and adds nothing to it |
 | DetectionCompiler remains pure | **yes** — synchronous, no provider, no model, no clock beyond an injectable `now` |
 | QueryGuard remains the only execution gate | **yes** — unchanged; the compiler cannot import it or its consumers |
-| Backtest cannot execute unguarded queries | **yes** — `HuntOrchestrator.execute` remains the sole `GuardedSearch` constructor |
+| Backtest cannot execute unguarded queries | **yes** — every `GuardedSearch` in the repository takes its status from a `QueryGuard.evaluate` call. `HuntOrchestrator.execute` is no longer the sole constructor (GUARD-01 fixed the last site that asserted `"ALLOW"`), so this holds of the five call sites collectively rather than of `execute` alone |
 | Missing telemetry becomes uncertainty, not false negative | **yes** — `PlanFieldState = "unverified"` is distinct from `"missing"`, and `zeroRowsMeans` is computed from coverage |
 | No SPL string exists before QueryPlanner boundary | **corrected** — SPL is born in `SplOptimizer.optimize`, one stage *after* `QueryPlanner`. The criterion this design meets is *no SPL before the `SplOptimizer` boundary, and no executable query before the guard decides*. |
 

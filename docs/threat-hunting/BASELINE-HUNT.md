@@ -311,7 +311,9 @@ Measured at implementation time, not predicted: **940 tests, 202 suites, 940
 pass, 0 fail** (879 before PEAK-02 — 61 new), and `tsc --noEmit` exits 0 with no
 diagnostics. The typecheck is run separately and deliberately: `npm test`
 type-strips rather than type-checks, and four real type errors once survived a
-green run of this repository.
+green run of this repository. That number is PEAK-02's measurement, left as taken;
+the suite stands at **953** after GUARD-01 added the model-facing tool module's
+first thirteen tests.
 
 Then the end-to-end loop, offline, on the synthetic estate:
 

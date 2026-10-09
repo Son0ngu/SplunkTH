@@ -42,7 +42,7 @@ runtime deps    none — `package.json` has no `dependencies` key
 Those 8 paths have since been committed — `88106dc` (the wire client), `435c78e`
 (its tests), `1112e0f` (the runtime decision) and `2190bf9` (the status rows).
 The block above is the state **at the time of writing** and is left as written;
-the suite is now 940, and nothing in this document's live-verification verdict
+the suite is now 953, and nothing in this document's live-verification verdict
 has changed — **S0–S9 still have not run.**
 
 **The three claims, kept apart.** §27 of the governing brief requires these to be
@@ -587,15 +587,16 @@ Verified by reading the constructors rather than by assumption:
 | Is an unevaluable backtest reported as zero firings? | **No.** A refusal is `evaluable: false` with a warning. `firings: 0` is not available to a backtest that did not run |
 | Does approving a proposal execute it? | **No.** `review-decision.ts` records a decision. Nothing in the approval path holds a provider |
 
-**G4 and G5 are scoped to the live path, and the scope is load-bearing.** Both were
-previously stated repository-wide and both were therefore false: the guard is not
-the only admission boundary in the repository, because the model-facing tool module
-admits three searches without it. What the gate actually authorises is a live run
-through the MCP transport, and on that path both conditions hold — the tools are not
-wired into `src/` and are not reachable from it. **Authorising a live run must not be
-read as certifying the tool path.** The gap is **GUARD-01** in
-[docs/BACKLOG.md](BACKLOG.md), and it should be closed before those tools are
-registered anywhere.
+**G4 and G5 were scoped to the live path because, when this was written, both were
+false repository-wide.** The guard was not the only admission boundary in the
+repository: the model-facing tool module admitted three searches without it. What
+the gate authorises is a live run through the MCP transport, and on that path both
+conditions held — the tools are not wired into `src/` and are not reachable from it.
+**GUARD-01 has since closed that gap**, so G4 and G5 now hold repository-wide as well
+as on the live path; the scope is retained because it is still the honest statement
+of what this gate's evidence covers. Authorising a live run was never a
+certification of the tool path, and it is now not needed as one. The record is in
+[docs/BACKLOG.md](BACKLOG.md).
 
 **Nothing in DET-01 is modified by this phase, and nothing needs to be for S8 to
 run.** The live surface is one method call.
@@ -612,8 +613,8 @@ listed with its current evidence.
 | G1 | No direct Splunk REST connection from SplunkTH | **HOLDS** | No `services/`, `/search/jobs`, `:8089` or `splunkd` reference outside test fixture prose. The only transport is MCP-over-HTTP |
 | G2 | No Splunk credentials in SplunkTH | **HOLDS** | `HttpMcpClientOptions` has no credential field. `#headers()` composes no `Authorization` |
 | G3 | No raw-SPL public transport method | **HOLDS** | Public surface is `listIndexes`, `listSourcetypes`, `profileFields`, `runBoundedQuery`, `ping`. `runRaw` is not expressible |
-| G4 | `QueryGuard` remains the sole query-admission boundary **on the live path** | **HOLDS ON THIS PATH — see note below** | `boundedQuery` is the only constructor of `BoundedQuery` and throws on `DENY`. Composed queries route through `QueryGuard` too. **Not repository-wide:** `tools/register-threat-hunting-tools.ts` builds three searches marked `"ALLOW"` without consulting the guard (GUARD-01). That module is not wired up in `src/` and is not on the live surface this gate authorises |
-| G5 | `index=*` cannot bypass `QueryGuard` **on the live path** | **HOLDS ON THIS PATH — see note below** | Guard rule `index-wildcard` (deny when `!allowAllIndexes`) plus `all-indexes-not-allowed`. Tests assert rejection AND zero `tools/call`. The tool path in G4 could declare `index=*` and the guard would not see it; it is not reachable from the live surface |
+| G4 | `QueryGuard` remains the sole query-admission boundary | **HOLDS** | `boundedQuery` is the only constructor of `BoundedQuery` and throws on `DENY`. Composed queries route through `QueryGuard` too. **Repository-wide** since GUARD-01: `tools/register-threat-hunting-tools.ts` now evaluates the guard through `admitSearch` before constructing its three searches (it previously marked them `"ALLOW"` unchecked). That module is still not wired up in `src/` and is not on the live surface this gate authorises |
+| G5 | `index=*` cannot bypass `QueryGuard` | **HOLDS** | Guard rule `index-wildcard` (deny when `!allowAllIndexes`) plus `all-indexes-not-allowed`. Tests assert rejection AND zero `tools/call`. The tool path in G4 could once declare `index=*` and the guard would not see it; GUARD-01 closed that, and an empty `indexes` list is now refused before the query is composed |
 | G6 | No second query parser | **HOLDS** | One `analyseSpl` in `query-guard.ts`. The transport composes strings and consults *that* guard rather than parsing for itself |
 | G7 | No unrestricted discovery | **HOLDS** | `discoveryIndexes` is required non-empty; the constructor throws otherwise. Discovery intersects rather than filters |
 | G8 | No admin Splunk account | **NOT ESTABLISHED** | Requires an external account — §3 N3 |

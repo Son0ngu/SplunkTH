@@ -146,8 +146,8 @@ refusing to execute a DENIED query
 
 **This section previously said `HuntOrchestrator.execute` was the only constructor
 of a `GuardedSearch`. That was true at TH6C and is not true now.** There are five
-call sites; four take their status from a `QueryGuard.evaluate` call, and one does
-not:
+call sites, and **all five now take their status from a `QueryGuard.evaluate`
+call**:
 
 | Call site | Where the `guardStatus` comes from |
 |---|---|
@@ -155,15 +155,17 @@ not:
 | `autonomy/hunt-controller.ts` | `QueryGuard.evaluate`; a `DENY` ends the action unexecuted |
 | `baseline/estate-profiler.ts` | `QueryGuard.evaluate` |
 | `splunk/mcp/splunk-mcp-client.ts` | `QueryGuard.evaluate`, on the queries the transport composes |
-| **`tools/register-threat-hunting-tools.ts` (3 sites)** | **an asserted `"ALLOW"` literal — the guard is not called** |
+| `tools/register-threat-hunting-tools.ts` (3 sites) | `QueryGuard.evaluate`, through `admitSearch` — **fixed by GUARD-01** |
 
-So on the four guard-derived paths, "this query was allowed" is an attributable
-fact recorded in the query ledger (§27), asserted in
-`tests/threat-hunting/synthetic-hunt.test.ts`. On the fifth it is not: the three
-search tools in the model-facing module build SPL from typed inputs and mark it
-`ALLOW` themselves, and that status is passed through to the transport unchanged.
-The module has no tests, which is how it survived. Recorded as **GUARD-01** in
-[docs/BACKLOG.md](../BACKLOG.md).
+On the four pipeline paths, "this query was allowed" is an attributable fact
+recorded in the query ledger (§27), asserted in
+`tests/threat-hunting/synthetic-hunt.test.ts`. The fifth row was the exception: the
+three search tools in the model-facing module built SPL from typed inputs and
+marked it `ALLOW` themselves, and that status was passed through to the transport
+unchanged. The module had no tests, which is how it survived. **GUARD-01 fixed it** —
+the tools now hand their composed SPL to `admitSearch`, which evaluates the guard
+and throws `GuardedQueryRefused` on `DENY` before a `GuardedSearch` exists. Recorded
+in [docs/BACKLOG.md](../BACKLOG.md).
 
 ---
 
@@ -204,12 +206,13 @@ allowed-action matrix. The surface grew by one **bounded operation**, not by a
 wire primitive: the count changed, the property did not.
 
 Any SPL executed by `run_hunt` — and by every other pipeline path — has passed
-`QueryGuard`. **The three search tools are the exception and are not a route that
-passed it**: they construct the `GuardedSearch` themselves, marked `ALLOW`, without
-calling the guard. They cannot express arbitrary SPL, and the permission layer still
-sees the indexes they name, but the guard's independent check is absent on that path.
-That is **GUARD-01** in [docs/BACKLOG.md](../BACKLOG.md), not a property of this
-design.
+`QueryGuard`. **The three search tools were once the exception**, constructing the
+`GuardedSearch` themselves marked `ALLOW` without calling the guard. They cannot
+express arbitrary SPL, and the permission layer still sees the indexes they name,
+but the guard's independent check was absent on that path. **GUARD-01 closed it** —
+they now route through `admitSearch`, so the exception no longer exists and every
+executed search in this module has passed the guard. See
+[docs/BACKLOG.md](../BACKLOG.md) for the record.
 
 ---
 

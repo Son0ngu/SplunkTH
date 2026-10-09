@@ -115,19 +115,22 @@ error**" and that `HuntOrchestrator.execute()` is "the only constructor of a
 `GuardedSearch` in the layer", re-checking `decision.status` "rather than trusting
 a caller's claim that the guard was consulted." Neither holds:
 
-- **Five call sites construct a `GuardedSearch` now**, not one. Four take the
-  status from a real `QueryGuard.evaluate` call; `tools/register-threat-hunting-tools.ts`
-  does not, at three sites, and passes the literal `"ALLOW"`.
+- **Five call sites construct a `GuardedSearch` now**, not one. All five take the
+  status from a real `QueryGuard.evaluate` call — `tools/register-threat-hunting-tools.ts`
+  was the exception, at three sites passing the literal `"ALLOW"`, until **GUARD-01**
+  routed it through `admitSearch`.
 - **`guardedSearch` does not re-check anything.** It is
   `return { spl, budget, guardStatus }` — a record, not a verification. The type
   prevents *expressing a refusal*; it cannot prevent *asserting an approval*, and
-  asserting one compiles.
+  asserting one compiles. GUARD-01 fixed the three sites that asserted one; the
+  type-level weakness it exposed is unchanged.
 - So the property that holds is narrower and still worth having: **no refused
-  query can reach the wire.** The property that does not hold is the stronger one
-  this document claimed — that no unguarded query can either.
+  query can reach the wire.** The stronger property — that no unguarded query can
+  either — is now true of every call site in the repository, but by test and review
+  at each site rather than by the compiler.
 
-The `BoundedQuery` half is unaffected, because the transport's own composed
-queries route through `QueryGuard` before `boundedQuery` is called. The gap is on
+The `BoundedQuery` half was never affected, because the transport's own composed
+queries route through `QueryGuard` before `boundedQuery` is called. The gap was on
 the model-facing tool path; it is recorded as **GUARD-01** in
 [docs/BACKLOG.md](../BACKLOG.md).
 

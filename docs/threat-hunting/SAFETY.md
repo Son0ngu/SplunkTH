@@ -20,17 +20,18 @@ the status from a real `QueryGuard.evaluate` call and throws on `DENY` (§16).
 The model cannot express arbitrary SPL: no tool takes a query string, and a `DENY`
 on the pipeline path is a thrown error rather than a hint the caller may ignore.
 
-**The claim this section previously made and no longer can.** It said
+**The claim this section previously made and no longer could.** It said
 `HuntOrchestrator.execute` is the only constructor of a `GuardedSearch`, that "the
 model cannot express an unguarded search", and that "there is no model-facing
-search tool." All three are now false: there are five constructors, three
-model-facing tools do run searches, and those three mark their own query `"ALLOW"`
-without calling `QueryGuard.evaluate` — the guard's independent check is absent on
-that path, and the module has no tests. What survives is narrower: the tools take
-structured parameters, so no arbitrary SPL can be expressed, and the permission
-layer still sees the indexes they name. That is a missing **second** control, not an
-open door — but it is a missing control, and it is recorded as **GUARD-01** in
-[docs/BACKLOG.md](../BACKLOG.md).
+search tool." The first two were false: there are five constructors, and three
+model-facing tools do run searches. For a time those three marked their own query
+`"ALLOW"` without calling `QueryGuard.evaluate`, so the guard's independent check was
+absent on that path, and the module had no tests. **GUARD-01 fixed that** — the three
+tools now evaluate the guard through `admitSearch` and refuse on `DENY`, and the
+module has its first 13 tests. What never changed is the narrower claim the third
+sentence got wrong by phrasing: the tools take structured parameters, so no arbitrary
+SPL can be expressed, and the permission layer still sees the indexes they name.
+The record is in [docs/BACKLOG.md](../BACKLOG.md).
 
 ### 2. "The behaviour is present in this enterprise"
 

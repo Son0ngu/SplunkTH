@@ -41,14 +41,16 @@ model-facing capability." Two separate mechanisms enforce that:
 **One qualification, recorded because this section previously stated the stronger
 version and it is not true.** It said `GuardedSearch`'s constructor was the
 orchestrator's `execute` alone, so "a query cannot reach this provider without
-having passed `QueryGuard`". There are five constructors now, and the three search
-tools above are not among the four that evaluate the guard: they mark their own
-query `"ALLOW"` and that status is passed to the transport unchanged. So the first
-mechanism above holds for the pipeline and not for the model-facing tools — see
-**GUARD-01** in [docs/BACKLOG.md](../BACKLOG.md) and "Where the guard sits" in
-[ARCHITECTURE.md](ARCHITECTURE.md). The second mechanism is unaffected: the
-containment that stops arbitrary SPL being expressed is intact, which is why this is
-a missing second control rather than §8 being violated.
+having passed `QueryGuard`". There are five constructors now, and for a time the
+three search tools above were not among the four that evaluated the guard: they
+marked their own query `"ALLOW"` and that status was passed to the transport
+unchanged. **GUARD-01 fixed that** — the three tools now route through `admitSearch`,
+which calls `QueryGuard.evaluate` and refuses on `DENY`, so the first mechanism above
+holds for the pipeline and the model-facing tools alike. See
+[docs/BACKLOG.md](../BACKLOG.md) and "Where the guard sits" in
+[ARCHITECTURE.md](ARCHITECTURE.md). The second mechanism was never affected: the
+containment that stops arbitrary SPL being expressed is intact, which is why this
+was a missing second control rather than §8 being violated.
 
 The guard is outside the LLM — §16 requires that, and a structural guarantee is
 worth more than a prompt that says "please write efficient SPL".
@@ -171,8 +173,11 @@ Two properties of this plane that the adapter had to earn rather than inherit:
 throws on `"DENY"`, but it accepts `"ALLOW"` as a bare literal with nothing tying
 it to a guard decision — so a caller can mark a query `ALLOW` without any guard
 having looked at it, and it compiles. That is what
-`tools/register-threat-hunting-tools.ts` does at three sites. The *type* prevents
-expressing a refusal; it does not prevent asserting an approval. See **GUARD-01** in
+`tools/register-threat-hunting-tools.ts` did at three sites. The *type* prevents
+expressing a refusal; it does not prevent asserting an approval. **GUARD-01 fixed
+those three sites** — they now evaluate the guard before constructing the search —
+but the type-level weakness it exposed is unchanged: the discipline is enforced by
+test and review at each call site, not by the compiler. See
 [docs/BACKLOG.md](../BACKLOG.md).
 
 ### Live status

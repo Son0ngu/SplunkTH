@@ -200,25 +200,37 @@ sites, and they are not equivalent:
 | `autonomy/hunt-controller.ts` | `QueryGuard.evaluate`; a `DENY` ends the action unexecuted |
 | `baseline/estate-profiler.ts` | `QueryGuard.evaluate` |
 | `splunk/mcp/splunk-mcp-client.ts` | `QueryGuard.evaluate` on the queries the transport composes itself |
-| **`tools/register-threat-hunting-tools.ts` (3 sites)** | **an asserted `"ALLOW"` literal — the guard is never consulted** |
+| `tools/register-threat-hunting-tools.ts` (3 sites) | `QueryGuard.evaluate`, through `admitSearch` — **fixed by GUARD-01**. Until then this row read "an asserted `"ALLOW"` literal — the guard is never consulted" |
 
-The last row is a **gap, not a design.** `estimate_search`, `run_aggregate_search`
-and `run_evidence_search` build SPL from their typed inputs and hand it to the
-provider marked `ALLOW` without evaluating the guard; `SplunkMCPProvider` passes
-that status through to `boundedQuery` unchanged, so no guard evaluation happens on
-that path at all. The module also has **no test coverage** — nothing in `tests/`
-imports it — which is how the gap survived. Its own header still asserts the
-property it lacks, and two comments sit directly above unguarded calls claiming the
-opposite ([`register-threat-hunting-tools.ts:273`](../src/threat-hunting/tools/register-threat-hunting-tools.ts)
+The last row was a **gap, not a design**, and it is now **fixed (GUARD-01)**.
+`estimate_search`, `run_aggregate_search` and `run_evidence_search` built SPL from
+their typed inputs and handed it to the provider marked `ALLOW` without evaluating
+the guard; `SplunkMCPProvider` passes that status through to `boundedQuery`
+unchanged, so no guard evaluation happened on that path at all. The module also had
+**no test coverage** — nothing in `tests/` imported it — which is how the gap
+survived. Its own header asserted the property it lacked, and two comments sat
+directly above unguarded calls claiming the opposite
+([`register-threat-hunting-tools.ts:273`](../src/threat-hunting/tools/register-threat-hunting-tools.ts)
 "there is no unguarded path even for costing"; `:389` "so the GUARD can see it").
 
-What still holds, and is why this is a defence-in-depth gap rather than an open
+What still holds, and is why this was a defence-in-depth gap rather than an open
 door: these tools cannot express arbitrary SPL, so this is not §17's
 `splunk_search(spl)` by another name. The permission layer does see the scope —
 `deriveFacts` declares the `splunk-search` resource with the indexes the caller
-named — so policy is the control that remains on this path. What is missing is the
-*second*, independent control: a caller-supplied `index=*` reaches the provider
-without the guard refusing it. It is recorded here rather than fixed here; see
+named — so policy was the control that remained on this path. What was missing was
+the *second*, independent control: a caller-supplied `index=*` reached the provider
+without the guard refusing it.
+
+**GUARD-01 closed it.** All three tools now compose their SPL and hand it to
+`admitSearch`, which calls `QueryGuard.evaluate` and throws `GuardedQueryRefused`
+on `DENY` — before a `GuardedSearch` exists, so a refused query still cannot be
+expressed as an executable search. The fix also closed two holes the finding had
+not named: an empty `indexes` list composed `search index=`, which the guard's
+`all-indexes-not-allowed` check does not catch because the term is present and
+merely empty; and `run_evidence_search` silently clamped an over-budget raw
+request while a comment claimed the guard would refuse it. The module now has its
+first tests — 13 of them, including a source scan that asserts `guardedSearch(`
+appears exactly once and only after an `.evaluate(` call. The record is in
 [docs/BACKLOG.md](../BACKLOG.md).
 
 The model-facing surface (§17) has **no** `splunk_search(spl)` and **no**

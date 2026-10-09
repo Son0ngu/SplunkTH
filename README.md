@@ -16,14 +16,15 @@
 > publishing** a rule. TH7 CLOSED — autonomous model orchestration (TH7A–TH7D).
 > TH6C remains CLOSED — knowledge / evidence reconciliation.
 > **Checkpoints:** `v0.3.0-threat-hunting-core`, `v0.4.0-det-01`.
-> **Next work:** GUARD-01, then LIVE-01 and LIVE-02 — see
-> [docs/BACKLOG.md](docs/BACKLOG.md). GUARD-01 is a **code** gap found while
-> checking documentation: the model-facing tool module builds searches marked
-> `ALLOW` without consulting `QueryGuard`, and has no tests. It is the only
-> outstanding item that does not need a live environment. LIVE-01 and LIVE-02 are
-> live verification of adapters that already exist and are offline-tested; neither
-> can be closed in an environment with no Splunk and no NotebookLM.
-> **Frozen state:** 940/940 offline tests, 0 fail, **and `npm run typecheck`
+> **Next work:** LIVE-01, LIVE-02 — see
+> [docs/BACKLOG.md](docs/BACKLOG.md). Both are live verification of adapters
+> that already exist and are offline-tested; neither can be closed in an
+> environment with no Splunk and no NotebookLM.
+> **GUARD-01** — the model-facing tool module built searches marked `ALLOW`
+> without consulting `QueryGuard`, and had no tests — was found while repairing
+> these docs and has been **fixed**, with the module's first tests (13 of them).
+> See [docs/BACKLOG.md](docs/BACKLOG.md) for the record.
+> **Frozen state:** 953/953 offline tests, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
 > rather than type-checks. All four are fixed: three unsafe
@@ -33,6 +34,9 @@
 > It was run again after PEAK-02 and exits 0 with no diagnostics — the new
 > `baseline/` modules and their four test files were written against the frozen
 > contracts and type-check without a single cast or widening.
+> It exits 0 again after GUARD-01, whose fix touches `src/` for the first time
+> since PEAK-02. The count moved 940 → 953: the thirteen tests the model-facing
+> tool module had never had.
 >
 > **No live environment of any kind has been verified.** The Splunk MCP provider, the NotebookLM
 > knowledge adapter and the DeepSeek provider are all implemented and offline-tested, but none has
@@ -103,7 +107,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 940 offline tests, no network, no credentials
+npm test               # 953 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -162,7 +166,7 @@ the Splunk and NotebookLM integrations are not live-verified.**
 | `TelemetryMapper` | **working** | Discover what data actually exists and how it is shaped |
 | `QueryPlanner` | **working** | Map behaviors onto candidate data sources |
 | `SplOptimizer` | **working** | Rewrite SPL for cost and correctness |
-| `QueryGuard` | **working, with one gap** | Enforce safety policy before execution — on every search the pipeline runs. The model-facing tool module does **not** consult it; see GUARD-01 in [docs/BACKLOG.md](docs/BACKLOG.md) |
+| `QueryGuard` | **working** | Enforce safety policy before execution — on every search, the pipeline's and the model-facing tools' alike. It was not consulted by the tool module until GUARD-01 was fixed |
 | `SplunkProvider` | **working (offline)** | Execute searches and normalize results — MCP adapter not live-verified |
 | `ResultReducer` | **working** | Reduce raw results before they reach the model |
 | `EvidenceAnalyzer` | **working** | Decide whether evidence confirms, refutes, or is inconclusive |
@@ -300,7 +304,7 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 940 tests
+tests/            Offline test suite (node:test), 953 tests
 scripts/          Opt-in live provider smoke test
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs

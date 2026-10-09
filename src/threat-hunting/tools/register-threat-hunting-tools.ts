@@ -18,6 +18,16 @@
  * hunt runs still passes the guard on the way out (§17's "any SPL executed
  * internally must have passed QueryGuard").
  *
+ * THE SAME RULE APPLIES TO THE THREE SEARCH TOOLS, and it is enforced here
+ * rather than assumed. `estimate_search`, `run_aggregate_search` and
+ * `run_evidence_search` compose SPL from their typed inputs, and each hands it
+ * to `admitSearch()` — which calls `QueryGuard.evaluate` and refuses on `DENY`
+ * before a `GuardedSearch` exists. This file previously passed the literal
+ * `"ALLOW"` at all three sites without consulting the guard at all, which is
+ * what GUARD-01 in docs/BACKLOG.md records; the comments claiming otherwise
+ * were the reason it went unnoticed. `admitSearch` is now the only place in
+ * this file that calls `guardedSearch`, and a test asserts that.
+ *
  * §18: permissions. Each tool declares a `splunk-search` resource fact — the
  * generic-core extension added for exactly this — and the operation determines
  * the policy:
@@ -39,17 +49,36 @@ import type {
   RequestedResourceAccess,
   SplunkSearchOperation,
 } from "../../types/permission.ts"
-import type { QueryBudget } from "../types/query.ts"
+import type {
+  GuardDecision,
+  QueryBudget,
+  QueryIntent,
+  SPLCandidate,
+  SearchStage,
+} from "../types/query.ts"
 import type { ThreatInput, ThreatInputKind } from "../types/threat.ts"
+import type { SplunkEnvironmentProfile } from "../types/telemetry.ts"
 import type { KnowledgeProvider } from "../knowledge/knowledge-provider.ts"
-import type { SplunkProvider } from "../splunk/splunk-provider.ts"
+import type { GuardedSearch, SplunkProvider } from "../splunk/splunk-provider.ts"
 import { HuntOrchestrator, DEFAULT_HUNT_BUDGET } from "../hunt-orchestrator.ts"
 import { guardedSearch } from "../splunk/splunk-provider.ts"
+import { QueryGuard } from "../planning/query-guard.ts"
+import { userFact } from "../types/provenance.ts"
 
 export interface ThreatHuntingToolDeps {
   knowledge: KnowledgeProvider
   splunk: SplunkProvider
   budget?: QueryBudget
+  /**
+   * The environment the guard judges a composed query against.
+   *
+   * Optional, and its absence is not a claim: `emptyEnvironment()` below is the
+   * "nothing is known" profile, which asserts no index exists and no guideline
+   * applies. A caller that has profiled the estate should pass the real one.
+   */
+  environment?: SplunkEnvironmentProfile
+  /** Injected for tests. Stateless, so a default instance is safe. */
+  guard?: QueryGuard
 }
 
 /**
@@ -266,16 +295,24 @@ function estimateSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
     },
     run: async (input) => {
       const value = asRecord(input)
-      const indexes = stringArray(value["indexes"], [])
+      const indexes = requireIndexes("estimate_search", stringArray(value["indexes"], []))
       const sourcetypes = stringArray(value["sourcetypes"], [])
       const lookbackSeconds = numberOr(value["lookbackSeconds"], 3600)
-      // The estimate is asked of the provider through the SAME guarded shape
-      // every other search uses — there is no unguarded path even for costing.
       const spl = `search index=${indexes.join(" OR index=")}${
         sourcetypes.length > 0 ? ` sourcetype=${sourcetypes[0]}` : ""
       } earliest=-${lookbackSeconds}s | stats count`
+      // Costing is not exempt from admission: an estimate is asked of the
+      // provider through the same guarded shape every other search uses, and a
+      // query the guard refuses is refused here too.
       const estimate = await deps.splunk.estimateSearch(
-        guardedSearch(spl, deps.budget ?? DEFAULT_HUNT_BUDGET, "ALLOW"),
+        admitSearch(deps, {
+          tool: "estimate_search",
+          operation: "metadata",
+          spl,
+          indexes,
+          sourcetypes,
+          lookbackSeconds,
+        }),
       )
       return {
         estimatedRows: estimate.estimatedRows,
@@ -319,7 +356,7 @@ function runAggregateSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
     },
     run: async (input) => {
       const value = asRecord(input)
-      const indexes = stringArray(value["indexes"], [])
+      const indexes = requireIndexes("run_aggregate_search", stringArray(value["indexes"], []))
       const sourcetypes = stringArray(value["sourcetypes"], [])
       const groupBy = stringArray(value["groupBy"], [])
       const lookbackSeconds = numberOr(value["lookbackSeconds"], 3600)
@@ -334,7 +371,15 @@ function runAggregateSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
       }`
 
       const result = await deps.splunk.runAggregateSearch(
-        guardedSearch(spl, deps.budget ?? DEFAULT_HUNT_BUDGET, "ALLOW"),
+        admitSearch(deps, {
+          tool: "run_aggregate_search",
+          operation: "aggregate",
+          spl,
+          indexes,
+          sourcetypes,
+          lookbackSeconds,
+          groupBy,
+        }),
       )
       return {
         totalEvents: result.meta.totalEvents,
@@ -376,7 +421,7 @@ function runEvidenceSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
     },
     run: async (input) => {
       const value = asRecord(input)
-      const indexes = stringArray(value["indexes"], [])
+      const indexes = requireIndexes("run_evidence_search", stringArray(value["indexes"], []))
       const sourcetypes = stringArray(value["sourcetypes"], [])
       const lookbackSeconds = numberOr(value["lookbackSeconds"], 3600)
       const maxEvents = numberOr(value["maxEvents"], 10)
@@ -388,11 +433,21 @@ function runEvidenceSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
       terms.push(`earliest=-${lookbackSeconds}s`)
       // The requested count is expressed in the query so the GUARD can see it
       // and refuse an over-budget request, rather than the provider quietly
-      // clamping and the caller believing it got everything.
+      // clamping and the caller believing it got everything. That is true now:
+      // `admitSearch` evaluates the guard over exactly this SPL, and a request
+      // above `maxRawEvents` is refused while one above `maxEvidenceSamples` is
+      // rewritten down to the cap before it runs.
       const spl = `search ${terms.join(" ")} | head ${maxEvents}`
 
       const result = await deps.splunk.runEvidenceSearch(
-        guardedSearch(spl, deps.budget ?? DEFAULT_HUNT_BUDGET, "ALLOW"),
+        admitSearch(deps, {
+          tool: "run_evidence_search",
+          operation: "evidence",
+          spl,
+          indexes,
+          sourcetypes,
+          lookbackSeconds,
+        }),
       )
       return {
         totalEvents: result.meta.totalEvents,
@@ -677,6 +732,167 @@ function splunkTool(deps: ThreatHuntingToolDeps, spec: SplunkToolSpec): Register
 
 function budgetOr(deps: ThreatHuntingToolDeps): QueryBudget {
   return deps.budget ?? DEFAULT_HUNT_BUDGET
+}
+
+// ── query admission ─────────────────────────────────────────────────────────
+
+/**
+ * The guard is stateless, so one instance serves every call. Injectable through
+ * `deps.guard` for tests that want to observe the evaluation.
+ */
+const DEFAULT_GUARD = new QueryGuard()
+
+/**
+ * The profile composed queries are judged against when the caller supplies none.
+ *
+ * It asserts nothing — no index exists, no sourcetype exists, no guideline
+ * applies — and that is the honest reading rather than a convenient one. The
+ * same choice `HttpSplunkMCPTransport` makes, for the same reason. The guard's
+ * checks that matter here (index scope, time bound, expensive commands,
+ * raw-event volume) read the QUERY rather than the environment, so an empty
+ * profile cannot make a bad query look good; it can only fail to add a
+ * guideline-specific message.
+ */
+function emptyEnvironment(): SplunkEnvironmentProfile {
+  return {
+    indexes: [],
+    sourcetypes: [],
+    fields: [],
+    dataModels: [],
+    guidelines: [],
+    disagreements: [],
+    // Epoch, not "now": this profile was never verified, and saying so is the
+    // point. Nothing in the guard reads it.
+    lastVerifiedAt: new Date(0).toISOString(),
+  }
+}
+
+/** The stage a tool's operation is judged at, so the guard's row and raw checks apply. */
+function stageFor(operation: SplunkSearchOperation): SearchStage {
+  switch (operation) {
+    case "metadata":
+      return "DISCOVERY"
+    case "aggregate":
+      return "AGGREGATION"
+    case "evidence":
+      return "EVIDENCE"
+  }
+}
+
+/**
+ * A query the guard refused.
+ *
+ * Thrown rather than returned as a payload: a refusal must not be mistakable for
+ * a result with no rows. `ToolRuntime` synthesizes an `isError` result from a
+ * thrown tool, which is the signal a refusal deserves — the same shape
+ * `HuntOrchestrator.execute` produces when it throws on `DENY`.
+ */
+export class GuardedQueryRefused extends Error {
+  readonly toolName: string
+  readonly codes: readonly string[]
+
+  constructor(toolName: string, decision: GuardDecision) {
+    const codes = decision.reasons.map((reason) => reason.code)
+    super(
+      `refusing to run \`${toolName}\`: QueryGuard denied the query ` +
+        `(${codes.join(", ") || "no reason given"}). ` +
+        decision.reasons.map((reason) => `${reason.code}: ${reason.message}`).join("; "),
+    )
+    this.name = "GuardedQueryRefused"
+    this.toolName = toolName
+    this.codes = codes
+  }
+}
+
+/**
+ * An index is required, and an empty list is refused here rather than composed.
+ *
+ * `stringArray(value["indexes"], [])` turns a missing or empty `indexes` into
+ * `[]`, and `[].join(" OR index=")` is `""` — so the query would read
+ * `search index= | stats count`, which names no index and therefore searches
+ * every readable one. The guard's `all-indexes-not-allowed` check does not catch
+ * it: the term is present, merely empty. So it is refused before a query exists.
+ */
+function requireIndexes(toolName: string, indexes: readonly string[]): readonly string[] {
+  if (indexes.length === 0) {
+    throw new Error(
+      `\`${toolName}\` requires at least one index: a query with no index term searches every ` +
+        `readable index, which is the operation this surface exists to prevent`,
+    )
+  }
+  return indexes
+}
+
+/**
+ * Admit a composed query through the EXISTING guard, then mint the guarded shape.
+ *
+ * **This is the only place in this file that calls `guardedSearch`**, and a test
+ * asserts that by scanning the source. The pattern is the orchestrator's
+ * `execute`: evaluate, throw on `DENY`, and run the guard's rewrite when there is
+ * one.
+ *
+ * It is deliberately not a second admission boundary. It is `QueryGuard.evaluate`
+ * — the same instance type, the same reasons, the same `DENY` semantics — called
+ * by the code that composed the query, so the query is admitted by the
+ * repository's rule rather than by this file's good intentions.
+ */
+function admitSearch(
+  deps: ThreatHuntingToolDeps,
+  request: {
+    tool: string
+    operation: SplunkSearchOperation
+    spl: string
+    indexes: readonly string[]
+    sourcetypes: readonly string[]
+    lookbackSeconds: number
+    groupBy?: readonly string[]
+  },
+): GuardedSearch {
+  const budget = budgetOr(deps)
+  const id = `tool-${request.tool}`
+  const candidate: SPLCandidate = {
+    id,
+    intentId: id,
+    spl: request.spl,
+    appliedGuidelines: [],
+    usesDataModel: false,
+    rationale: [],
+  }
+  // A tool call has neither a hypothesis nor a telemetry concept, and
+  // `QueryIntent` requires both. The guard reads `stage` and nothing else, so
+  // the placeholders are named rather than dressed up — the same wart the
+  // baseline engine records for `hypothesisId`.
+  const fields = request.groupBy ?? []
+  const intent: QueryIntent = {
+    id,
+    hypothesisId: `tool:${request.tool}`,
+    purpose: `the ${request.tool} tool's ${request.operation} search`,
+    concept: `tool:${request.tool}`,
+    stage: stageFor(request.operation),
+    indexes: request.indexes,
+    ...(request.sourcetypes.length > 0 ? { sourcetypes: request.sourcetypes } : {}),
+    timeRangeSeconds: request.lookbackSeconds,
+    groupBy: fields,
+    // The guard reads neither `groupBy` nor `requiredFields`; they are carried so
+    // the intent is not a lie about what the query reads, not because the guard
+    // consults them.
+    requiredFields: fields,
+    provenance: userFact(`tool:${request.tool}`),
+  }
+
+  const decision = (deps.guard ?? DEFAULT_GUARD).evaluate(
+    candidate,
+    intent,
+    budget,
+    deps.environment ?? emptyEnvironment(),
+  )
+  if (decision.status === "DENY") throw new GuardedQueryRefused(request.tool, decision)
+
+  return guardedSearch(
+    decision.rewrittenSpl ?? request.spl,
+    budget,
+    decision.status === "REWRITE_REQUIRED" ? "REWRITE_REQUIRED" : "ALLOW",
+  )
 }
 
 /** Narrowing helper: the descriptor's `validateInput` receives `unknown`. */

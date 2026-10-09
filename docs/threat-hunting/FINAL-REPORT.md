@@ -1,7 +1,7 @@
 # Threat hunting specialization — final report
 
 > **This is the report as of the TH0–TH6C core, and it is left as written.**
-> It records 162 tests on `splunkth/threat-hunting-core`; the suite is now 940.
+> It records 162 tests on `splunkth/threat-hunting-core`; the suite is now 953.
 > Several statements below — in particular §19's *"Neither adapter is
 > implemented"* and §20's *"Structurally ready; not implemented, and not
 > started"* — were true at this commit and are **not true now**.

@@ -33,15 +33,35 @@ anything else here can do without a live environment is the enterprise testing
 they were built for.
 
 **GUARD-01 was found after that note was written and is the one exception to it** —
-it is code work, not verification, and it was found by reading source while
-checking a documentation claim rather than by running anything. It is not a
-feature: it is a missing control on a path that already exists.
+it was code work, not verification, found by reading source while checking a
+documentation claim rather than by running anything. **It has since been fixed**
+(see the entry below), so LIVE-01 and LIVE-02 are once again the only items that
+are genuinely not started.
 
 ---
 
 ## GUARD-01 — The model-facing tools do not consult `QueryGuard`
 
-**Status: FOUND, NOT FIXED. Recorded the day it was found.**
+**Status: FOUND AND FIXED.** The finding below is kept as it was written, because
+the gap is the record — what it was, why it survived, and what closed it.
+
+**What closed it.** All three search tools now hand their composed SPL to
+`admitSearch()`, which calls `QueryGuard.evaluate` and throws `GuardedQueryRefused`
+on `DENY` before a `GuardedSearch` exists; the guard's rewrite is executed when
+there is one. `admitSearch` is the only place in the module that calls
+`guardedSearch`. Two further holes on the same path were closed with it: an empty
+`indexes` list now composes no query at all (it would have produced `search index=`,
+which the guard's `all-indexes-not-allowed` check does **not** catch, because the
+term is present and merely empty), and a raw-event request above `maxRawEvents` is
+refused rather than silently clamped by the provider.
+
+**The module has tests for the first time** —
+`tests/threat-hunting/threat-hunting-tools.test.ts`, 13 of them. The load-bearing
+ones: a recording guard proves the query the guard judged is the query that ran
+(delete the `evaluate` call and this is the only test that fails); a refusal is
+asserted as `executedSearches.length === 0` rather than as "it threw"; and a source
+scan asserts `guardedSearch(` appears exactly once and only after an `evaluate`
+call, so a future tool cannot reach for the literal `"ALLOW"` again.
 
 *(Named `GUARD-01`, not `GAP-01`: [GAP-REGISTER.md](threat-hunting/GAP-REGISTER.md)
 already uses "gap" for telemetry and bounding gaps in the hunt program, and this is
@@ -97,19 +117,30 @@ promising the guard could drift apart unnoticed. It is also **not wired up in
 `src/`** — nothing calls `createThreatHuntingTools` yet — so the gap is latent
 today and becomes live the moment the tools are registered.
 
-### The fix, when someone takes it
+### The fix, as taken
 
-1. Evaluate `QueryGuard` in `splunkTool`'s `execute` (or in each `run`) and pass
-   the resulting status into `guardedSearch`, honouring `DENY` as a refusal rather
-   than routing around it — the pattern `hunt-controller.ts` already uses.
-2. Add the tests the module has never had, at minimum: an `index=*` request is
-   refused or rewritten; a `DENY` yields no executed search; the permission facts
-   declare the scope the caller actually asked for.
-3. Correct the four comments above so they describe the code again.
+1. ~~Evaluate `QueryGuard` in `splunkTool`'s `execute`~~ — done, but **not** where
+   this entry predicted. The SPL is composed inside each tool's `run`, so
+   `splunkTool` never sees it; admission therefore lives in a helper each `run`
+   calls. `admitSearch` takes the composed SPL, evaluates the guard, throws
+   `GuardedQueryRefused` on `DENY`, and mints the `GuardedSearch` from the
+   decision's rewrite — the same pattern `HuntOrchestrator.execute` uses.
+2. Tests added — 13, including the source scan.
+3. The comments corrected. The file header now states the rule and names GUARD-01
+   rather than asserting a property the code did not have.
 
-**Not done here.** This milestone was documentation repair; changing the guard
-behaviour of a model-facing path is a code change with a security property
-attached, and it should be its own change with its own tests.
+**Two holes on the same path were found while fixing it, and closed with it** —
+neither was in the original finding:
+
+- **An empty `indexes` list composed `search index=`.** `[].join(" OR index=")` is
+  `""`, and the guard's `all-indexes-not-allowed` check does not fire, because the
+  term is present and merely empty. `requireIndexes` now refuses before a query
+  exists.
+- **An over-budget raw-event request was clamped silently.** `run_evidence_search`
+  passed `| head N` with the comment "so the GUARD can see it and refuse an
+  over-budget request" — which was false, and is now true: above `maxRawEvents` it
+  is refused, and between `maxEvidenceSamples` and `maxRawEvents` it is rewritten
+  down to the cap.
 
 ---
 
