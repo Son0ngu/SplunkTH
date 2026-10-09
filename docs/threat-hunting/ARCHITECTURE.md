@@ -8,6 +8,13 @@ unchanged, and no core file was edited to accommodate this domain.
 Everything here runs **offline**. There is no Splunk, no NotebookLM, no API key
 and no enterprise data anywhere in the repository or the test suite.
 
+**Scope.** This document describes the **hypothesis-driven** hunt — the pipeline
+from a threat input to a `DetectionCandidate` — and the layers built around it:
+reconciliation (TH6B/TH6C), the autonomous driver (TH7A–TH7D), the hunting
+program (PEAK-01) and the baseline engine (PEAK-02). PEAK's second hunt type
+does *not* run through the pipeline diagrammed below, and the Layers section
+says why.
+
 ---
 
 ## The loop this exists to close
@@ -37,7 +44,8 @@ DetectionCandidate                        §22
 ## Layers, and what each one may not do
 
 ```
-HuntOrchestrator (hunt-orchestrator.ts)   ← the only stateful driver
+HuntOrchestrator (hunt-orchestrator.ts)   ← drives the pipeline end to end,
+                                            for one hunt
   ↓
 planning/    threat-interpreter · hypothesis-builder · telemetry-mapper
              query-planner · spl-optimizer · query-guard
@@ -56,6 +64,56 @@ layer below it, and only through the contract.** The orchestrator never builds
 SPL. The planner never executes a search. The analyzer never produces SPL — it
 produces a `QueryIntent` and hands it back to the planner (§21). The detection
 builder never reuses the hunt query (§23).
+
+### Beside and above the pipeline
+
+These are not rungs on the ladder above; each one is a peer, and the arrow
+between them and the pipeline points one way.
+
+```
+reconciliation/   engine · ledger · snapshot · types
+                  The knowledge-vs-live verdict for one hunt, resolved by
+                  deterministic code and frozen into an immutable snapshot.
+                  Never merged with either plane, and the model is never asked
+                  which to trust.                    §10  (TH6B / TH6C)
+                  → RECONCILIATION.md · ENVIRONMENT-SNAPSHOT.md
+
+autonomy/         actions · action-validator · allowed-actions · budget
+                  concept-selection · planner · planner-state
+                  planner-ledger · hunt-controller · model/
+                  The state machine that drives the pipeline one turn at a
+                  time. The model proposes an action; the validator and the
+                  allowed-actions matrix decide whether it is admissible.
+                  The model never expands its own action set.
+                                                          (TH7A–TH7D)
+
+program/          gap-register · hunt-program · hunt-report · metrics · store
+                  The layer ABOVE the pipeline, from PEAK's Prepare and Act
+                  phases: the backlog, the gap register, derived metrics and
+                  the stakeholder report. It reads `HuntResult` and
+                  `HuntOutcome` through their contracts and cannot build a
+                  query — enforced by source scan, not by convention.
+                                                          (PEAK-01)
+                  → HUNT-PROGRAM.md
+
+baseline/         types · outlier-ranker · estate-profiler
+                  PEAK's SECOND hunt type. It starts from NO threat and NO
+                  hypothesis: profile the estate, rank which entities depart
+                  from it, and emit LEADS. It is a peer of the pipeline rather
+                  than a rung on it, because the ranking needs the per-entity
+                  cross-tab that `ResultReducer` flattens away — and because a
+                  ranker that read volume would file a finding about the
+                  domain controller on every threat.
+                                                          (PEAK-02)
+                  → BASELINE-HUNT.md
+```
+
+The two hunt types meet at exactly one edge:
+`BaselineOutlier → HuntProgram.proposeFromOutlier() → HuntBacklogItem`. A
+baseline run produces **context**; it becomes evidence only when someone states
+a hypothesis that could be refuted — which is the item's `hypothesisToTest`, and
+it is deliberately the *expected-explanation* one rather than *"this is bad"*.
+PEAK's third hunt type, Model-Assisted Threat Hunts, is **not** built.
 
 ---
 
@@ -133,7 +191,7 @@ query was allowed" is an attributable fact recorded in the query ledger (§27)
 rather than an assumption.
 
 The model-facing surface (§17) has **no** `splunk_search(spl)` and **no**
-`run_any_spl(...)`. There are seven typed tools, and every SPL executed
+`run_any_spl(...)`. There are **eight** typed tools, and every SPL executed
 internally has passed the guard. §18's tool permissions are declared per tool and
 enforced by the core's permission engine, unchanged.
 
@@ -152,8 +210,19 @@ than silent.
 
 ## Status
 
-Milestones TH0–TH6C are complete, offline-tested. The full suite is green and the
-synthetic end-to-end hunt produces a `DetectionCandidate` rather than a query.
+The pipeline itself — TH0–TH6C — is complete and offline-tested. The full suite
+is green and the synthetic end-to-end hunt produces a `DetectionCandidate` rather
+than a query.
+
+The layers around it are built too, and each has its own document:
+
+| Milestone | What it added | Document |
+|---|---|---|
+| TH6B / TH6C | the knowledge-vs-live verdict, frozen per hunt | [RECONCILIATION.md](RECONCILIATION.md) |
+| TH7A–TH7D | the autonomous driver — the model proposes, the validator disposes | [AUTONOMOUS-HUNTING.md](AUTONOMOUS-HUNTING.md) |
+| DET-01 | productionising the candidate detection | [DET-01-COMPLETION.md](../milestones/DET-01-COMPLETION.md) |
+| PEAK-01 | the program layer *above* the pipeline | [HUNT-PROGRAM.md](HUNT-PROGRAM.md) |
+| PEAK-02 | the second hunt type — baseline / EDA, no hypothesis | [BASELINE-HUNT.md](BASELINE-HUNT.md) |
 
 The two planes — knowledge ([KNOWLEDGE-PLANE.md](KNOWLEDGE-PLANE.md)) and
 evidence ([EVIDENCE-PLANE.md](EVIDENCE-PLANE.md)) — are held against one another
