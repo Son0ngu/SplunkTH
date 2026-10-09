@@ -86,6 +86,20 @@ import type {
   HuntSource,
 } from "../types/program.ts"
 
+/**
+ * PEAK-02's result, as a TYPE ONLY.
+ *
+ * The program layer must not be able to build a query, which is why
+ * `program-boundary.test.ts` forbids it from reaching `query-guard`,
+ * `spl-optimizer` and `telemetry-mapper`. `baseline/types.ts` is a different
+ * kind of module — interfaces and one string union, importing nothing but other
+ * types — so learning its shape adds no capability. A type-only import is what
+ * makes that structural rather than a promise: the baseline ENGINE, which does
+ * build queries, stays on the other side of the boundary and the caller passes
+ * its result in.
+ */
+import type { BaselineRun } from "../baseline/types.ts"
+
 // ── the runner contracts, narrowed ──────────────────────────────────────────
 
 /**
@@ -551,6 +565,67 @@ export class HuntProgram {
       status: "proposed",
       rationale:
         `proposed from gap \`${gap.id}\` (${gap.kind}), seen in ${hunts} hunt${hunts === 1 ? "" : "s"}: ${gap.detail}`,
+      createdBy: author,
+    })
+  }
+
+  // ── PEAK-02: baseline / EDA ───────────────────────────────────────────────
+
+  /**
+   * PEAK's second arrow, in the same place and for the same reason.
+   *
+   * A baseline run produces LEADS. A lead is not a hunt, and the difference is
+   * the whole point of this method: what turns one into the other is the
+   * HYPOTHESIS, which this writes and the ranker could not.
+   *
+   * `AUTONOMOUS-HUNTING.md` §3 says a quantity the environment produces about
+   * itself is CONTEXT, and becomes evidence only when a hypothesis predicted
+   * something specific about it before it was measured. That is honoured here
+   * structurally rather than by convention — an outlier is context, and the item
+   * carries a claim about it that a hunt could refute. Nothing in this layer
+   * treats an outlier as a finding, and the ranker has no notion of suspicion it
+   * could hand over even if it wanted to.
+   *
+   * The hypothesis is deliberately the EXPECTED-EXPLANATION one. An EDA ranker
+   * cannot tell benign from malicious — on a real estate it will happily put a
+   * software-deployment host at the top — so the claim it can honestly put in
+   * doubt is "this is ordinary for its role", not "this is bad". A hunt that
+   * fails to establish it has learned something; a hunt handed "this is bad"
+   * would be a hunt handed the answer it was supposed to test.
+   *
+   * Refuses an entity that was not ranked, exactly as `proposeFromGap` refuses a
+   * gap that is not in the register. A hunt proposed from an outlier nobody
+   * ranked would name a finding nobody made.
+   */
+  proposeFromOutlier(run: BaselineRun, entity: string, author: string): HuntBacklogItem {
+    const outlier = run.outliers.find((candidate) => candidate.entity === entity)
+    if (outlier === undefined) {
+      throw new Error(
+        `no outlier \`${entity}\` in baseline run \`${run.id}\` — a hunt proposed from an entity the ranker did ` +
+          "not return would name a finding nobody made",
+      )
+    }
+
+    const concept = run.request.concept
+    const unseen = outlier.exclusiveValues.length
+
+    return this.addBacklogItem({
+      objective: `determine whether the activity confined to \`${entity}\` is expected on this estate`,
+      source: "baseline-outlier",
+      // NOT derived from the score. `proposeFromGap` reads a recurrence count,
+      // which no single hunt could have produced; a baseline run has no such
+      // history, and inventing a priority from `exclusiveShare` would dress a
+      // lead up as a finding — the exact move §3 forbids.
+      priority: "medium",
+      requiredConcepts: [concept],
+      hypothesisToTest:
+        `the ${outlier.valueField} values seen only on \`${entity}\` are expected for its role in this estate, ` +
+        "so a hunt over them finds no behaviour the estate does not already account for",
+      status: "proposed",
+      rationale:
+        `proposed from baseline outlier \`${entity}\` in run \`${run.id}\` — ` +
+        `${unseen} of ${outlier.distinctValues} \`${outlier.valueField}\` values unseen on any other ` +
+        `\`${outlier.entityField}\` (exclusiveShare ${outlier.exclusiveShare}): ${outlier.reason}`,
       createdBy: author,
     })
   }
