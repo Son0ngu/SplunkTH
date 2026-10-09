@@ -28,16 +28,30 @@ interface SplunkProvider {
 §8 is explicit: "Do NOT implement a generic `search(spl: string)` as the
 model-facing capability." Two separate mechanisms enforce that:
 
-1. **`GuardedSearch` is the only search input type**, and the orchestrator's
-   `execute` is its only constructor. It throws on a `DENY` decision rather than
+1. **`GuardedSearch` is the only search input type.** It carries a `guardStatus`
+   that does not admit `"DENY"`, so a refused query cannot be expressed as an
+   executable search; the pipeline's constructor throws on `DENY` rather than
    passing the query through.
-2. **The model-facing surface has no search tool at all.** §17's seven typed tools
-   do not include `splunk_search` or `run_any_spl`.
+2. **No tool accepts SPL.** §17's eight typed tools do not include `splunk_search`
+   or `run_any_spl`, and no field in any of them takes a query string. Three of
+   them *do* run searches — `estimate_search`, `run_aggregate_search`,
+   `run_evidence_search` — but from structured parameters, so the caller supplies
+   intent rather than syntax.
 
-So a query cannot reach this provider without having passed `QueryGuard` (§16),
-and the model cannot express one in the first place. The guard is outside the
-LLM — §16 requires that, and a structural guarantee is worth more than a
-prompt that says "please write efficient SPL".
+**One qualification, recorded because this section previously stated the stronger
+version and it is not true.** It said `GuardedSearch`'s constructor was the
+orchestrator's `execute` alone, so "a query cannot reach this provider without
+having passed `QueryGuard`". There are five constructors now, and the three search
+tools above are not among the four that evaluate the guard: they mark their own
+query `"ALLOW"` and that status is passed to the transport unchanged. So the first
+mechanism above holds for the pipeline and not for the model-facing tools — see
+**GUARD-01** in [docs/BACKLOG.md](../BACKLOG.md) and "Where the guard sits" in
+[ARCHITECTURE.md](ARCHITECTURE.md). The second mechanism is unaffected: the
+containment that stops arbitrary SPL being expressed is intact, which is why this is
+a missing second control rather than §8 being violated.
+
+The guard is outside the LLM — §16 requires that, and a structural guarantee is
+worth more than a prompt that says "please write efficient SPL".
 
 `runSearch` and `runEvidenceSearch` are separate because they are bounded
 differently: an aggregation returns counts, and an evidence search returns raw
@@ -146,10 +160,20 @@ integration, and the failure model.
 Two properties of this plane that the adapter had to earn rather than inherit:
 
 - **The guard is upstream of the adapter, not inside it.** A live query reaches
-  the transport only inside a `BoundedQuery`, whose sole constructor throws on a
-  `DENY`. Unguarded execution is a compile error.
+  the transport only inside a `BoundedQuery`, and `boundedQuery` — its sole
+  constructor — throws on a `DENY`. So a query the guard *refused* cannot be
+  carried to the wire.
 - **Budget beats capability.** The transport receives the *harness's* bounds. If
   the server would accept a larger query, the harness still refuses it (§5).
+
+**The qualification, because this section previously claimed more.** It said
+"unguarded execution is a compile error." It is not. `BoundedQuery`'s constructor
+throws on `"DENY"`, but it accepts `"ALLOW"` as a bare literal with nothing tying
+it to a guard decision — so a caller can mark a query `ALLOW` without any guard
+having looked at it, and it compiles. That is what
+`tools/register-threat-hunting-tools.ts` does at three sites. The *type* prevents
+expressing a refusal; it does not prevent asserting an approval. See **GUARD-01** in
+[docs/BACKLOG.md](../BACKLOG.md).
 
 ### Live status
 

@@ -159,5 +159,7 @@ mutations were applied in a scratch copy, never against the live tree.
 - **No live Splunk. No live NotebookLM. No live model call.** Every provider in
   every DET-01 test is a fake.
 - **No rule has been published**, and no route to publishing one exists.
-- The suite is green on the working tree; the work is **not committed**, so the
-  number is not a frozen tag's.
+- The suite was green on the working tree when the milestone record was written.
+  The work has since been committed and tagged **`v0.4.0-det-01`**, so the
+  648/648 figure now belongs to a frozen tag. See the addendum in
+  [the milestone record](milestones/DET-01-COMPLETION.md).

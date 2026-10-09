@@ -11,11 +11,18 @@
 > hypothesis**), a new engine beside the frozen pipeline.
 > PEAK-01 DELIVERED — the hunt program layer
 > (backlog · gap register · metrics · report), a layer **above** the frozen
-> pipeline. TH7 CLOSED — autonomous model orchestration (TH7A–TH7D). TH6C
-> remains CLOSED — knowledge / evidence reconciliation.
-> **Current checkpoint:** `v0.3.0-threat-hunting-core`.
-> **Next work:** LIVE-01, LIVE-02, DET-01 — see
-> [docs/BACKLOG.md](docs/BACKLOG.md).
+> pipeline. DET-01 DELIVERED — the detection engineering pipeline (inert IR →
+> compile → validate → backtest → proposal → human decision), with **no route to
+> publishing** a rule. TH7 CLOSED — autonomous model orchestration (TH7A–TH7D).
+> TH6C remains CLOSED — knowledge / evidence reconciliation.
+> **Checkpoints:** `v0.3.0-threat-hunting-core`, `v0.4.0-det-01`.
+> **Next work:** GUARD-01, then LIVE-01 and LIVE-02 — see
+> [docs/BACKLOG.md](docs/BACKLOG.md). GUARD-01 is a **code** gap found while
+> checking documentation: the model-facing tool module builds searches marked
+> `ALLOW` without consulting `QueryGuard`, and has no tests. It is the only
+> outstanding item that does not need a live environment. LIVE-01 and LIVE-02 are
+> live verification of adapters that already exist and are offline-tested; neither
+> can be closed in an environment with no Splunk and no NotebookLM.
 > **Frozen state:** 940/940 offline tests, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
@@ -51,7 +58,7 @@ modifications to the loop.
 
 ---
 
-## Planned pipeline
+## The pipeline
 
 ```
 Threat idea / PoC / CVE / TI
@@ -80,8 +87,10 @@ Threat idea / PoC / CVE / TI
   validation
 ```
 
-Each stage is planned work. The refinement loop is the part that distinguishes hunting from
-one-shot query generation: a hypothesis is iterated against what the telemetry actually contains.
+Every stage is implemented and offline-tested (TH0–TH6C); the final `validation` step is
+DET-01's backtest-and-proposal pipeline, which stops at a human decision. The refinement loop is
+the part that distinguishes hunting from one-shot query generation: a hypothesis is iterated
+against what the telemetry actually contains.
 
 ---
 
@@ -142,8 +151,8 @@ Tools: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`.
 
 ### SplunkTH specialization
 
-Implemented across TH0–TH6C. **Offline-tested; the Splunk and NotebookLM
-integrations are not live-verified.**
+Implemented across TH0–TH6C, TH7, DET-01, PEAK-01 and PEAK-02. **Offline-tested;
+the Splunk and NotebookLM integrations are not live-verified.**
 
 | Component | Status | Responsibility |
 |---|---|---|
@@ -153,13 +162,24 @@ integrations are not live-verified.**
 | `TelemetryMapper` | **working** | Discover what data actually exists and how it is shaped |
 | `QueryPlanner` | **working** | Map behaviors onto candidate data sources |
 | `SplOptimizer` | **working** | Rewrite SPL for cost and correctness |
-| `QueryGuard` | **working** | Enforce safety policy on every search before execution |
+| `QueryGuard` | **working, with one gap** | Enforce safety policy before execution — on every search the pipeline runs. The model-facing tool module does **not** consult it; see GUARD-01 in [docs/BACKLOG.md](docs/BACKLOG.md) |
 | `SplunkProvider` | **working (offline)** | Execute searches and normalize results — MCP adapter not live-verified |
 | `ResultReducer` | **working** | Reduce raw results before they reach the model |
 | `EvidenceAnalyzer` | **working** | Decide whether evidence confirms, refutes, or is inconclusive |
 | `ReconciliationEngine` | **working** | Resolve knowledge vs. live per subject; one authority, no model |
 | `DetectionBuilder` | **working** | Emit a candidate detection rule |
-| `DetectionValidator` | **not started** | Test the rule against known-good and known-bad data (TH7/Det-01) |
+| `DetectionValidator` | **working (offline)** | Test the rule against known-good and known-bad data (DET-01) |
+
+Built after TH6C, each with its own document:
+
+| Component | Status | Responsibility |
+|---|---|---|
+| `HuntController` + planner | **working (offline)** | Drive the pipeline one turn at a time; the model proposes, the validator disposes (TH7) |
+| `DetectionCompiler` / `DetectionIR` | **working (offline)** | Compile a candidate into an inert IR — no index, no schedule, no destination |
+| `BacktestEngine` + `classifyBacktest` | **working (offline)** | Run a guarded backtest in a proven-disjoint window; **four** answers, not three-plus-exception |
+| `ReviewDecision` / `ApprovedDetection` | **working (offline), unexercised** | The human edge. `ApprovedDetection` has no field to publish *to*, and nothing in `src/` calls it |
+| `HuntProgram` | **working (offline)** | The layer **above** the pipeline: backlog, gap register, metrics, report (PEAK-01) |
+| `EstateProfiler` / `rankOutliers` | **working (offline)** | PEAK's second hunt type — profile the estate, rank what is unusual, **no hypothesis** (PEAK-02) |
 
 ### Runtime flow (generic harness)
 
@@ -278,13 +298,14 @@ src/
   tools/          Read, Write, Edit, Glob, Grep, Bash
   cli/            The only terminal-facing code
   util/           glob, walk, secret redaction
-  threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation, program, baseline
+  threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
+                  autonomy, program, baseline
 tests/            Offline test suite (node:test), 940 tests
 scripts/          Opt-in live provider smoke test
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs
 docs/milestones/  Frozen milestone checkpoints (TH6C-RECONCILIATION.md)
-docs/BACKLOG.md   Not-started work — LIVE-01, LIVE-02, DET-01 (TH7, PEAK-01 and PEAK-02 delivered)
+docs/BACKLOG.md   Not-started work — LIVE-01, LIVE-02 (TH7, DET-01, PEAK-01 and PEAK-02 delivered)
 ```
 
 `design/` documents describe the generic harness layer: goals, architecture, message model, agent
@@ -303,10 +324,11 @@ the design and why.
 | 2 | Splunk specialization design | **complete** |
 | 3 | Splunk tooling and query layer | **TH0–TH6C complete, offline-tested** |
 | 4 | Threat hunting pipeline | **TH0–TH6C complete, offline-tested** |
-| 5 | Live MCP verification | **not started** — LIVE-01, LIVE-02 |
-| 6 | Autonomous hunt orchestration | **TH7A–TH7D complete, offline-tested** |
+| 5 | Autonomous hunt orchestration | **TH7A–TH7D complete, offline-tested** |
+| 6 | Detection engineering pipeline | **DET-01 complete, offline-tested** — tag `v0.4.0-det-01` |
 | 7 | Hunting program layer (PEAK Prepare/Act) | **PEAK-01 complete, offline-tested** |
 | 8 | Baseline / EDA hunting (PEAK's second hunt type) | **PEAK-02 complete, offline-tested** |
+| 9 | Live MCP verification | **not started** — the client is built and offline-tested (LIVE-01 Phase D); no live run, S0–S9 never executed |
 
 Live verification is deliberately **not** marked complete for anything Splunk- or
 NotebookLM-facing: no server binary, SDK or `.mcp.json` exists in this

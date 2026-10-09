@@ -1,5 +1,23 @@
 # Threat hunting specialization — final report
 
+> **This is the report as of the TH0–TH6C core, and it is left as written.**
+> It records 162 tests on `splunkth/threat-hunting-core`; the suite is now 940.
+> Several statements below — in particular §19's *"Neither adapter is
+> implemented"* and §20's *"Structurally ready; not implemented, and not
+> started"* — were true at this commit and are **not true now**.
+>
+> What has landed since, each with its own document: the Splunk MCP evidence
+> adapter and the NotebookLM knowledge adapter (TH6A/TH6B), the
+> knowledge-vs-live reconciliation (TH6C), autonomous model orchestration (TH7),
+> the detection engineering pipeline (DET-01), the hunt program layer (PEAK-01)
+> and the baseline / EDA engine (PEAK-02). See
+> [ARCHITECTURE.md](ARCHITECTURE.md) for the current picture, and
+> [../IMPLEMENTATION.md](../IMPLEMENTATION.md) for the milestone table.
+>
+> It is kept unedited because a report of what was true at a commit is evidence;
+> a report quietly updated to match today is not. Read the numbers below as
+> **that commit's**, not as the repository's.
+
 Branch: `splunkth/threat-hunting-core` · 5 commits on top of `3e39e11`
 Suite: **162 tests / 21 files / 162 pass / 0 fail** · `tsc --noEmit` clean
 

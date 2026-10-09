@@ -1,5 +1,16 @@
 # DET-01 — Detection engineering architecture
 
+**STATUS, recorded after the fact: this design was built.** DET-01 shipped under
+`src/threat-hunting/detection/` — thirteen files there now, eleven of them new to
+DET-01 — offline-tested, and tagged **`v0.4.0-det-01`**. The record is
+[milestones/DET-01-COMPLETION.md](milestones/DET-01-COMPLETION.md) and the
+reader's guide is [DET-01-IMPLEMENTATION.md](DET-01-IMPLEMENTATION.md).
+
+The blockquote immediately below is this document's own header, written before
+any of it existed, and it is **left as written** — a design that says "no code
+exists" and is then implemented is exactly the kind of claim a reader should be
+able to check against the repository rather than have quietly edited away.
+
 > **Design only. No code exists for anything in this document.**
 >
 > Nothing described here is implemented, tested or verified. Every component

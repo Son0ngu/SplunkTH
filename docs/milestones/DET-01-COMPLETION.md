@@ -3,9 +3,23 @@
 > The milestone checkpoint. Records what exists as of this writing, not what is
 > planned. Where a claim is unverified, it says so.
 
+> **Addendum, recorded after the fact.** Everything below describes the moment
+> this record was written, when the DET-01 work was still untracked. It has since
+> been committed on `splunkth/th7-autonomous-hunt` as `bb39d43`, `81693dc` and
+> `6292524`, and tagged **`v0.4.0-det-01`**, so the 648/648 figure now belongs to
+> a frozen tag rather than a working tree.
+>
+> The body is left **exactly as written** and not edited to match. A checkpoint
+> that quietly rewrites itself is not a checkpoint — read "uncommitted", the
+> `HEAD` row and the working-tree row below as statements about **2026-09-29**,
+> and this addendum as what changed since. The one item in
+> [DET-01-LIMITATIONS.md](../DET-01-LIMITATIONS.md) that this closes, DET-01-01,
+> is marked done there.
+
 ## Status
 
-**COMPLETE — offline-tested, uncommitted.**
+**COMPLETE — offline-tested, uncommitted.** *(as of 2026-09-29 — see the
+addendum above)*
 
 | | |
 |---|---|

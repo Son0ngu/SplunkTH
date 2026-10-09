@@ -281,6 +281,13 @@ could be placed.
   "process.env" tests/` currently returns zero hits, so the repository has no
   such convention yet — TH7's planned `DEEPSEEK_API_KEY` skip would establish it.
 
+**As built (§8):** the convention now exists, and it was TH7 that established it.
+`tests/threat-hunting/model-planner-live.test.ts` reads
+`process.env.DEEPSEEK_API_KEY` and, when it is absent, emits
+`t.diagnostic("SKIPPED: …")` and returns — so the live test reports **SKIPPED** in
+the TAP output rather than passing silently. LIVE-01's own smoke tests have not
+been written against it, because they still have no environment to skip *from*.
+
 ---
 
 ## 6. Unresolved decisions

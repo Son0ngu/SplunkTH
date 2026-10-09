@@ -184,16 +184,47 @@ before it attributes a finding.
 pure function over a candidate plus the environment, and it **exists outside the
 LLM**. The prompt is never trusted to produce efficient SPL.
 
-The structural guarantee is stronger than a policy: `HuntOrchestrator.execute` is
-the only constructor of a `GuardedSearch`, and it throws on `DENY` rather than
-passing the query through. A caller cannot express an unguarded search, so "this
-query was allowed" is an attributable fact recorded in the query ledger (§27)
-rather than an assumption.
+`GuardedSearch` — the only search input type `SplunkProvider` accepts — carries a
+`guardStatus` of `"ALLOW" | "REWRITE_REQUIRED"`, and `"DENY"` is deliberately
+unrepresentable, so a refused query cannot be *expressed* as an executable search.
+The design intent is that every constructor of one obtained that status from a real
+`QueryGuard.evaluate` call.
+
+**This section previously claimed `HuntOrchestrator.execute` was the only such
+constructor. That was true at TH6C and is not true now.** There are five call
+sites, and they are not equivalent:
+
+| Call site | Where the `guardStatus` comes from |
+|---|---|
+| `hunt-orchestrator.ts` | `QueryGuard.evaluate` — throws on `DENY` rather than passing it through |
+| `autonomy/hunt-controller.ts` | `QueryGuard.evaluate`; a `DENY` ends the action unexecuted |
+| `baseline/estate-profiler.ts` | `QueryGuard.evaluate` |
+| `splunk/mcp/splunk-mcp-client.ts` | `QueryGuard.evaluate` on the queries the transport composes itself |
+| **`tools/register-threat-hunting-tools.ts` (3 sites)** | **an asserted `"ALLOW"` literal — the guard is never consulted** |
+
+The last row is a **gap, not a design.** `estimate_search`, `run_aggregate_search`
+and `run_evidence_search` build SPL from their typed inputs and hand it to the
+provider marked `ALLOW` without evaluating the guard; `SplunkMCPProvider` passes
+that status through to `boundedQuery` unchanged, so no guard evaluation happens on
+that path at all. The module also has **no test coverage** — nothing in `tests/`
+imports it — which is how the gap survived. Its own header still asserts the
+property it lacks, and two comments sit directly above unguarded calls claiming the
+opposite ([`register-threat-hunting-tools.ts:273`](../src/threat-hunting/tools/register-threat-hunting-tools.ts)
+"there is no unguarded path even for costing"; `:389` "so the GUARD can see it").
+
+What still holds, and is why this is a defence-in-depth gap rather than an open
+door: these tools cannot express arbitrary SPL, so this is not §17's
+`splunk_search(spl)` by another name. The permission layer does see the scope —
+`deriveFacts` declares the `splunk-search` resource with the indexes the caller
+named — so policy is the control that remains on this path. What is missing is the
+*second*, independent control: a caller-supplied `index=*` reaches the provider
+without the guard refusing it. It is recorded here rather than fixed here; see
+[docs/BACKLOG.md](../BACKLOG.md).
 
 The model-facing surface (§17) has **no** `splunk_search(spl)` and **no**
-`run_any_spl(...)`. There are **eight** typed tools, and every SPL executed
-internally has passed the guard. §18's tool permissions are declared per tool and
-enforced by the core's permission engine, unchanged.
+`run_any_spl(...)`. There are **eight** typed tools, none of which accepts a field
+in which arbitrary SPL could be passed. §18's tool permissions are declared per tool
+and enforced by the core's permission engine, unchanged.
 
 ---
 

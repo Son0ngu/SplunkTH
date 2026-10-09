@@ -133,19 +133,37 @@ What it denies, at minimum:
 Every DENY carries a `remedy` string, because a refusal a caller cannot act on
 just moves the failure.
 
-### The structural guarantee
+### The structural guarantee, and where it stops
 
-`HuntOrchestrator.execute` is the **only** constructor of a `GuardedSearch` in
-the layer, and it **throws** on `DENY` rather than passing the query through:
+`GuardedSearch` carries a `guardStatus`, and `"DENY"` is not a member of it — so a
+refused query cannot be *expressed* as an executable search. `HuntOrchestrator.execute`
+constructs one from a real `QueryGuard.evaluate` call and **throws** on `DENY`
+rather than passing the query through:
 
 ```
 refusing to execute a DENIED query
 ```
 
-A caller cannot express an unguarded search, so "this query was allowed" is an
-attributable fact rather than an assumption — and every executed query records
-its guard decision in the query ledger (§27), asserted in
-`tests/threat-hunting/synthetic-hunt.test.ts`.
+**This section previously said `HuntOrchestrator.execute` was the only constructor
+of a `GuardedSearch`. That was true at TH6C and is not true now.** There are five
+call sites; four take their status from a `QueryGuard.evaluate` call, and one does
+not:
+
+| Call site | Where the `guardStatus` comes from |
+|---|---|
+| `hunt-orchestrator.ts` | `QueryGuard.evaluate` — throws on `DENY` |
+| `autonomy/hunt-controller.ts` | `QueryGuard.evaluate`; a `DENY` ends the action unexecuted |
+| `baseline/estate-profiler.ts` | `QueryGuard.evaluate` |
+| `splunk/mcp/splunk-mcp-client.ts` | `QueryGuard.evaluate`, on the queries the transport composes |
+| **`tools/register-threat-hunting-tools.ts` (3 sites)** | **an asserted `"ALLOW"` literal — the guard is not called** |
+
+So on the four guard-derived paths, "this query was allowed" is an attributable
+fact recorded in the query ledger (§27), asserted in
+`tests/threat-hunting/synthetic-hunt.test.ts`. On the fifth it is not: the three
+search tools in the model-facing module build SPL from typed inputs and mark it
+`ALLOW` themselves, and that status is passed through to the transport unchanged.
+The module has no tests, which is how it survived. Recorded as **GUARD-01** in
+[docs/BACKLOG.md](../BACKLOG.md).
 
 ---
 
@@ -168,15 +186,30 @@ drops rows produces a confident finding resting on a subset nobody counted.
 
 ---
 
-## The seven typed tools (§17, §18)
+## The eight typed tools (§17, §18)
 
 The model-facing surface is `register-threat-hunting-tools.ts`. It contains **no**
-`splunk_search(spl)` and **no** `run_any_spl(...)`. The tools are typed to the
-domain — start a hunt, read an assessment, inspect a candidate — and each
-declares its permission requirement, enforced by the core's permission engine
-unchanged (§18: existing filesystem permission guarantees are not weakened).
+`splunk_search(spl)` and **no** `run_any_spl(...)` — every tool's input schema
+names the thing being asked about, and no field in it accepts SPL. Each declares
+its permission requirement, enforced by the core's permission engine unchanged
+(§18: existing filesystem permission guarantees are not weakened).
 
-Any SPL executed internally has passed `QueryGuard`. There is no other route.
+`knowledge_lookup` · `discover_telemetry` · `profile_fields` · `estimate_search` ·
+`run_aggregate_search` · `run_evidence_search` · `get_existing_detection` ·
+`run_hunt`
+
+`run_hunt` is the eighth, added by TH7. It hands the pipeline to the autonomous
+driver, which remains bounded by the same guard, the same budget and the same
+allowed-action matrix. The surface grew by one **bounded operation**, not by a
+wire primitive: the count changed, the property did not.
+
+Any SPL executed by `run_hunt` — and by every other pipeline path — has passed
+`QueryGuard`. **The three search tools are the exception and are not a route that
+passed it**: they construct the `GuardedSearch` themselves, marked `ALLOW`, without
+calling the guard. They cannot express arbitrary SPL, and the permission layer still
+sees the indexes they name, but the guard's independent check is absent on that path.
+That is **GUARD-01** in [docs/BACKLOG.md](../BACKLOG.md), not a property of this
+design.
 
 ---
 

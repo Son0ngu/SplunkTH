@@ -365,9 +365,11 @@ The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 | TH7B — scripted planner, offline E2E | **complete, offline-tested** | §7, §23 |
 | TH7C — structured model planner adapter | **complete, offline-tested — no live call made** | §3–§11 |
 | TH7D — adversarial, budget, loop, degraded-plane, cancellation closure | **complete, offline-tested** | §13–§36 |
+| DET-01 — detection engineering pipeline (IR → compile → validate → backtest → proposal → human decision) | **complete, offline-tested** | [DET-01-COMPLETION.md](milestones/DET-01-COMPLETION.md) · tag `v0.4.0-det-01` |
 | PEAK-01 — the hunt program layer (backlog, gap register, metrics, report) | **complete, offline-tested** | [HUNT-PROGRAM.md](threat-hunting/HUNT-PROGRAM.md) |
 | PEAK-02 — baseline / EDA hunting | **complete, offline-tested** | [BASELINE-HUNT.md](threat-hunting/BASELINE-HUNT.md) |
-| Live verification against either server | **not started — no server available** | §24, §27 |
+| LIVE-01 Phase D — the MCP HTTP client | **complete, offline-tested** | [LIVE-01-RUNTIME-DECISION.md](LIVE-01-RUNTIME-DECISION.md) §8 — hand-written over Node built-ins, so the zero-dependency invariant survives |
+| Live verification against either server | **not started — no server available** | §24, §27; LIVE-01 S0–S9 never executed |
 
 **M4 is deliberately not marked complete.** The adapter is written against the
 public DeepSeek API contract, verified from the official documentation rather

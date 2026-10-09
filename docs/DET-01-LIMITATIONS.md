@@ -89,11 +89,10 @@ That is a reporting gap, not a correctness one.
 
 ## Backlog
 
-Ordering: **DET-01-01** and **DET-01-02** are the natural next steps for this
-work. **DET-01-03** onward are improvements that need their own justification.
-Nothing here is started.
+Ordering: **DET-01-02** is the natural next step for this work. **DET-01-03**
+onward are improvements that need their own justification. **DET-01-01 is done.**
 
-### DET-01-01 — Commit and tag the DET-01 work
+### ~~DET-01-01 — Commit and tag the DET-01 work~~ — DONE
 
 **Goal:** move the 17 untracked files onto `splunkth/th7-autonomous-hunt` as
 reviewed commits, so the 648/648 figure belongs to a frozen SHA rather than a
@@ -103,8 +102,21 @@ working tree.
 dependency order. Verify the remote SHA with `git ls-remote`, never from the push
 exit code.
 
-**Not a blocker for anything below**, but every claim in the completion record is
-weaker until it is done.
+**Done.** The work is on `splunkth/th7-autonomous-hunt` as three commits, and
+tagged `v0.4.0-det-01`:
+
+| Commit | Subject |
+|---|---|
+| `bb39d43` | `feat: implement the DET-01 detection engineering pipeline` |
+| `81693dc` | `docs: record the DET-01 completion checkpoint` |
+| `6292524` | `docs: add the DET-01 design and review documents` |
+
+The 648/648 figure now belongs to a tagged SHA. The milestone record at
+[milestones/DET-01-COMPLETION.md](milestones/DET-01-COMPLETION.md) was written
+while the work was still untracked and says so in its own status table; it has
+been **amended with a note rather than rewritten**, because it is a record of
+what existed at that moment and rewriting it would destroy the thing that makes
+it checkable.
 
 ### DET-01-02 — The reviewer call site
 

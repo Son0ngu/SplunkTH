@@ -186,7 +186,7 @@ Those are the load-bearing part, so they are stated first and the diagram second
 | `DetectionIR` | `parseDetection` | sole producer; nothing else parses a rule |
 | `DetectionQueryPlan` | `DetectionCompiler` | sole producer; inert |
 | `QueryIntent` / `SPLCandidate` | `QueryPlanner` / `SplOptimizer` | unchanged; the compiler names neither |
-| `GuardedSearch` | `HuntOrchestrator.execute` | sole constructor; unchanged |
+| `GuardedSearch` | `guardedSearch()` | sole constructor; unchanged *(was recorded as `HuntOrchestrator.execute` — see the note below)* |
 | `BoundedQuery` | `boundedQuery()` | sole constructor; unchanged |
 | `GuardDecision` | `QueryGuard.evaluate` | sole producer; unchanged |
 | `BacktestWindow` | `proposeBacktest` | sole constructor; unchanged |
@@ -194,6 +194,17 @@ Those are the load-bearing part, so they are stated first and the diagram second
 The rule this table encodes: **this document adds producers for exactly two
 types, and both are inert.** Everything downstream keeps its existing sole
 constructor, so no new path to execution is opened.
+
+**One row was wrong when this was written, and the error is worth recording.** The
+`GuardedSearch` row named `HuntOrchestrator.execute` as the sole constructor. The
+sole constructor is the function `guardedSearch(spl, budget, guardStatus)` — a plain
+record-builder that checks nothing — and `execute` is one of **five** call sites of
+it, not the only one. It was four of five at the time; the fifth,
+`tools/register-threat-hunting-tools.ts`, passes the literal `"ALLOW"` without
+calling `QueryGuard.evaluate` at all. The compiler design's own conclusion is
+unaffected — it adds no `GuardedSearch` producer, which is the claim this table
+exists to make — but the reason it gave was not the reason that holds. See
+**GUARD-01** in [docs/BACKLOG.md](BACKLOG.md).
 
 ### 2.2 Allowed dependencies for `DetectionCompiler`
 
@@ -611,7 +622,7 @@ Goal 9's list, each with the mechanism rather than the intention:
 |---|---|---|
 | C1 | No raw SPL from the model | I1 holds; `DetectionBuilder` is the only mint, and there is no model in the pipeline |
 | C2 | No compiler execution capability | dependency scan: no provider, no transport, no `fetch` |
-| C3 | No `QueryGuard` bypass | compiler cannot import the guard's consumers; `execute` remains the sole `GuardedSearch` constructor |
+| C3 | No `QueryGuard` bypass **by the compiler** | compiler cannot import the guard's consumers, and it mints no `GuardedSearch` of its own. *(This row previously added "`execute` remains the sole `GuardedSearch` constructor" — it is not; see the note above. The compiler's own containment is unaffected, which is what C3 is about.)* |
 | C4 | No unbounded search | `PlanTimeConstraint.lookbackSeconds` is derived or the plan is refused; absent is never `0` |
 | C5 | No `index=*` generation | `PlanDatasource.index` is a resolved name or the plan is refused; `unscopedIndex` is already a validator refusal |
 | C6 | No fabricated telemetry fields | every field in `filters`/`grouping`/`projection` appears in `telemetry` with a resolved name |

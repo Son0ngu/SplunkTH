@@ -12,11 +12,25 @@ enforced by a mechanism, not by a prompt.
 
 ### 1. "This query is safe to run"
 
-**Enforced by:** `GuardedSearch` is the only search input type; `HuntOrchestrator.execute`
-is its only constructor and throws on `DENY` (§16).
+**Enforced by:** `GuardedSearch` is the only search input type, and `"DENY"` is not
+a member of its `guardStatus` — so a query the guard refused cannot be expressed as
+an executable search. The pipeline's constructor, `HuntOrchestrator.execute`, takes
+the status from a real `QueryGuard.evaluate` call and throws on `DENY` (§16).
 
-The model cannot express an unguarded search, and there is no model-facing search
-tool. A `DENY` is not a hint that the caller may ignore — it is a thrown error.
+The model cannot express arbitrary SPL: no tool takes a query string, and a `DENY`
+on the pipeline path is a thrown error rather than a hint the caller may ignore.
+
+**The claim this section previously made and no longer can.** It said
+`HuntOrchestrator.execute` is the only constructor of a `GuardedSearch`, that "the
+model cannot express an unguarded search", and that "there is no model-facing
+search tool." All three are now false: there are five constructors, three
+model-facing tools do run searches, and those three mark their own query `"ALLOW"`
+without calling `QueryGuard.evaluate` — the guard's independent check is absent on
+that path, and the module has no tests. What survives is narrower: the tools take
+structured parameters, so no arbitrary SPL can be expressed, and the permission
+layer still sees the indexes they name. That is a missing **second** control, not an
+open door — but it is a missing control, and it is recorded as **GUARD-01** in
+[docs/BACKLOG.md](../BACKLOG.md).
 
 ### 2. "The behaviour is present in this enterprise"
 

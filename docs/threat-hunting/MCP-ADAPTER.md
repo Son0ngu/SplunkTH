@@ -88,7 +88,7 @@ it adds a *separate* `profileFieldCoverage()` rather than changing the contract.
 
 ---
 
-## 3. The one boundary that cannot be bypassed (§4, §23)
+## 3. The boundary a refused query cannot cross (§4, §23)
 
 §4 requires the runtime path `QueryIntent → QueryPlanner → SPLOptimizer →
 QueryGuard → SplunkMCPProvider`, with **proof** that a search passed the guard —
@@ -97,19 +97,39 @@ QueryGuard → SplunkMCPProvider`, with **proof** that a search passed the guard
 There are two chained type-level proofs, neither of which a caller can forge by
 accident:
 
-1. **`GuardedSearch`** (in `splunk-provider.ts`) has one constructor. It takes a
-   `GuardDecision` and throws on `DENY`. `runAggregateSearch` and
+1. **`GuardedSearch`** (in `splunk-provider.ts`) has one constructor,
+   `guardedSearch(spl, budget, guardStatus)`. `runAggregateSearch` and
    `runEvidenceSearch` accept nothing else.
-
 2. **`BoundedQuery`** (in `mcp/transport.ts`) likewise. Its sole constructor
    `boundedQuery(spl, bounds, guardStatus, intentId)` throws on `DENY` *and* on
    empty SPL, and it is the only way to produce the type `runBoundedQuery`
    accepts.
 
-So an unguarded execution is a **compile error**, not a code-review question.
-`HuntOrchestrator.execute()` is the only constructor of a `GuardedSearch` in the
-layer, and it re-checks `decision.status` rather than trusting a caller's claim
-that the guard was consulted.
+Both throw on `DENY`, so **a query the guard refused cannot be carried to the
+wire** — `"DENY"` is not a member of either `guardStatus` union, and the
+constructors reject it even where a caller has one in hand.
+
+**What these proofs do not establish, stated because this section previously
+claimed they established more.** It said "an unguarded execution is a **compile
+error**" and that `HuntOrchestrator.execute()` is "the only constructor of a
+`GuardedSearch` in the layer", re-checking `decision.status` "rather than trusting
+a caller's claim that the guard was consulted." Neither holds:
+
+- **Five call sites construct a `GuardedSearch` now**, not one. Four take the
+  status from a real `QueryGuard.evaluate` call; `tools/register-threat-hunting-tools.ts`
+  does not, at three sites, and passes the literal `"ALLOW"`.
+- **`guardedSearch` does not re-check anything.** It is
+  `return { spl, budget, guardStatus }` — a record, not a verification. The type
+  prevents *expressing a refusal*; it cannot prevent *asserting an approval*, and
+  asserting one compiles.
+- So the property that holds is narrower and still worth having: **no refused
+  query can reach the wire.** The property that does not hold is the stronger one
+  this document claimed — that no unguarded query can either.
+
+The `BoundedQuery` half is unaffected, because the transport's own composed
+queries route through `QueryGuard` before `boundedQuery` is called. The gap is on
+the model-facing tool path; it is recorded as **GUARD-01** in
+[docs/BACKLOG.md](../BACKLOG.md).
 
 The regression tests for this live in `tests/threat-hunting/splunk-mcp-adapter.test.ts`:
 
