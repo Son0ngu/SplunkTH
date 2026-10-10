@@ -119,7 +119,7 @@ things hold it in place:
 
 ### Test suite
 
-**953 tests, all offline and deterministic** — no network, no credentials, no
+**969 tests, all offline and deterministic** — no network, no credentials, no
 Splunk and no NotebookLM. The figure was 162 across 21 files when TH5 closed,
 split 106 in the generic harness core and 56 in the threat-hunting
 specialization. The core has not moved since, because no generic test has been
@@ -211,6 +211,17 @@ a rule an author wrote — which would leave them believing a rule is in force �
 conflict if the rule matches the *hint*. `isReadOnlyFactSet` derives read-only
 status from `facts.resources` via `isMutating`, so the hint cannot authorize a
 write. Proven by `tests/permission-engine-purity.test.ts`.
+
+**Corrected by PERM-01.** Read-only alone was not enough, and `readOnlyOnly` was
+silently covering raw-evidence retrieval. `isMutating` is true only for a
+filesystem non-read resource, so every `splunk-search` fact set was "read-only",
+and every profile's `readOnlyOnly` allow rule (specificity 2) outranked its
+empty-match ask/deny rule (specificity 0) — §18's `evidence -> ASK` was ALLOWED
+under all five profiles. The gate is now `isUnattendedSafe` =
+`isReadOnlyFactSet` **and** no resource for which `requiresApproval` holds
+(`splunk-search` + `operation === "evidence"`). `isMutating` is unchanged, and
+`tests/splunk-resource-kind.test.ts` case C still pins it. See
+[BACKLOG.md](BACKLOG.md) PERM-01.
 
 ### 4. Adapters declare requested paths; the coordinator computes canonical ones
 

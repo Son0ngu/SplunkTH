@@ -57,6 +57,8 @@ detection/   overlap-analyzer · detection-builder
 knowledge/   KnowledgeProvider + FakeKnowledgeProvider
 splunk/      SplunkProvider    + FakeSplunkProvider + synthetic-environment
 tools/       register-threat-hunting-tools   ← the ONLY model-facing surface
+             registered by cli/ behind --hunt (TOOLS-01); before that it had
+             no caller in src/ at all
 ```
 
 The rule that makes the diagram mean something: **a layer may only call the
@@ -215,11 +217,22 @@ directly above unguarded calls claiming the opposite
 
 What still holds, and is why this was a defence-in-depth gap rather than an open
 door: these tools cannot express arbitrary SPL, so this is not §17's
-`splunk_search(spl)` by another name. The permission layer does see the scope —
-`deriveFacts` declares the `splunk-search` resource with the indexes the caller
-named — so policy was the control that remained on this path. What was missing was
-the *second*, independent control: a caller-supplied `index=*` reached the provider
-without the guard refusing it.
+`splunk_search(spl)` by another name. `deriveFacts` declares the `splunk-search`
+resource with the indexes the caller named, so the permission layer was supposed
+to be the control that remained on this path. What was missing was the *second*,
+independent control: a caller-supplied `index=*` reached the provider without the
+guard refusing it.
+
+**That "supposed to" was doing real work, and PERM-01 found out why.** The
+sentence above originally read "so policy **was** the control that remained on
+this path". It was not. §18 maps `evidence -> ASK`, but no rule could express it:
+a `splunk-search` resource is never `isMutating`, so every profile's
+`readOnlyOnly` allow-rule (specificity 2) outranked its empty-match ask/deny rule
+(specificity 0), and `run_evidence_search` and `run_hunt` were **ALLOWED under all
+five profiles** — `plan` and `deny-prompts` included. The mapping was declared in
+prose and enforced by nothing, which is GUARD-01's shape in a second control.
+Fixed by `requiresApproval` in `src/types/permission.ts`; see
+[BACKLOG.md](../BACKLOG.md) PERM-01.
 
 **GUARD-01 closed it.** All three tools now compose their SPL and hand it to
 `admitSearch`, which calls `QueryGuard.evaluate` and throws `GuardedQueryRefused`
@@ -235,8 +248,21 @@ appears exactly once and only after an `.evaluate(` call. The record is in
 
 The model-facing surface (§17) has **no** `splunk_search(spl)` and **no**
 `run_any_spl(...)`. There are **eight** typed tools, none of which accepts a field
-in which arbitrary SPL could be passed. §18's tool permissions are declared per tool
-and enforced by the core's permission engine, unchanged.
+in which arbitrary SPL could be passed.
+
+§18's tool permissions are declared per tool — `splunkTool` emits a
+`splunk-search` resource whose `operation` is `metadata`, `aggregate` or
+`evidence` — and enforced by the core's permission engine through
+`requiresApproval`. **The word "unchanged" used to sit at the end of that
+sentence and was wrong**; the core needed one additive predicate, and PERM-01
+above is the record.
+
+**The surface now has a caller.** Until TOOLS-01 it was implemented and tested
+and registered by nothing, so every property above was latent. `src/cli/`
+composes it (`threat-hunting-tools.ts`) and `main.ts` registers it behind
+`--hunt`, over `FakeSplunkProvider` — never over the MCP transport. The built-in
+coding-agent surface is unchanged when the flag is absent. See
+[BACKLOG.md](../BACKLOG.md) TOOLS-01.
 
 ---
 

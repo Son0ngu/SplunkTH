@@ -24,7 +24,14 @@
 > without consulting `QueryGuard`, and had no tests — was found while repairing
 > these docs and has been **fixed**, with the module's first tests (13 of them).
 > See [docs/BACKLOG.md](docs/BACKLOG.md) for the record.
-> **Frozen state:** 953/953 offline tests, 0 fail, **and `npm run typecheck`
+> **PERM-01 and TOOLS-01** — the §18 operation → approval mapping
+> (`evidence` → ASK) was declared in prose and enforced by no rule, so
+> `run_evidence_search` and `run_hunt` were allowed under **all five** profiles,
+> `plan` and `deny-prompts` included; and `createThreatHuntingTools` had **no
+> caller in `src/`**, which is why that and GUARD-01 stayed latent. Both are
+> **fixed**: the mapping is now enforced by `requiresApproval` and pinned by 9
+> tests, and the surface is registered behind `--hunt`.
+> **Frozen state:** 969/969 offline tests, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
 > rather than type-checks. All four are fixed: three unsafe
@@ -37,6 +44,9 @@
 > It exits 0 again after GUARD-01, whose fix touches `src/` for the first time
 > since PEAK-02. The count moved 940 → 953: the thirteen tests the model-facing
 > tool module had never had.
+> It exits 0 after PERM-01/TOOLS-01. The count moved 953 → 969: nine tests for
+> the §18 mapping and seven for the wiring, which are the first tests to drive a
+> tool through the permission layer at all.
 >
 > **No live environment of any kind has been verified.** The Splunk MCP provider, the NotebookLM
 > knowledge adapter and the DeepSeek provider are all implemented and offline-tested, but none has
@@ -107,7 +117,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 953 offline tests, no network, no credentials
+npm test               # 969 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -304,7 +314,7 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 953 tests
+tests/            Offline test suite (node:test), 969 tests
 scripts/          Opt-in live provider smoke test
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs

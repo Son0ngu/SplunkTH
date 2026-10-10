@@ -591,12 +591,30 @@ Verified by reading the constructors rather than by assumption:
 false repository-wide.** The guard was not the only admission boundary in the
 repository: the model-facing tool module admitted three searches without it. What
 the gate authorises is a live run through the MCP transport, and on that path both
-conditions held — the tools are not wired into `src/` and are not reachable from it.
-**GUARD-01 has since closed that gap**, so G4 and G5 now hold repository-wide as well
+conditions held — the tools were not wired into `src/` and were not reachable from
+it. **GUARD-01 has since closed that gap**, so G4 and G5 now hold repository-wide as well
 as on the live path; the scope is retained because it is still the honest statement
 of what this gate's evidence covers. Authorising a live run was never a
 certification of the tool path, and it is now not needed as one. The record is in
 [docs/BACKLOG.md](BACKLOG.md).
+
+**TOOLS-01 has since changed the premise of the sentence above, and the change is
+recorded rather than absorbed.** The tool surface *is* wired into `src/` now — the
+CLI registers it behind `--hunt` — so "not reachable from it" is no longer true.
+Two things make that safe to say without weakening this gate:
+
+- **The wiring reaches the SYNTHETIC provider, not this gate's transport.** It
+  composes `FakeSplunkProvider` and `FakeKnowledgeProvider`. Nothing on the
+  `--hunt` path can reach the MCP transport this gate authorises, so the live
+  surface is unchanged by it. A live run is still one method call.
+- **PERM-01 was fixed before the wiring landed, and had to be.** §18's
+  `evidence -> ASK` mapping was declared in prose and enforced by no rule, so
+  `run_evidence_search` and `run_hunt` were allowed under all five profiles.
+  Registering the tools is exactly what would have turned that from latent to
+  live, so the two changes shipped together. See [BACKLOG.md](BACKLOG.md).
+
+The scope note above still stands for a different reason: this gate's evidence is
+about the MCP transport, and no amount of offline wiring adds to it.
 
 **Nothing in DET-01 is modified by this phase, and nothing needs to be for S8 to
 run.** The live surface is one method call.
@@ -613,8 +631,8 @@ listed with its current evidence.
 | G1 | No direct Splunk REST connection from SplunkTH | **HOLDS** | No `services/`, `/search/jobs`, `:8089` or `splunkd` reference outside test fixture prose. The only transport is MCP-over-HTTP |
 | G2 | No Splunk credentials in SplunkTH | **HOLDS** | `HttpMcpClientOptions` has no credential field. `#headers()` composes no `Authorization` |
 | G3 | No raw-SPL public transport method | **HOLDS** | Public surface is `listIndexes`, `listSourcetypes`, `profileFields`, `runBoundedQuery`, `ping`. `runRaw` is not expressible |
-| G4 | `QueryGuard` remains the sole query-admission boundary | **HOLDS** | `boundedQuery` is the only constructor of `BoundedQuery` and throws on `DENY`. Composed queries route through `QueryGuard` too. **Repository-wide** since GUARD-01: `tools/register-threat-hunting-tools.ts` now evaluates the guard through `admitSearch` before constructing its three searches (it previously marked them `"ALLOW"` unchecked). That module is still not wired up in `src/` and is not on the live surface this gate authorises |
-| G5 | `index=*` cannot bypass `QueryGuard` | **HOLDS** | Guard rule `index-wildcard` (deny when `!allowAllIndexes`) plus `all-indexes-not-allowed`. Tests assert rejection AND zero `tools/call`. The tool path in G4 could once declare `index=*` and the guard would not see it; GUARD-01 closed that, and an empty `indexes` list is now refused before the query is composed |
+| G4 | `QueryGuard` remains the sole query-admission boundary | **HOLDS** | `boundedQuery` is the only constructor of `BoundedQuery` and throws on `DENY`. Composed queries route through `QueryGuard` too. **Repository-wide** since GUARD-01: `tools/register-threat-hunting-tools.ts` now evaluates the guard through `admitSearch` before constructing its three searches (it previously marked them `"ALLOW"` unchecked). **Amended by TOOLS-01:** that module IS now wired into `src/` (`--hunt`), but over `FakeSplunkProvider` — it cannot reach the MCP transport this gate authorises. The permission side of the same path is enforced since PERM-01 |
+| G5 | `index=*` cannot bypass `QueryGuard` | **HOLDS** | Guard rule `index-wildcard` (deny when `allowAllIndexes` is false) plus `all-indexes-not-allowed`. Tests assert rejection AND zero `tools/call`. The tool path in G4 could once declare `index=*` and the guard would not see it; GUARD-01 closed that, and an empty `indexes` list is now refused before the query is composed. TOOLS-01 asserts the same refusal through the composed surface, not through a hand-built tool |
 | G6 | No second query parser | **HOLDS** | One `analyseSpl` in `query-guard.ts`. The transport composes strings and consults *that* guard rather than parsing for itself |
 | G7 | No unrestricted discovery | **HOLDS** | `discoveryIndexes` is required non-empty; the constructor throws otherwise. Discovery intersects rather than filters |
 | G8 | No admin Splunk account | **NOT ESTABLISHED** | Requires an external account — §3 N3 |

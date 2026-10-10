@@ -24,6 +24,7 @@ import type { AgentEvent } from "../types/events.ts"
 import type { InternalMessage, SystemInstruction } from "../types/message.ts"
 import type { Provider } from "../types/provider.ts"
 import { redactSecrets } from "../util/redact.ts"
+import { createHuntToolSurface } from "./threat-hunting-tools.ts"
 import { describePermissionRequest } from "./prompt-render.ts"
 
 const HELP = `splunkth — a generic agent harness
@@ -38,7 +39,14 @@ Options:
   --cwd <dir>        working directory / workspace root (default: cwd)
   --max-turns <n>    scripted runs only; interactive mode has no cap
   --prompt <text>    run one turn and exit, without reading stdin
+  --hunt             also register the eight threat-hunting tools
   -h, --help         show this message
+
+--hunt adds the threat-hunting surface (knowledge_lookup, discover_telemetry,
+profile_fields, estimate_search, run_aggregate_search, run_evidence_search,
+get_existing_detection, run_hunt) over the SYNTHETIC estate — no live Splunk.
+A raw-evidence retrieval and a whole hunt require approval in every profile
+except \`trusted\`.
 `
 
 interface CliOptions {
@@ -48,6 +56,8 @@ interface CliOptions {
   cwd: string
   maxTurns?: number
   prompt?: string
+  /** Register the threat-hunting tool surface alongside the built-ins. */
+  hunt: boolean
   help: boolean
 }
 
@@ -56,6 +66,7 @@ function parseArgs(argv: readonly string[]): CliOptions {
     profile: "ask",
     providerId: "deepseek",
     cwd: process.cwd(),
+    hunt: false,
     help: false,
   }
 
@@ -101,6 +112,9 @@ function parseArgs(argv: readonly string[]): CliOptions {
       case "--prompt":
         options.prompt = next()
         break
+      case "--hunt":
+        options.hunt = true
+        break
       default:
         if (arg !== undefined && arg.startsWith("-")) {
           throw new Error(`unknown option "${arg}"`)
@@ -126,6 +140,29 @@ const SYSTEM_BLOCKS: readonly SystemInstruction[] = [
     ].join(" "),
   },
 ]
+
+/**
+ * Added only under `--hunt`.
+ *
+ * The two sentences that matter are the ones a model would otherwise get wrong.
+ * The tools take TYPED inputs and there is no field for SPL (§17), so a model
+ * that tries to write a query is using the surface wrongly rather than
+ * adversarially — saying so up front is cheaper than a refusal loop. And the
+ * estate is synthetic: a model that reports its findings as facts about a real
+ * enterprise has made a claim this repository cannot support.
+ */
+const HUNT_SYSTEM_BLOCK: SystemInstruction = {
+  seq: 1,
+  visibility: "MODEL",
+  cacheHint: { scope: "session" },
+  text: [
+    "The threat-hunting tools are also available. They take typed inputs;",
+    "there is no tool that accepts SPL, so never try to pass a query.",
+    "The telemetry is a SYNTHETIC estate (acme:*), not a live Splunk —",
+    "report findings as observations about that fixture, never as facts",
+    "about a real environment. Raw-evidence retrieval requires approval.",
+  ].join(" "),
+}
 
 /**
  * Render one event. `write` is injected so the renderer is testable and so the
@@ -245,14 +282,21 @@ async function main(): Promise<number> {
     },
   })
 
+  // `--hunt` composes the threat-hunting surface over the synthetic estate.
+  // Built BEFORE the session so a wiring fault stops startup rather than
+  // producing a session that silently has fewer tools than the user asked for.
+  const huntSurface = options.hunt ? await createHuntToolSurface() : undefined
+
   const session = new SessionManager(
     {
       sessionId: `cli-${Date.now().toString(36)}`,
       model: defaultModelOf(provider),
       workingDirectory,
       profile: options.profile,
-      systemBlocks: SYSTEM_BLOCKS,
-      tools: builtinTools(),
+      systemBlocks:
+        huntSurface === undefined ? SYSTEM_BLOCKS : [...SYSTEM_BLOCKS, HUNT_SYSTEM_BLOCK],
+      tools:
+        huntSurface === undefined ? builtinTools() : [...builtinTools(), ...huntSurface.tools],
       // NO cap unless asked for by name (L7).
       ...(options.maxTurns !== undefined ? { maxTurns: options.maxTurns } : {}),
       approvalResolver: prompt,

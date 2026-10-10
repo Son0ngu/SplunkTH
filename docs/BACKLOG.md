@@ -115,7 +115,10 @@ other guard-derived path in the repository has a test that would fail if the gua
 call were removed; this one has none, so the literal `"ALLOW"` and the comment
 promising the guard could drift apart unnoticed. It is also **not wired up in
 `src/`** — nothing calls `createThreatHuntingTools` yet — so the gap is latent
-today and becomes live the moment the tools are registered.
+today and becomes live the moment the tools are registered. *(**Superseded by
+[TOOLS-01](#tools-01--the-model-surface-had-no-caller-in-src) below:** the
+surface is now registered behind `--hunt`. The sentence is kept as written
+because it is the diagnosis that made the latency visible.)*
 
 ### The fix, as taken
 
@@ -148,6 +151,112 @@ neither was in the original finding:
   over-budget request" — which was false, and is now true: above `maxRawEvents` it
   is refused, and between `maxEvidenceSamples` and `maxRawEvents` it is rewritten
   down to the cap.
+
+---
+
+## PERM-01 — The §18 operation → approval mapping was declared and unenforced
+
+**Found while planning the wiring below, not from a failing test.** The
+permission layer had no test that drove a Splunk tool through it, so nothing
+disagreed out loud.
+
+§18 maps the three search operations onto approval:
+
+| operation | §18 says | what happened |
+|---|---|---|
+| `metadata` | ALLOW | ALLOW — correct, by accident |
+| `aggregate` | ALLOW | ALLOW — correct, by accident |
+| `evidence` | **ASK** | **ALLOW** — wrong |
+
+Measured, not reasoned: `run_evidence_search` **and** `run_hunt` were allowed
+under **all five** profiles, `plan` and `deny-prompts` included — profiles whose
+entire catch-all is DENY.
+
+### The chain
+
+1. `splunkTool` declares a `splunk-search` resource; `canonicalizeResources`
+   passes it through with `rawEventRequest: operation === "evidence"`.
+2. `isMutating` returns true only for a **filesystem non-read** resource
+   (`src/types/permission.ts`). A search is never a mutation — and
+   `tests/splunk-resource-kind.test.ts` case C *pins* that, correctly, because a
+   search cannot change the enterprise.
+3. So `isReadOnlyFactSet` was true for every search.
+4. So every profile's `readOnlyOnly` allow-rule (specificity 2) matched and
+   outranked its empty-match ask/deny rule (specificity 0).
+
+`run_hunt`'s `permissionHint({requiresPermission: true})` did not help. The
+engine short-circuits only on `requiresPermission === false`
+(`src/permissions/engine.ts`), so a `true` hint is inert — it reads as a control
+and is not one.
+
+### The fix, as taken
+
+A **second predicate**, not a widening of the first:
+`requiresApproval(access)` in `src/types/permission.ts`, true for
+`kind === "splunk-search" && operation === "evidence"`. `isMutating` is
+untouched, so case C still holds and the write boundary still cannot see a
+search.
+
+`matchesRule`'s `readOnlyOnly` gate is now `isUnattendedSafe(facts)` =
+`isReadOnlyFactSet(facts) && !resources.some(requiresApproval)` — read-only AND
+not an operation §18 gates. The name is the point: `readOnlyOnly` is used by
+every profile to mean *"may run unattended"*, and an evidence retrieval is
+read-only and must not.
+
+Pinned by `tests/splunk-operation-approval.test.ts` (9 tests), which drives the
+**real** tool adapters through the **real** coordinator against the **real**
+compiled profiles — the defect was a disagreement between three modules that
+each looked right alone. The two load-bearing cases are the P11 ones: a fact set
+that lies `readOnly: true` over evidence still ASKS, and one that lies
+`readOnly: false` over an aggregate still ALLOWS, so the decision provably comes
+from `resources` and not from the hint. A third pins the over-correction:
+metadata and aggregate stay ALLOWED under every profile, because "deny all
+Splunk searches" would also have made the evidence case pass and would have been
+wrong.
+
+---
+
+## TOOLS-01 — The model surface had no caller in `src/`
+
+**This is the reason GUARD-01 and PERM-01 both survived.** The backlog said it
+plainly in the GUARD-01 entry — *"not wired up in `src/` … so the gap is latent
+today and becomes live the moment the tools are registered"* — and the same
+sentence was true of the permission mapping.
+
+`createThreatHuntingTools` was called **only from tests**. Eight tools, a query
+guard and a permission mapping, all dead code in `src/`.
+
+### The fix, as taken
+
+`src/cli/threat-hunting-tools.ts` — `createHuntToolSurface()` composes the eight
+tools over `FakeKnowledgeProvider` + `FakeSplunkProvider`, and `src/cli/main.ts`
+registers them behind **`--hunt`**.
+
+- **The fakes are the honest choice, not a placeholder.** The live Splunk path is
+  LIVE-01/LIVE-02, which has never run. A CLI that reached a real Splunk would
+  claim an integration this repository has not built.
+- **`QueryGuard` is the real one.** It is not injected, so the tool module builds
+  its own default. A fake guard here would make the wiring prove nothing, and
+  `tests/cli-hunt-tools.test.ts` asserts the refusal (`index=*` →
+  `GuardedQueryRefused`, and `executedSearches.length === 0`) rather than
+  inspecting a type.
+- **The environment profile is built by ASKING the providers**, not read from
+  `synthetic-environment.ts`. The test asserts `parent_process_name`'s coverage
+  is **0.12** — the live-observed value — so a profile that skipped
+  `profileFields` cannot pass.
+- **Off by default.** The built-in coding-agent surface does not grow eight tools
+  for runs that never asked to hunt.
+- **A second system block** under `--hunt` states the two things a model would
+  otherwise get wrong: the tools take typed inputs and there is **no SPL field**
+  (§17), and the estate is synthetic, so findings are observations about a
+  fixture and not facts about a real environment.
+
+`profileEnvironment` is **deliberately not shared** with
+`HuntController.#profileEnvironment`. That one carries availability accounting
+and cancellation semantics this caller has nowhere to put; extracting a common
+core would either widen this caller with fields it ignores or narrow that one —
+and narrowing is how a hunt silently loses its `insufficient-environment`
+signal. Three call sites of ~20 lines is the cheaper side of that trade.
 
 ---
 
