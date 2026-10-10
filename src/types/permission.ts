@@ -176,6 +176,37 @@ export function isMutating(access: ResourceAccess): boolean {
   return access.kind === "filesystem" && access.operation !== "read"
 }
 
+/**
+ * ⭐ §18 of the threat-hunting brief: an EVIDENCE retrieval is read-only and
+ * still requires a human.
+ *
+ * `isMutating` above answers "can this change the enterprise?". An evidence
+ * search cannot, and `tests/splunk-resource-kind.test.ts` case C pins that
+ * answer — widening `isMutating` to cover it would sweep searches into the
+ * writer category and make the workspace write boundary deny a search for
+ * being "outside the workspace", which is a category error.
+ *
+ * So this is a SEPARATE predicate answering a DIFFERENT question — the one a
+ * profile's blanket read-only allow-rule is actually asking: "may this run
+ * without anyone looking?". §18 maps `metadata` -> ALLOW, `aggregate` -> ALLOW,
+ * `evidence` -> ASK, and this is where "evidence" becomes expressible at all.
+ *
+ * WHY IT IS NEEDED. A `splunk-search` resource is never `isMutating`, so
+ * `isReadOnlyFactSet` was true for it, so every profile's `readOnlyOnly`
+ * allow-rule (specificity 2) outranked its empty-match ask/deny rule
+ * (specificity 0). Measured on the five profiles as shipped, before this
+ * existed: `run_evidence_search` and `run_hunt` were ALLOWED under **all** of
+ * them — `plan` and `deny-prompts` included, whose catch-all is DENY. The
+ * mapping in §18 was declared in prose and enforced by nothing.
+ *
+ * It lives here, beside `isMutating`, and NOT in the tool module, for the same
+ * reason `QueryGuard` lives outside the tool module: a tool that declares its
+ * own approval requirement is a tool that can decline to.
+ */
+export function requiresApproval(access: ResourceAccess): boolean {
+  return access.kind === "splunk-search" && access.operation === "evidence"
+}
+
 export interface CommandFacts {
   /** Minimally normalized verbatim text. The rule-matching key. */
   exactText: string

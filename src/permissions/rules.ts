@@ -7,7 +7,7 @@
 
 import { decisionRank, sourceRank } from "../types/agent.ts"
 import type { PermissionFacts, PermissionRule, RuleMatch } from "../types/permission.ts"
-import { isMutating } from "../types/permission.ts"
+import { isMutating, requiresApproval } from "../types/permission.ts"
 import { globMatch, isLiteralPattern } from "../util/glob.ts"
 
 export class RuleValidationError extends Error {
@@ -85,10 +85,29 @@ export function isReadOnlyFactSet(facts: PermissionFacts): boolean {
   return !facts.resources.some(isMutating)
 }
 
+/**
+ * May a profile's blanket allow-rule cover this fact set?
+ *
+ * NOT the same question as `isReadOnlyFactSet`, and conflating the two is what
+ * left §18's evidence -> ASK mapping unenforced. An evidence retrieval IS
+ * read-only; §18 asks about it anyway. So the gate `readOnlyOnly` needs has two
+ * clauses: nothing MUTATES, and nothing is an operation the brief requires a
+ * human to approve.
+ *
+ * With only the first clause, `isMutating` is false for every `splunk-search`
+ * resource, so this was true for raw-evidence retrieval and for a whole hunt,
+ * and every profile's `readOnlyOnly` allow-rule (specificity 2) beat its
+ * empty-match ask/deny rule (specificity 0) — ALLOW under all five profiles,
+ * `plan` and `deny-prompts` included.
+ */
+export function isUnattendedSafe(facts: PermissionFacts): boolean {
+  return isReadOnlyFactSet(facts) && !facts.resources.some(requiresApproval)
+}
+
 export function matchesRule(rule: PermissionRule, facts: PermissionFacts): boolean {
   const match = rule.match
 
-  if (match.readOnlyOnly === true && !isReadOnlyFactSet(facts)) return false
+  if (match.readOnlyOnly === true && !isUnattendedSafe(facts)) return false
 
   if (match.pathPattern !== undefined) {
     // §15.6: pathPattern applies ONLY to filesystem resources. A Bash call has
