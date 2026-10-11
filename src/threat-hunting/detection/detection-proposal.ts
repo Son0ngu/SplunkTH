@@ -37,7 +37,7 @@ import type { BacktestResult } from "./backtest-engine.ts"
 import type { DetectionIR } from "./detection-ir.ts"
 import type { DetectionQueryPlan } from "./detection-query-plan.ts"
 import { classifyBacktest, type BacktestOutcome } from "./backtest-outcome.ts"
-import { isCostRefusal, readCost } from "./cost-reading.ts"
+import { isCostRefusal, readCost, type CostReading } from "./cost-reading.ts"
 
 /**
  * §9: a refusal from this module.
@@ -225,29 +225,10 @@ export function buildProposal(input: ProposalInput): DetectionProposal {
   }
 
   // ── a disagreement between the two overlap readings is not ours to settle ─
-  const openQuestions = [...input.openQuestions]
-
-  // §9: `openQuestions` is populated from concrete sources, and the Phase D
-  // reading of the backtest is now one of them. An inconclusive backtest is the
-  // case that matters: its zero is NOT a refutation, and a proposal carrying the
-  // number without that sentence invites the reader to supply the missing
-  // verdict themselves — which is how the `#coverageInsufficient` defect reached
-  // production.
-  if (outcome.kind === "inconclusive") {
-    openQuestions.push(
-      `The backtest returned no firings, but the estate could not have shown this rule ` +
-        `(${outcome.detail}). The empty result does not refute the rule and does not support it.`,
-    )
-  }
-  openQuestions.push(...cost.openQuestions)
-
-  if (input.existingDetection.relationship !== input.overlapAtProposal.relationship) {
-    openQuestions.push(
-      `Existing-detection overlap changed between build time and proposal time ` +
-        `(${input.existingDetection.relationship} → ${input.overlapAtProposal.relationship}). ` +
-        "A rule written in the meantime may already cover this behaviour; a human must resolve which reading stands.",
-    )
-  }
+  const openQuestions = [
+    ...input.openQuestions,
+    ...derivedOpenQuestions(outcome, cost, input.existingDetection, input.overlapAtProposal),
+  ]
 
   proposalCounter += 1
   return {
@@ -267,4 +248,54 @@ export function buildProposal(input: ProposalInput): DetectionProposal {
     status: "awaiting-human",
     createdAt: (input.now ?? (() => new Date().toISOString()))(),
   }
+}
+
+/**
+ * The open questions the READINGS imply, derived from them and from nothing else.
+ *
+ * §9: `openQuestions` is populated from concrete sources, and the Phase D reading
+ * of the backtest is one of them. An inconclusive backtest is the case that
+ * matters: its zero is NOT a refutation, and a proposal carrying the number
+ * without that sentence invites the reader to supply the missing verdict
+ * themselves — which is how the `#coverageInsufficient` defect reached
+ * production.
+ *
+ * WHY THIS IS A SEPARATE, EXPORTED FUNCTION
+ *
+ * `buildProposal` is not the only thing that has to know these sentences. A
+ * proposal that arrives as a DOCUMENT — the reviewer call site's input channel —
+ * is re-derived against them, and a document that has dropped one is refused,
+ * because an open question is precisely what a human acknowledges when they
+ * approve. Two copies of this prose would disagree eventually, on the case
+ * nobody tested, and the copy that disagreed would be the one standing between a
+ * reviewer and a rule whose limits were never shown to them. So there is one
+ * authority, and this is it.
+ *
+ * It reads only its arguments: no clock, no provider, no proposal.
+ */
+export function derivedOpenQuestions(
+  outcome: ProposalBacktestOutcome,
+  cost: CostReading,
+  existingDetection: ExistingDetectionCheck,
+  overlapAtProposal: ExistingDetectionCheck,
+): readonly string[] {
+  const questions: string[] = []
+
+  if (outcome.kind === "inconclusive") {
+    questions.push(
+      `The backtest returned no firings, but the estate could not have shown this rule ` +
+        `(${outcome.detail}). The empty result does not refute the rule and does not support it.`,
+    )
+  }
+  questions.push(...cost.openQuestions)
+
+  if (existingDetection.relationship !== overlapAtProposal.relationship) {
+    questions.push(
+      `Existing-detection overlap changed between build time and proposal time ` +
+        `(${existingDetection.relationship} → ${overlapAtProposal.relationship}). ` +
+        "A rule written in the meantime may already cover this behaviour; a human must resolve which reading stands.",
+    )
+  }
+
+  return questions
 }

@@ -12,7 +12,7 @@
 import { createInterface } from "node:readline"
 import { stdin, stdout } from "node:process"
 import { resolve } from "node:path"
-import { realpathSync } from "node:fs"
+import { readFileSync, realpathSync } from "node:fs"
 
 import { SessionManager } from "../core/session.ts"
 import { createProvider } from "../providers/index.ts"
@@ -26,6 +26,8 @@ import type { Provider } from "../types/provider.ts"
 import { redactSecrets } from "../util/redact.ts"
 import { createHuntToolSurface } from "./threat-hunting-tools.ts"
 import { describePermissionRequest } from "./prompt-render.ts"
+import { readProposalDocument } from "./proposal-document.ts"
+import { reviewProposal } from "./review-proposal.ts"
 
 const HELP = `splunkth — a generic agent harness
 
@@ -40,6 +42,8 @@ Options:
   --max-turns <n>    scripted runs only; interactive mode has no cap
   --prompt <text>    run one turn and exit, without reading stdin
   --hunt             also register the eight threat-hunting tools
+  --review <file>    review a detection proposal and record a human decision
+  --reviewer <id>    who is deciding; required with --review
   -h, --help         show this message
 
 --hunt adds the threat-hunting surface (knowledge_lookup, discover_telemetry,
@@ -47,6 +51,12 @@ profile_fields, estimate_search, run_aggregate_search, run_evidence_search,
 get_existing_detection, run_hunt) over the SYNTHETIC estate — no live Splunk.
 A raw-evidence retrieval and a whole hunt require approval in every profile
 except \`trusted\`.
+
+--review is the human edge of the detection pipeline. It shows a proposal,
+asks a person to approve, reject or send it back for work, and records the
+answer. It needs an interactive terminal: a piped stdin is not a person
+deciding. It stores nothing and ships nothing — the approved detection is
+printed and the command exits.
 `
 
 interface CliOptions {
@@ -58,6 +68,10 @@ interface CliOptions {
   prompt?: string
   /** Register the threat-hunting tool surface alongside the built-ins. */
   hunt: boolean
+  /** Review a detection proposal document and record a human decision. */
+  review?: string
+  /** Who is deciding. Required with `--review`; never inferred. */
+  reviewer?: string
   help: boolean
 }
 
@@ -114,6 +128,12 @@ function parseArgs(argv: readonly string[]): CliOptions {
         break
       case "--hunt":
         options.hunt = true
+        break
+      case "--review":
+        options.review = resolve(next())
+        break
+      case "--reviewer":
+        options.reviewer = next()
         break
       default:
         if (arg !== undefined && arg.startsWith("-")) {
@@ -217,6 +237,93 @@ function renderEvent(event: AgentEvent, write: (line: string) => void): void {
   }
 }
 
+/**
+ * `--review <file> --reviewer <id>` — the human edge, reached from the CLI.
+ *
+ * WHY AN INTERACTIVE TERMINAL IS REQUIRED
+ *
+ * §10's boundary is "only a human crosses the last edge", and this is the only
+ * place in the harness that can witness a human: a person started the process
+ * and a person typed the answer. A piped stdin witnesses neither. Without the
+ * check, `echo approve | splunkth --review p.json --reviewer x` would approve a
+ * detection with nobody deciding anything, and the approval record would name a
+ * person who never saw the proposal — which is the boundary undone by a shell
+ * redirect rather than by a counter.
+ *
+ * WHY THE REVIEWER IS REQUIRED AND NEVER INFERRED
+ *
+ * `$USER` is the shell's notion of who is logged in, not a statement about who
+ * decided, and an identity inferred from the environment is exactly the kind of
+ * claim this repository refuses elsewhere. So the id is asked for by name and
+ * the command stops without it, before any proposal is shown.
+ *
+ * WHAT IT DOES NOT DO
+ *
+ * It stores nothing, publishes nothing, schedules nothing. `ApprovedDetection`
+ * is printed and dropped; there is no path from here to a saved search, an
+ * alert action or a file.
+ */
+async function reviewCommand(path: string, reviewer: string | undefined): Promise<number> {
+  if (reviewer === undefined || reviewer.trim().length === 0) {
+    process.stderr.write(
+      "--review needs --reviewer <id>: the decision names the person who made it, and an identity is " +
+        "never inferred from the environment.\n",
+    )
+    return 2
+  }
+
+  if (stdin.isTTY !== true) {
+    process.stderr.write(
+      "--review needs an interactive terminal. The decision is a person's answer, and a piped stdin is " +
+        "not a person deciding.\n",
+    )
+    return 2
+  }
+
+  let document: string
+  try {
+    document = readFileSync(path, "utf8")
+  } catch (error) {
+    process.stderr.write(`cannot read ${path}: ${redactSecrets(messageOf(error))}\n`)
+    return 2
+  }
+
+  // The document is checked BEFORE anything is shown. A person should not be
+  // walked through a proposal that is going to be refused, and a half-read
+  // document is not something to put in front of a reviewer.
+  let proposal
+  try {
+    proposal = readProposalDocument(document)
+  } catch (error) {
+    process.stderr.write(`not a reviewable proposal: ${redactSecrets(messageOf(error))}\n`)
+    return 2
+  }
+
+  const readline = createInterface({ input: stdin, output: stdout })
+  try {
+    const outcome = await reviewProposal({
+      proposal,
+      prompt: {
+        ask: (question: string) =>
+          new Promise<string>((resolveAnswer) => {
+            readline.question(question, (answer) => resolveAnswer(answer))
+          }),
+        close: () => {},
+      },
+      write: (line) => {
+        stdout.write(redactSecrets(line))
+      },
+      reviewerId: reviewer,
+    })
+    return outcome.kind === "recorded" ? 0 : 1
+  } catch (error) {
+    process.stderr.write(`refused: ${redactSecrets(messageOf(error))}\n`)
+    return 1
+  } finally {
+    readline.close()
+  }
+}
+
 async function main(): Promise<number> {
   let options: CliOptions
   try {
@@ -229,6 +336,29 @@ async function main(): Promise<number> {
   if (options.help) {
     stdout.write(HELP)
     return 0
+  }
+
+  // `--review` is a whole mode, not a session option: it reads a proposal,
+  // asks one question and exits. Handled before a provider is created, so a
+  // review never needs a model, an API key or a workspace.
+  if (options.review !== undefined) {
+    // Refused rather than stripped: `--review` never opens a session, so a
+    // `--hunt` or `--prompt` alongside it would do nothing at all, and a flag
+    // that parses but is never consulted is the latent shape this milestone
+    // exists to remove.
+    if (options.hunt || options.prompt !== undefined) {
+      process.stderr.write(
+        "--review runs on its own and opens no session, so --hunt and --prompt would be silently " +
+          "ignored here. Pass one or the other, not both.\n",
+      )
+      return 2
+    }
+    return await reviewCommand(options.review, options.reviewer)
+  }
+
+  if (options.reviewer !== undefined) {
+    process.stderr.write("--reviewer only means something with --review.\n")
+    return 2
   }
 
   const write = (line: string): void => {
