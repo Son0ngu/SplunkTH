@@ -31,7 +31,7 @@
 > caller in `src/`**, which is why that and GUARD-01 stayed latent. Both are
 > **fixed**: the mapping is now enforced by `requiresApproval` and pinned by 9
 > tests, and the surface is registered behind `--hunt`.
-> **Frozen state:** 969/969 offline tests, 0 fail, **and `npm run typecheck`
+> **Frozen state:** 1024/1024 offline tests, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
 > rather than type-checks. All four are fixed: three unsafe
@@ -47,6 +47,10 @@
 > It exits 0 after PERM-01/TOOLS-01. The count moved 953 → 969: nine tests for
 > the §18 mapping and seven for the wiring, which are the first tests to drive a
 > tool through the permission layer at all.
+> It exits 0 after DET-01-02. The count moved 969 → 1024: the fifty-five tests
+> for the reviewer call site, which are the first tests to reach §10's human edge
+> from `src/` at all — before this, `recordDecision` and `buildApproved` had **no
+> caller in `src/`**, and the boundary could not be crossed by anyone.
 >
 > **No live environment of any kind has been verified.** The Splunk MCP provider, the NotebookLM
 > knowledge adapter and the DeepSeek provider are all implemented and offline-tested, but none has
@@ -117,7 +121,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 969 offline tests, no network, no credentials
+npm test               # 1024 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -191,7 +195,7 @@ Built after TH6C, each with its own document:
 | `HuntController` + planner | **working (offline)** | Drive the pipeline one turn at a time; the model proposes, the validator disposes (TH7) |
 | `DetectionCompiler` / `DetectionIR` | **working (offline)** | Compile a candidate into an inert IR — no index, no schedule, no destination |
 | `BacktestEngine` + `classifyBacktest` | **working (offline)** | Run a guarded backtest in a proven-disjoint window; **four** answers, not three-plus-exception |
-| `ReviewDecision` / `ApprovedDetection` | **working (offline), unexercised** | The human edge. `ApprovedDetection` has no field to publish *to*, and nothing in `src/` calls it |
+| `ReviewDecision` / `ApprovedDetection` | **working (offline)** | The human edge, now reached by `--review` (DET-01-02). The decision is the typed answer and nothing else; `ApprovedDetection` has no field to publish *to* |
 | `HuntProgram` | **working (offline)** | The layer **above** the pipeline: backlog, gap register, metrics, report (PEAK-01) |
 | `EstateProfiler` / `rankOutliers` | **working (offline)** | PEAK's second hunt type — profile the estate, rank what is unusual, **no hypothesis** (PEAK-02) |
 
@@ -314,7 +318,7 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 969 tests
+tests/            Offline test suite (node:test), 1024 tests
 scripts/          Opt-in live provider smoke test
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs

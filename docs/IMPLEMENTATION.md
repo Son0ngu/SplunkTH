@@ -119,12 +119,13 @@ things hold it in place:
 
 ### Test suite
 
-**969 tests, all offline and deterministic** — no network, no credentials, no
+**1024 tests, all offline and deterministic** — no network, no credentials, no
 Splunk and no NotebookLM. The figure was 162 across 21 files when TH5 closed,
 split 106 in the generic harness core and 56 in the threat-hunting
 specialization. The core has not moved since, because no generic test has been
 modified, skipped or weakened; every milestone after TH5 (TH6A–TH6C, TH7, DET-01,
-PEAK-01, PEAK-02, and GUARD-01) added tests rather than changing those.
+PEAK-01, PEAK-02, GUARD-01 and DET-01-02) added tests rather than changing
+those.
 
 The central core test is `tests/multi-turn.test.ts`: it drives `FakeProvider →
 AgentLoop → ToolRuntime → PermissionCoordinator → Read → tool_result → the NEXT

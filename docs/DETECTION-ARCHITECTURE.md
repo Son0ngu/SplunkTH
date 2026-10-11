@@ -819,6 +819,15 @@ with a blast radius, and the person accountable for it must be in the loop on
 every one. So there is no bypass, no threshold, no "trusted candidate" path, and
 DET-01 designs none.
 
+**As reached (DET-01-02).** The design above stops at the record; DET-01 left the
+record unreachable — nothing in `src/` called `recordDecision`. DET-01-02 supplies
+the caller, `src/cli/review-proposal.ts`, reached by
+`splunkth --review <file> --reviewer <id>`, and this section's ruling is what the
+call site is tested against: no branch on the backtest's verdict, no default when
+the answer is unrecognised, no flag or batch mode, no timer and no counter, and a
+refusal of a piped stdin so the boundary cannot be crossed by a shell redirect.
+See [milestones/DET-01-02-REVIEWER-CALL-SITE.md](milestones/DET-01-02-REVIEWER-CALL-SITE.md).
+
 ---
 
 ## 11. The pipeline

@@ -46,6 +46,16 @@ forgery of the whole object. This is the same tradeoff §9 accepts for
 backstop.** The real protection is that the reviewer is supplied by an operator
 at a call site that does not exist in this repository yet.
 
+> **STATUS: ACCEPTED, unchanged, at DET-01-02.** The call site now exists
+> (`src/cli/review-proposal.ts`), and it supplies `reviewer: { id, kind: "human" }`
+> at the one place in the repository where that claim is true rather than
+> asserted — the process is running because a person started it, and it proceeds
+> because a person typed an answer. L3 is about a hostile or careless author
+> editing the tree, and that threat is unchanged: a hand-built object plus
+> `as never` still forges an approval. It is DET-01-03's subject if approvals
+> ever cross a process or trust boundary. The written ruling is in
+> [milestones/DET-01-02-REVIEWER-CALL-SITE.md](milestones/DET-01-02-REVIEWER-CALL-SITE.md) §3.
+
 ### L4. The approval layer's protection is partly that it has no caller
 
 `recordDecision` and `buildApproved` are called by nothing in `src/`. That is the
@@ -56,6 +66,20 @@ in production, and it will be a new code path with no production history.
 
 Whoever writes that integration is writing the thing §10 is about. It deserves
 review as such.
+
+> **STATUS: RESOLVED at DET-01-02.** The caller exists, and the protection moved
+> from "there is no call site" to "the call site structurally cannot choose the
+> decision": there is no branch on `outcome.kind` in `review-proposal.ts`, no
+> default when the answer is unrecognised (it records **nothing**), no flag or
+> batch mode, no timer and no counter, and a piped stdin is refused so
+> `echo approve | splunkth --review …` cannot approve with nobody deciding. The
+> load-bearing test is a matrix of four verdicts × three answers. §3 of the
+> milestone record is the written ruling.
+>
+> What is *not* resolved by this: no human has run the command. The TTY check is
+> tested by reading `main.ts`, not by driving a real terminal — a real terminal
+> is not something the suite can produce. Reachability is asserted; the person is
+> still outside the tests.
 
 ### L5. `backtest-engine.ts` executes queries and imports QueryGuard
 
@@ -85,12 +109,38 @@ enumerates *which* clauses remain unparsed across the estate's rules, so there i
 no reading of "how much of our detection surface the parser cannot express."
 That is a reporting gap, not a correctness one.
 
+### L9. The document channel proves coherence, not provenance (DET-01-02)
+
+`readProposalDocument` re-derives the **outcome** (`classifyBacktest`), the
+**cost** (`readCost`) and the **caveats** (`derivedOpenQuestions`), and refuses a
+document that disagrees with any of the three. It does not re-derive
+`backtest`, `validation`, `ir`, `falsePositives` or the two overlap readings:
+doing so would need an estate to re-run the backtest against, a validation
+context, and the candidate the IR was compiled from, and `--review` has none of
+those.
+
+So the channel is a **consistency check, not an attestation**. A document that
+lies *consistently* is admitted, and the reviewer decides on a producer's word.
+This is L3's shape one layer out: the same tradeoff, at the boundary where a
+document enters rather than where an artifact leaves.
+
+It does not weaken §10 — the human still decides, and the decision is still the
+typed answer — but it means the reader must not be described as verifying a
+proposal's truth. Closing it needs a signed or structured digest *and* a producer
+that exists; `buildProposal` still has no caller in `src/`, so the producer side
+of this channel is a document someone writes. DET-01-03's neighbourhood.
+
+`plan` is refused outright rather than verified, for the same reason: it is
+optional, `classifyBacktest` reads it, and this reader does not verify its shape.
+
 ---
 
 ## Backlog
 
-Ordering: **DET-01-02** is the natural next step for this work. **DET-01-03**
-onward are improvements that need their own justification. **DET-01-01 is done.**
+Ordering: **DET-01-01 and DET-01-02 are done.** **DET-01-03** onward are
+improvements that need their own justification — and DET-01-03 now has one it
+did not have before: L9 records that the document channel proves coherence
+rather than provenance, because there is still no producer to attest to.
 
 ### ~~DET-01-01 — Commit and tag the DET-01 work~~ — DONE
 
@@ -120,6 +170,11 @@ it checkable.
 
 ### DET-01-02 — The reviewer call site
 
+> **DELIVERED.** See
+> [milestones/DET-01-02-REVIEWER-CALL-SITE.md](milestones/DET-01-02-REVIEWER-CALL-SITE.md)
+> for the record, the L3/L4 ruling, and the list of what must NOT be built. The
+> entry is left below as the statement of intent.
+
 **Goal:** the first real integration of `recordDecision` into anything.
 
 **Explicitly includes deciding what must NOT be built.** A UI that lists
@@ -129,6 +184,12 @@ approves on a timer, a threshold, or a count of prior approvals is not — §10:
 approvals would be the whole boundary undone by a counter."*
 
 **Requires:** L3 and L4 resolved or explicitly accepted with a written reason.
+
+**As delivered:** a CLI mode, `splunkth --review <file> --reviewer <id>`. It
+renders a proposal document, asks one question, records the typed answer, and
+prints an `ApprovedDetection` when — and only when — the answer was `approve`.
+It stores nothing and ships nothing. L4 is resolved (§3 of the record); L3 is
+accepted in writing (§3). The new limitation it introduces is **L9**.
 
 ### DET-01-03 — Structured (non-string) digest
 

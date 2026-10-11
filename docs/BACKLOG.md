@@ -487,9 +487,11 @@ This entry said PEAK-02 "reuses `SplOptimizer` + `QueryGuard` + `ResultReducer` 
 > partly** (see the diagram), and a human decision can be recorded against a
 > proposal and an `ApprovedDetection` minted. **Publish does not exist**, no route
 > to one exists, and that is a property of the design rather than a pending task:
-> `ApprovedDetection` has no field to publish *to*, and nothing in `src/` calls
-> `recordDecision` or `buildApproved` at all. Read the last arrow as what the
-> design *forbids*, not as work outstanding.
+> `ApprovedDetection` has no field to publish *to*. **The human edge is now
+> reachable** — DET-01-02 added the caller (`--review`), so the boundary no longer
+> rests on "nothing in `src/` calls it" but on a call site that structurally
+> cannot choose the decision. Read the last arrow as what the design *forbids*,
+> not as work outstanding.
 
 **Goal:** a gated pipeline from a candidate to a shipped detection.
 
@@ -514,7 +516,8 @@ DetectionCandidate
                                 make an estimate reliable, and there is no estate
   → existing-rule overlap validation   built — TH4, unchanged
   → DetectionProposal           built — §9, the last machine artifact
-  → human approval              built — §10, and NOTHING IN src/ CALLS IT
+  → human approval              built — §10; reached by `--review` since DET-01-02,
+                                which is the caller this line used to say did not exist
   → publish                     ✗ DOES NOT EXIST, BY DESIGN — see the note above
 ```
 

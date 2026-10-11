@@ -147,6 +147,15 @@ module's own definition sites. **Nothing in `src/` calls either function.** The
 module is imported by nothing but its own test and a doc anchor. No pipeline code
 can approve anything, because no pipeline code invokes a reviewer.
 
+> **AMENDED at DET-01-02 — the paragraph above is kept as the record of this
+> moment, not rewritten.** It was true at `v0.4.0-det-01` and it is the finding
+> that made DET-01-02 necessary: a boundary with no caller is a boundary nobody
+> can cross, which is the same latent shape TOOLS-01 found one layer down. The
+> grep now returns `src/cli/review-proposal.ts`, reached by `--review`, and the
+> protection has moved from "there is no call site" to "the call site cannot
+> choose the decision". See
+> [DET-01-02-REVIEWER-CALL-SITE.md](DET-01-02-REVIEWER-CALL-SITE.md).
+
 Supporting refusals:
 
 - **Approval is not derived from the backtest.** `recordDecision` does not read

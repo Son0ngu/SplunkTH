@@ -105,8 +105,12 @@ Covered in the milestone record. The two things worth repeating here:
 
 - `buildApproved` is reachable only through a decision marked `"approved"` with a
   reviewer marked `"human"`, and the digest must still match.
-- `ApprovedDetection` has no capability and no destination, and **nothing in
-  `src/` calls it.**
+- `ApprovedDetection` has no capability and no destination. **At DET-01 nothing
+  in `src/` called either function**; DET-01-02 supplied the caller
+  (`src/cli/review-proposal.ts`, reached by `--review`) and the boundary moved
+  from "there is no call site" to "the call site structurally cannot choose the
+  decision". See
+  [milestones/DET-01-02-REVIEWER-CALL-SITE.md](milestones/DET-01-02-REVIEWER-CALL-SITE.md).
 
 ---
 
@@ -146,11 +150,17 @@ reading the record; nothing downstream branches on it.
 | Baseline before DET-01 | 644 / 644 |
 | Mutations applied | 9, all caught (one only after a test was added) |
 | §10 publishing regex over `detection/` | NONE |
-| Callers of `recordDecision` / `buildApproved` in `src/` | **none** |
+| Callers of `recordDecision` / `buildApproved` in `src/` | **none at DET-01** — see below |
 
 Mutation methodology and the mutation-D finding are in
 [DET-01-LIMITATIONS.md](DET-01-LIMITATIONS.md) and the milestone record. All
 mutations were applied in a scratch copy, never against the live tree.
+
+> **The "none" above is a DET-01 reading, kept because the table is that
+> milestone's record.** DET-01-02 added the caller:
+> `grep -rn "recordDecision\|buildApproved" src/` now returns
+> `src/cli/review-proposal.ts`. The table's other figures are DET-01's, taken at
+> its tagged SHA.
 
 ---
 
