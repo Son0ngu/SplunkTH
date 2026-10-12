@@ -43,7 +43,7 @@
  * cannot name one.
  */
 
-import type { QueryBudget } from "../../types/query.ts"
+import type { GuardDecision, QueryBudget } from "../../types/query.ts"
 
 /**
  * The bounds a live query may run under (§5).
@@ -103,22 +103,30 @@ export class UnguardedQueryError extends Error {
  * the server's, and a query asking for more is clamped rather than passed
  * through to be refused by the backend — clamping fails safe and keeps the
  * ledger honest about what actually ran.
+ *
+ * The third argument is the `GuardDecision` ITSELF, not a status string. The
+ * doc above has always claimed the decision was required; until TW-01 the
+ * signature took `"ALLOW" | "REWRITE_REQUIRED" | "DENY"`, so a caller could pass
+ * `"ALLOW"` with no evaluation behind it and the claim was an aspiration. Taking
+ * the decision makes it a fact: a DENY throws here rather than being expressible,
+ * and there is no spelling of this call that skips the guard.
  */
 export function boundedQuery(
   spl: string,
   bounds: QueryBounds,
-  guardStatus: "ALLOW" | "REWRITE_REQUIRED" | "DENY",
+  decision: GuardDecision,
   intentId: string,
 ): BoundedQuery {
-  if (guardStatus === "DENY") {
+  if (decision.status === "DENY") {
     throw new UnguardedQueryError(
-      `refusing to construct an executable query from a DENIED guard decision (intent ${intentId})`,
+      `refusing to construct an executable query from a DENIED guard decision (intent ${intentId}): ` +
+        `${decision.reasons.map((reason) => reason.code).join(", ") || "no reason recorded"}`,
     )
   }
   if (spl.trim().length === 0) {
     throw new UnguardedQueryError(`refusing to construct an executable query with empty SPL (intent ${intentId})`)
   }
-  return { spl, bounds, guardStatus, intentId }
+  return { spl, bounds, guardStatus: decision.status, intentId }
 }
 
 /** Bounds derived from the harness budget. The one place the mapping lives. */

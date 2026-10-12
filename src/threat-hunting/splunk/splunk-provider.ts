@@ -29,7 +29,7 @@
  * reach these methods with unguarded SPL.
  */
 
-import type { QueryBudget } from "../types/query.ts"
+import type { GuardDecision, QueryBudget } from "../types/query.ts"
 import type {
   ExistingDetection,
   FieldProfile,
@@ -41,30 +41,47 @@ import type {
  * SPL that has been through the guard (§16).
  *
  * The brand exists so a refused query cannot be *expressed* as an executable
- * search: `"DENY"` is not a member of `guardStatus`. It does **not** make an
- * unguarded search a compile error — a caller can still assert `"ALLOW"` with
- * nothing tying it to a guard decision, and asserting one compiles. That is
- * exactly what GUARD-01 was, at three sites in the model-facing tool module.
+ * search: `"DENY"` is not a member of `guardStatus`.
  *
- * `guardedSearch` below is the sole constructor and lives here so the type
- * cannot be minted from a module that never saw a budget. The discipline that
- * each caller obtained its status from a real `QueryGuard.evaluate` call is
- * enforced per call site — by test and review, not by the type.
+ * IT NOW CARRIES THE DECISION, NOT A CLAIM ABOUT ONE. Until TW-01 the third
+ * argument to `guardedSearch` was a bare `"ALLOW" | "REWRITE_REQUIRED"`, which
+ * meant a caller could assert `"ALLOW"` with nothing behind it — the hole this
+ * comment used to describe honestly and could not close ("asserting one
+ * compiles. That is exactly what GUARD-01 was, at three sites in the model-facing
+ * tool module"). Taking the `GuardDecision` itself closes it: there is no way to
+ * mint a `GuardedSearch` without having evaluated a guard, and a DENY throws.
+ *
+ * That is why every call site got SHORTER and not longer — they all already held
+ * a decision and hand-narrowed it to a status string first, which was the
+ * discipline the type could not enforce and now does not need to.
  */
 export interface GuardedSearch {
   readonly spl: string
   /** The budget this search was authorised under. Enforced on the result. */
   readonly budget: QueryBudget
   /** The guard decision that produced it, retained for the ledger. */
+  readonly decision: GuardDecision
+  /** The decision's status, for readers that only need the verdict. */
   readonly guardStatus: "ALLOW" | "REWRITE_REQUIRED"
+}
+
+/** Thrown when SPL is offered for execution under a decision that refused it. */
+export class GuardedSearchRefused extends Error {
+  override readonly name = "GuardedSearchRefused"
 }
 
 export function guardedSearch(
   spl: string,
   budget: QueryBudget,
-  guardStatus: "ALLOW" | "REWRITE_REQUIRED",
+  decision: GuardDecision,
 ): GuardedSearch {
-  return { spl, budget, guardStatus }
+  if (decision.status === "DENY") {
+    throw new GuardedSearchRefused(
+      `refusing to construct an executable search from a DENIED decision: ` +
+        `${decision.reasons.map((reason) => reason.code).join(", ") || "no reason recorded"}`,
+    )
+  }
+  return { spl, budget, decision, guardStatus: decision.status }
 }
 
 /** What a search cost and returned, before reduction (§19). */

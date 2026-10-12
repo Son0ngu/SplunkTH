@@ -1200,15 +1200,18 @@ export class HuntController {
       }
     }
 
-    // §16 (TH6C): this site takes its status from the `QueryGuard.evaluate`
+    // §16 (TH6C): this site takes its DECISION from the `QueryGuard.evaluate`
     // call above, so a `DENY` never reaches `guardedSearch`. It is NOT the only
     // call site — there are five, and the model-facing tool module was the one
     // that asserted `"ALLOW"` until GUARD-01 fixed it (see docs/BACKLOG.md).
-    // The property is per-site, not global.
+    //
+    // TW-01 turned that per-site discipline into a type: `guardedSearch` now
+    // takes the decision rather than a status string, so "this status came from
+    // a real evaluation" is no longer a property each caller must remember.
     const search: GuardedSearch = guardedSearch(
       decision.rewrittenSpl ?? candidate.spl,
       this.#queryBudget,
-      decision.status,
+      decision,
     )
 
     this.queryLedger.append({

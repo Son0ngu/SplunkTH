@@ -63,6 +63,7 @@ import type {
   RawIndex,
 } from "../../src/threat-hunting/splunk/mcp/transport.ts"
 import type { QueryBudget, QueryIntent } from "../../src/threat-hunting/types/query.ts"
+import { allow, deny } from "../helpers/guard-decisions.ts"
 
 // ── the scripted wire ───────────────────────────────────────────────────────
 
@@ -359,7 +360,7 @@ function transportFor(
 
 /** A `BoundedQuery`, minted the only way one can be. */
 function mintedQuery(spl: string): BoundedQuery {
-  return boundedQuery(spl, boundsFromBudget(BUDGET), "ALLOW", "intent-test")
+  return boundedQuery(spl, boundsFromBudget(BUDGET), allow(), "intent-test")
 }
 
 const INTENT: QueryIntent = {
@@ -1573,7 +1574,12 @@ describe("HttpSplunkMCPTransport — bounded execution", () => {
 
     // `boundedQuery` itself refuses a DENY, so this cannot even be constructed.
     assert.throws(
-      () => boundedQuery("index=*", boundsFromBudget(BUDGET), "DENY", "intent-test"),
+      () => boundedQuery(
+        "index=*",
+        boundsFromBudget(BUDGET),
+        deny({ code: "index-wildcard", message: "forged", severity: "deny" }),
+        "intent-test",
+      ),
       UnguardedQueryError,
     )
     assert.equal(server.calls.length, 0)
@@ -1581,7 +1587,7 @@ describe("HttpSplunkMCPTransport — bounded execution", () => {
 
   it("refuses to construct a query from empty SPL", () => {
     assert.throws(
-      () => boundedQuery("   ", boundsFromBudget(BUDGET), "ALLOW", "intent-test"),
+      () => boundedQuery("   ", boundsFromBudget(BUDGET), allow(), "intent-test"),
       UnguardedQueryError,
     )
   })

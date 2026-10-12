@@ -846,11 +846,7 @@ export class HuntOrchestrator {
     }
     const spl = decision.rewrittenSpl ?? candidate.spl
     void intent
-    return guardedSearch(
-      spl,
-      this.#budget,
-      decision.status === "REWRITE_REQUIRED" ? "REWRITE_REQUIRED" : "ALLOW",
-    )
+    return guardedSearch(spl, this.#budget, decision)
   }
 
   // ── internals ───────────────────────────────────────────────────────────

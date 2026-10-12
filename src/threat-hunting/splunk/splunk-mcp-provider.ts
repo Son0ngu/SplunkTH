@@ -329,7 +329,7 @@ export class SplunkMCPProvider implements SplunkProvider {
     // §4: the ONLY way to reach the transport. `boundedQuery` throws on DENY, so
     // an unguarded search cannot be executed even if a caller constructs a
     // `GuardedSearch` by hand.
-    const query = boundedQuery(search.spl, bounds, search.guardStatus, intentIdOf(search.spl))
+    const query = boundedQuery(search.spl, bounds, search.decision, intentIdOf(search.spl))
     const raw = await this.#runQuery(query)
 
     // §5, clamp 2: re-sliced against the BUDGET, not against what the transport
@@ -363,7 +363,7 @@ export class SplunkMCPProvider implements SplunkProvider {
     }
 
     const bounds = boundsFromBudget(budget)
-    const query = boundedQuery(search.spl, bounds, search.guardStatus, intentIdOf(search.spl))
+    const query = boundedQuery(search.spl, bounds, search.decision, intentIdOf(search.spl))
     const raw = await this.#runQuery(query)
 
     // §12: clamped to BOTH caps; either may bind.

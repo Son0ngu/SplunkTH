@@ -45,6 +45,7 @@ import type {
   SplunkMCPTransport,
 } from "../../src/threat-hunting/splunk/mcp/transport.ts"
 import type { QueryBudget } from "../../src/threat-hunting/types/query.ts"
+import { allow, deny, rewrite } from "../helpers/guard-decisions.ts"
 
 // ── the fake transport (§22: no network required) ───────────────────────────
 
@@ -142,7 +143,7 @@ function provider(
 }
 
 function guarded(spl: string, budget: QueryBudget = BUDGET) {
-  return guardedSearch(spl, budget, "ALLOW")
+  return guardedSearch(spl, budget, allow())
 }
 
 // ── §7: index discovery ─────────────────────────────────────────────────────
@@ -370,11 +371,9 @@ describe("§11 — aggregate search normalizes and clamps to the harness budget"
 
   it("preserves the guard status it was handed", async () => {
     const transport = new FakeMcpTransport()
-    await provider(transport).runAggregateSearch({
-      spl: "search index=endpoint | stats count",
-      budget: BUDGET,
-      guardStatus: "REWRITE_REQUIRED",
-    })
+    await provider(transport).runAggregateSearch(
+      guardedSearch("search index=endpoint | stats count", BUDGET, rewrite()),
+    )
     const [query] = transport.queries
     assert.ok(query !== undefined)
     assert.equal(query.guardStatus, "REWRITE_REQUIRED")
@@ -619,7 +618,7 @@ describe("§23 — unguarded execution is not expressible", () => {
         boundedQuery(
           "search index=endpoint",
           boundsFromBudget(BUDGET),
-          "DENY",
+          deny({ code: "index-wildcard", message: "forged", severity: "deny" }),
           "intent-1",
         ),
       UnguardedQueryError,
@@ -628,7 +627,7 @@ describe("§23 — unguarded execution is not expressible", () => {
 
   it("refuses to mint a query with empty SPL", () => {
     assert.throws(
-      () => boundedQuery("   ", boundsFromBudget(BUDGET), "ALLOW", "intent-1"),
+      () => boundedQuery("   ", boundsFromBudget(BUDGET), allow(), "intent-1"),
       UnguardedQueryError,
     )
   })
@@ -643,8 +642,18 @@ describe("§23 — unguarded execution is not expressible", () => {
         provider(transport).runAggregateSearch({
           spl: "search index=endpoint | stats count",
           budget: BUDGET,
-          // A caller who bypassed `execute` and forged this value.
-          guardStatus: "DENY" as unknown as "ALLOW",
+          // A caller who bypassed `execute` and forged this value. Since TW-01
+          // the forgery has to be a whole DECISION rather than one status
+          // string, and the two fields below deliberately disagree — the
+          // decision refuses while the status claims ALLOW. `boundedQuery`
+          // reads the decision, so getting the status right buys the forger
+          // nothing.
+          decision: deny({
+            code: "index-wildcard",
+            message: "forged",
+            severity: "deny",
+          }),
+          guardStatus: "ALLOW",
         }),
       UnguardedQueryError,
     )

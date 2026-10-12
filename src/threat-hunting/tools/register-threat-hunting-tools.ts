@@ -888,11 +888,7 @@ function admitSearch(
   )
   if (decision.status === "DENY") throw new GuardedQueryRefused(request.tool, decision)
 
-  return guardedSearch(
-    decision.rewrittenSpl ?? request.spl,
-    budget,
-    decision.status === "REWRITE_REQUIRED" ? "REWRITE_REQUIRED" : "ALLOW",
-  )
+  return guardedSearch(decision.rewrittenSpl ?? request.spl, budget, decision)
 }
 
 /** Narrowing helper: the descriptor's `validateInput` receives `unknown`. */

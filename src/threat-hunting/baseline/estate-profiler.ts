@@ -217,12 +217,11 @@ export class EstateProfiler {
     }
 
     const spl = decision.rewrittenSpl ?? candidate.spl
-    const guardStatus = decision.status === "REWRITE_REQUIRED" ? "REWRITE_REQUIRED" : "ALLOW"
 
     // ── execute ─────────────────────────────────────────────────────────────
     let result: AggregateSearchResult
     try {
-      result = await this.#provider.runAggregateSearch(guardedSearch(spl, budget, guardStatus))
+      result = await this.#provider.runAggregateSearch(guardedSearch(spl, budget, decision))
     } catch (error) {
       // Blindness, NOT emptiness. A provider that cannot be reached is not an
       // estate with nothing in it, and collapsing the two would turn an outage

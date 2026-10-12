@@ -49,6 +49,7 @@ import type {
 } from "../../src/threat-hunting/types/telemetry.ts"
 import type { HuntingHypothesis } from "../../src/threat-hunting/types/hypothesis.ts"
 import type { ThreatBehavior } from "../../src/threat-hunting/types/threat.ts"
+import { allow } from "../helpers/guard-decisions.ts"
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -464,7 +465,7 @@ describe("§26 G — the reducer bounds what reaches the model", () => {
       guardedSearch(
         "search index=endpoint sourcetype=acme:process earliest=-30d | stats count by host_name, user_name",
         tight,
-        "ALLOW",
+        allow(),
       ),
     )
     const reduced = new ResultReducer().reduceAggregate(raw, tight, {
@@ -492,7 +493,7 @@ describe("§26 G — the reducer bounds what reaches the model", () => {
       guardedSearch(
         "search index=endpoint sourcetype=acme:process earliest=-30d | stats count by host_name, user_name",
         tight,
-        "ALLOW",
+        allow(),
       ),
     )
     const reduced = new ResultReducer().reduceAggregate(raw, tight, {
@@ -522,7 +523,7 @@ describe("§26 G — the reducer bounds what reaches the model", () => {
       guardedSearch(
         "search index=endpoint sourcetype=acme:process earliest=-30d | fields process_command_line | head 10",
         BUDGET,
-        "ALLOW",
+        allow(),
       ),
     )
     const reduced = new ResultReducer().reduceEvidence(raw, BUDGET, {

@@ -459,7 +459,7 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
     return boundedQuery(
       executed,
       boundsFromBudget(this.#budget),
-      decided.status,
+      decided,
       `composed-${operation}`,
     )
   }
