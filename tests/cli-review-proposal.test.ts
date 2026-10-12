@@ -374,6 +374,62 @@ describe("DET-01-02 — what the person is shown, and what the record attests to
     )
     assert.deepEqual(lines, [], "a proposal was shown to a reviewer the decision could not name")
   })
+
+  test("the proposal reaches a terminal as LINES, not as one run-on paragraph", async () => {
+    // The terminal receives the writes CONCATENATED, with nothing added between
+    // them — which is what this test does, and what every other test in this
+    // file does not. They assert `lines.join("\n")`, and that re-supplies
+    // exactly the separators a renderer might have failed to emit, so the whole
+    // suite passed while the command was unreadable: the first version of
+    // `render` put a leading `\n` on section headers and none on the lines
+    // inside a section, and its twenty-nine writes arrived as eight lines —
+    // `── proposal proposal-1 ──candidate  detection-…hypothesis …`. Found by
+    // running the command, not by reading it.
+    const target = proposal()
+    const { lines, write } = recorder()
+    await reviewProposal({
+      proposal: target,
+      prompt: scriptedPrompt("reject"),
+      write,
+      reviewerId: "analyst-a",
+    })
+
+    const rendered = lines.join("").split("\n")
+
+    // Each of these must BEGIN a line. `includes` on the concatenation would not
+    // do: the mashed output CONTAINS every one of these strings too, because a
+    // line that swallowed the next one still contains both.
+    const wholeLines = [
+      `── proposal ${target.id} ──`,
+      `candidate  ${target.candidateId}`,
+      `hypothesis ${target.hypothesisId}`,
+      `status     ${target.status}`,
+      "── the rule ──",
+      target.ir.sourceSpl,
+      `reads      ${target.ir.fieldsRead.join(", ")}`,
+      "── the backtest ──",
+      `window     ${target.backtest.window.earliest} → ${target.backtest.window.latest}`,
+      `firings    ${target.backtest.firings}`,
+      "── the cost ──",
+      "── overlap with existing detections ──",
+      "── validation ──",
+      "── open questions (approving acknowledges ALL of these) ──",
+    ]
+    for (const expected of wholeLines) {
+      assert.ok(
+        rendered.includes(expected),
+        `not rendered as a line of its own: ${JSON.stringify(expected)}\n` +
+          `the terminal received ${rendered.length} line(s):\n${rendered.map((l) => `  ${JSON.stringify(l)}`).join("\n")}`,
+      )
+    }
+
+    // And the arithmetic, so a future renderer that regains the run-on shape by
+    // some other route is caught by the count as well as by the membership.
+    assert.ok(
+      rendered.length >= wholeLines.length + 1,
+      `the proposal arrived as ${rendered.length} line(s); at least ${wholeLines.length + 1} were expected`,
+    )
+  })
 })
 
 // ── the reader: a verifier, not a second constructor ───────────────────────

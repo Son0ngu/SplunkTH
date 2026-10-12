@@ -138,7 +138,7 @@ export async function reviewProposal(options: ReviewProposalOptions): Promise<Re
   const decisionKind = ANSWERS[answer.trim().toLowerCase()]
 
   if (decisionKind === undefined) {
-    write(`\nNothing recorded — ${JSON.stringify(answer.trim())} is not one of the three words.`)
+    write(`\nNothing recorded — ${JSON.stringify(answer.trim())} is not one of the three words.\n`)
     write("The proposal is unchanged and still awaiting a human.\n")
     return {
       kind: "declined",
@@ -161,14 +161,14 @@ export async function reviewProposal(options: ReviewProposalOptions): Promise<Re
   })
 
   if (decisionKind !== "approved") {
-    write(`\nRecorded ${decision.id}: \`${decisionKind}\` on ${proposal.id}.`)
+    write(`\nRecorded ${decision.id}: \`${decisionKind}\` on ${proposal.id}.\n`)
     write("No approved detection was built — a rejection and a request for work both return the proposal.\n")
     return { kind: "recorded", decision }
   }
 
   const approved = buildApproved(decision)
-  write(`\nRecorded ${decision.id}: \`approved\` on ${proposal.id}.`)
-  write(`Built ${approved.id} (digest ${approved.proposalDigest}).`)
+  write(`\nRecorded ${decision.id}: \`approved\` on ${proposal.id}.\n`)
+  write(`Built ${approved.id} (digest ${approved.proposalDigest}).\n`)
   write(
     `It acknowledges ${approved.acknowledgedOpenQuestions.length} open question(s) and is returned to the ` +
       "caller — this command stores nothing and ships nothing.\n",
@@ -184,69 +184,101 @@ export async function reviewProposal(options: ReviewProposalOptions): Promise<Re
  * `proposal.openQuestions` onto the artifact as `acknowledgedOpenQuestions`, so
  * a reviewer who never saw them would be acknowledging sentences they were not
  * shown.
+ *
+ * EVERY LINE CARRIES ITS OWN TERMINATOR, and that is a correction rather than a
+ * style. The first version of this function put a LEADING `\n` on each section
+ * header and nothing at all on the lines inside a section. That is only correct
+ * if every following write also begins with a newline, and most of them do not:
+ * concatenated the way a terminal sees them, the twenty-nine writes below came
+ * out as EIGHT lines, and the proposal reached the reviewer as
+ * `── proposal proposal-1 ──candidate  detection-…hypothesis …` — one run-on
+ * paragraph per section, with the rule and its own scope on the same line.
+ *
+ * The tests did not catch it. They asserted `lines.join("\n")`, which
+ * re-supplies exactly the separators the renderer had failed to emit — a test
+ * that reconstructs the output instead of reading it. It was found by running
+ * the command, and the regression test beside this one now concatenates the
+ * writes the way stdout does.
  */
 function render(proposal: DetectionProposal, write: (line: string) => void): void {
   const { ir, backtest, outcome } = proposal
+  /** One complete line, terminator included — the shape `write` is named for. */
+  const line = (text: string): void => write(`${text}\n`)
 
-  write(`\n── proposal ${proposal.id} ──`)
-  write(`candidate  ${proposal.candidateId}`)
-  write(`hypothesis ${proposal.hypothesisId}`)
-  write(`compiled   ${proposal.createdAt}`)
-  write(`status     ${proposal.status}`)
+  line("")
+  line(`── proposal ${proposal.id} ──`)
+  line(`candidate  ${proposal.candidateId}`)
+  line(`hypothesis ${proposal.hypothesisId}`)
+  line(`compiled   ${proposal.createdAt}`)
+  line(`status     ${proposal.status}`)
 
-  write("\n── the rule ──")
-  write(ir.sourceSpl)
-  write(
+  line("")
+  line("── the rule ──")
+  line(ir.sourceSpl)
+  line(
     `scopes to  ${ir.search.indexes.length} index(es), ${ir.search.sourcetypes.length} sourcetype(s)` +
       (ir.search.unscopedIndex ? "  ⚠ UNSCOPED — reads every readable index" : ""),
   )
-  write(`time       ${ir.timeSemantics}${ir.declaredLookbackSeconds === undefined ? "" : ` (${ir.declaredLookbackSeconds}s)`}`)
-  write(`reads      ${ir.fieldsRead.join(", ") || "(none)"}`)
-  if (ir.exclusions.length > 0) write(`excludes   ${ir.exclusions.length} pattern(s)`)
+  line(`time       ${ir.timeSemantics}${ir.declaredLookbackSeconds === undefined ? "" : ` (${ir.declaredLookbackSeconds}s)`}`)
+  line(`reads      ${ir.fieldsRead.join(", ") || "(none)"}`)
+  if (ir.exclusions.length > 0) line(`excludes   ${ir.exclusions.length} pattern(s)`)
 
-  write("\n── the backtest ──")
-  write(`window     ${backtest.window.earliest} → ${backtest.window.latest}`)
-  write(`firings    ${backtest.firings}`)
-  write(`outcome    ${outcome.kind} / ${outcome.adequacy} (${outcome.reason})`)
-  write(`           ${outcome.detail}`)
+  line("")
+  line("── the backtest ──")
+  line(`window     ${backtest.window.earliest} → ${backtest.window.latest}`)
+  line(`firings    ${backtest.firings}`)
+  line(`outcome    ${outcome.kind} / ${outcome.adequacy} (${outcome.reason})`)
+  line(`           ${outcome.detail}`)
   const unusable = backtest.coverage.filter((entry) => !entry.available)
-  write(
+  line(
     `coverage   ${backtest.coverage.length - unusable.length}/${backtest.coverage.length} field(s) usable` +
       (unusable.length === 0 ? "" : `  ⚠ could not show: ${unusable.map((entry) => entry.field).join(", ")}`),
   )
   if (outcome.limitingFields.length > 0) {
-    write(`limiting   ${outcome.limitingFields.join(", ")}`)
+    line(`limiting   ${outcome.limitingFields.join(", ")}`)
   }
 
-  write("\n── the cost ──")
+  line("")
+  line("── the cost ──")
   if (proposal.cost.measured.length === 0) {
-    write("measured   nothing — the provider never answered")
+    // States the FACT, not a cause. It used to read "the provider never
+    // answered", which names one reason for an empty `measured` list and asserts
+    // it — and the reason is not always that one. In the first real run of this
+    // command the provider answered seven guarded searches; what never ran was a
+    // cost estimator, because Phase C has not been built. A reviewer reading the
+    // old sentence would have concluded something about the provider that the
+    // data does not establish, which is the same over-claim as reading a zero
+    // count as "we looked and it was quiet".
+    line("measured   nothing — no measurement was taken, so the cost is unknown")
   } else {
     for (const entry of proposal.cost.measured) {
-      write(`measured   ${entry.window}: ${entry.scannedBytes} bytes, ${entry.rowsReturned} rows`)
+      line(`measured   ${entry.window}: ${entry.scannedBytes} bytes, ${entry.rowsReturned} rows`)
     }
   }
-  write(`reliability ${proposal.cost.unreliable ? "UNRELIABLE — figures are estimates, not measurements" : "reliable"}`)
+  line(`reliability ${proposal.cost.unreliable ? "UNRELIABLE — figures are estimates, not measurements" : "reliable"}`)
 
-  write("\n── overlap with existing detections ──")
-  write(`at build time  ${proposal.existingDetection.relationship}`)
-  write(`at proposal    ${proposal.overlapAtProposal.relationship}`)
+  line("")
+  line("── overlap with existing detections ──")
+  line(`at build time  ${proposal.existingDetection.relationship}`)
+  line(`at proposal    ${proposal.overlapAtProposal.relationship}`)
   if (proposal.existingDetection.relationship !== proposal.overlapAtProposal.relationship) {
-    write("  ⚠ the two readings disagree — a rule written in the meantime may already cover this")
+    line("  ⚠ the two readings disagree — a rule written in the meantime may already cover this")
   }
 
-  write("\n── validation ──")
-  write(`admissible ${proposal.validation.admissible}`)
+  line("")
+  line("── validation ──")
+  line(`admissible ${proposal.validation.admissible}`)
   if (proposal.validation.noExclusionsJustification !== undefined) {
-    write(`no-exclusions justification: ${proposal.validation.noExclusionsJustification}`)
+    line(`no-exclusions justification: ${proposal.validation.noExclusionsJustification}`)
   }
 
-  write("\n── open questions (approving acknowledges ALL of these) ──")
+  line("")
+  line("── open questions (approving acknowledges ALL of these) ──")
   if (proposal.openQuestions.length === 0) {
-    write("(none)")
+    line("(none)")
   } else {
     proposal.openQuestions.forEach((question, index) => {
-      write(`  ${index + 1}. ${question}`)
+      line(`  ${index + 1}. ${question}`)
     })
   }
 }
