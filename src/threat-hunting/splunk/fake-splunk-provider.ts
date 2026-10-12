@@ -28,6 +28,7 @@ import type {
   LiveSourcetype,
 } from "../types/telemetry.ts"
 import { knowledge, live } from "../types/provenance.ts"
+import { extractLookbackSeconds } from "../planning/search-window.ts"
 import type {
   AggregateSearchResult,
   EvidenceSearchResult,
@@ -385,28 +386,14 @@ export function extractEquals(spl: string, key: string): string | undefined {
 }
 
 /**
- * `earliest=-24h` / `earliest=-30d` / `earliest=-90d@d` → seconds.
+ * `earliest=-24h` / `earliest=-30d` → seconds, or `undefined` for no bound.
  *
- * Returns `undefined` for an absent bound, which is what makes §26 B testable:
- * a query with no time term genuinely has no bound, and the fake must not
- * substitute a default one.
+ * §26 B is why the `undefined` matters: a query with no time term genuinely has
+ * no bound, and the fake must not substitute a default one. Re-exported from
+ * `planning/search-window.ts`, where it is one reader over the whole time
+ * contract rather than a regex that the guard also carried a copy of.
  */
-export function extractLookbackSeconds(spl: string): number | undefined {
-  const match = /(?:earliest|earliest_time)\s*=\s*"?-(\d+)([smhdw])/.exec(spl)
-  if (match === null) return undefined
-  const amount = Number(match[1])
-  const unit = match[2]
-  const scale: Record<string, number> = {
-    s: 1,
-    m: 60,
-    h: 3600,
-    d: 86400,
-    w: 604800,
-  }
-  const factor = unit === undefined ? undefined : scale[unit]
-  if (factor === undefined || Number.isNaN(amount)) return undefined
-  return amount * factor
-}
+export { extractLookbackSeconds }
 
 /** Knowledge-plane provenance for a synthetic field, for symmetry in tests. */
 export function syntheticFieldKnowledge(sourcetype: string, name: string) {

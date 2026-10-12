@@ -64,6 +64,23 @@ export interface QueryIntent {
    * default would hide the fact that nobody chose.
    */
   timeRangeSeconds?: number
+  /**
+   * TW-01: the RESOLVED interval this intent will run over, if the caller has
+   * resolved one.
+   *
+   * `timeRangeSeconds` above states a reach and is what an intent written by
+   * hand or by a model carries; this states two instants and is what the
+   * pipeline works in once the anchor is known. When both are present this one
+   * is authoritative, and the guard verifies the generated SPL against it — so
+   * a query whose text disagrees with the window it was built from is a DENY
+   * rather than a silent preference for one of them.
+   *
+   * Optional because an intent exists BEFORE any window is chosen: §12's whole
+   * point is that the intent is the question and the interval is part of how it
+   * gets asked. An intent with neither field is one nobody bounded, and the
+   * guard refuses it.
+   */
+  window?: SearchWindow
   /** Fields to aggregate or group by. Empty means "count only". */
   groupBy: readonly string[]
   /** Fields the stage needs to read. Drives `fields` selection (§14). */
@@ -101,6 +118,61 @@ export interface SPLCandidate {
   /** The optimizer's reasoning, one line per decision. Reviewable. */
   rationale: readonly string[]
 }
+
+// ── the time contract (TW-01) ───────────────────────────────────────────────
+
+/**
+ * The hard ceiling on ONE search window: 7 days.
+ *
+ * Not a budget, not a default, and not overridable by any caller, configuration
+ * or budget. A wider request is REFUSED rather than shortened — see the
+ * DENY/REWRITE/CLAMP separation in `planning/query-guard.ts`, and note that the
+ * guard rewrites toward a *budget* and denies against this *ceiling*.
+ *
+ * It lives here rather than beside its functions because it is vocabulary the
+ * whole pipeline states, the same reason `STAGE_COST` above lives here.
+ */
+export const MAX_SEARCH_WINDOW_SECONDS = 604_800
+
+/**
+ * ONE query's interval, half-open: `[earliest, latest)`.
+ *
+ * Both instants are ISO 8601 UTC; `latest` is EXCLUSIVE, which is measured
+ * behaviour rather than a preference (`earliest == latest` returns zero events,
+ * `[X, X+1)` returns the events in that one second). Splunk is sent these as
+ * epoch seconds, because ISO is rejected by its time parser in SPL.
+ *
+ * THIS IS NOT AN ESTATE WINDOW. An estate's domain may span years and is never
+ * sent to Splunk; this is a single search, always bounded, never wider than the
+ * ceiling, and always inside the domain.
+ *
+ * `widthSeconds` is derived rather than passed, so a window whose width
+ * disagrees with its own bounds cannot be constructed.
+ */
+export interface SearchWindow {
+  readonly earliest: string
+  readonly latest: string
+  readonly widthSeconds: number
+}
+
+/** A refusal a caller must handle, rather than an exception it may not. */
+export interface WindowRefusal {
+  readonly refusal: string
+}
+
+/**
+ * What a piece of SPL text says about time.
+ *
+ * `none` and `invalid` are kept apart deliberately: `none` is "the query did not
+ * say", `invalid` is "the query said something that cannot be trusted". Both
+ * DENY, but a remedy telling a caller to add a bound to a query that already
+ * carries a contradictory one would be the wrong instruction.
+ */
+export type ParsedWindow =
+  | { kind: "relative"; reachSeconds: number }
+  | { kind: "closed-absolute"; earliest: string; latest: string }
+  | { kind: "none"; reason: string }
+  | { kind: "invalid"; reason: string }
 
 /** §15: HARD runtime budget. Not advisory, not overridable by the model. */
 export interface QueryBudget {
@@ -140,6 +212,15 @@ export interface GuardReason {
     | "expensive-command"
     | "scanned-bytes-exceeds-budget"
     | "concurrency-exceeds-budget"
+    // ── TW-01: the time contract ──────────────────────────────────────────
+    /** The SPL names a time bound that cannot be trusted (see `ParsedWindow`). */
+    | "invalid-time-bound"
+    /** The window is wider than the 7-day hard ceiling. DENY, never narrow. */
+    | "window-exceeds-hard-limit"
+    /** The SPL's window is not the window the intent states. */
+    | "window-not-consistent"
+    /** The window is not inside the estate's configured time domain. */
+    | "window-outside-estate"
   message: string
   /** Set on a flag rather than a refusal — e.g. `transaction` (§16). */
   severity: "deny" | "rewrite" | "flag"

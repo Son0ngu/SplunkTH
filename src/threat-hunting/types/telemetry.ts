@@ -225,6 +225,29 @@ export interface LiveIndex {
   eventCount: number
   /** Bounded lookback the count was taken over, in seconds. */
   overSeconds: number
+  /**
+   * TW-01: the extent Splunk reports for this index — the timestamp of its
+   * FIRST and LAST event, in ISO 8601 UTC.
+   *
+   * These are not new information. `list_indexes` already emits them, the
+   * transport already parses them (`parseIndexList`, `splunk-mcp-client.ts`),
+   * and until TW-01 the provider threw them away one line later — so the
+   * pipeline knew when every index began and ended and searched as though it
+   * did not, anchoring each window to wall-clock now instead. The fix for that
+   * is not a new probe; it is to stop discarding what was already read.
+   *
+   * ABSENT MEANS UNKNOWN, and unknown is a real state rather than an empty one:
+   * `main` and `summary` report no range at all. A reader must render an absent
+   * extent as `extent-unknown` — never as zero, and never as a refusal of the
+   * estate.
+   *
+   * The reported `latest` is the instant of the last event and is therefore
+   * INCLUSIVE, while a `SearchWindow` is exclusive. Nothing here adjusts for
+   * that: the adjustment belongs where a domain is built from this extent, and
+   * `estateWindowFromExtent` is the one place that does it.
+   */
+  earliest?: string
+  latest?: string
 }
 
 /** A sourcetype as observed live (§8 discoverSourcetypes). */
@@ -270,6 +293,30 @@ export interface SplunkEnvironmentProfile {
    * added, the optimizer's gate needs no change to become reachable.
    */
   dataModelCapabilities?: readonly DataModelCapability[]
+  /**
+   * TW-01: THE TIME DOMAIN this estate occupies — configuration, not a query.
+   *
+   * This is the answer to "what does *now* mean here", and it is the reason
+   * `latest=now` was wrong for this repository: BOTSv1's domain ends in August
+   * 2016, so a window anchored to wall-clock now is anchored roughly a decade
+   * away from the data. It may span weeks, months or years — the whole estate —
+   * and it is NEVER itself sent to Splunk and never handed to an SPL composer.
+   * A search is built from a `SearchWindow`, which is one query's interval and
+   * must lie inside this domain.
+   *
+   * ABSENT MEANS "the present is the wall clock", which is the honest reading
+   * for an estate that is being searched as it is lived in, and is why there is
+   * no default value here: a default would silently point somewhere.
+   *
+   * CARRIED AS `{earliest, latest}` RATHER THAN AS AN `asOf` ANCHOR. An earlier
+   * draft of TW-01 put a derived `asOf` on this interface as well. It was
+   * dropped because a field that is by construction equal to another field on
+   * the same object is a second source of truth waiting to drift — the exact
+   * fault TW-01 exists to remove. `estateAnchor()` in `planning/search-window.ts`
+   * derives the anchor from this one field, so there is one place to read and
+   * nothing to keep in sync.
+   */
+  estateWindow?: { readonly earliest: string; readonly latest: string }
   guidelines: readonly SearchGuideline[]
   /** Every knowledge/live conflict found while building this profile (§10). */
   disagreements: readonly Disagreement[]

@@ -42,6 +42,7 @@
 import type { SPLCandidate, GuardDecision, GuardReason, QueryBudget, QueryIntent } from "../types/query.ts"
 import type { SplunkEnvironmentProfile } from "../types/telemetry.ts"
 import { analyseSpl } from "../../permissions/spl-risk.ts"
+import { extractLookbackSeconds } from "./search-window.ts"
 
 /** Commands the guard treats as expensive, with the severity of each. */
 const EXPENSIVE_COMMANDS: Readonly<Record<string, GuardReason["severity"]>> = {
@@ -254,18 +255,13 @@ function rewrite(
 
 // ── minimal extraction (same discipline as the fake provider) ───────────────
 
+/**
+ * Re-exported, not defined here. It used to be defined here AND in
+ * `fake-splunk-provider.ts`, as two byte-identical regexes with two separate
+ * `scale` tables; it now comes from `search-window.ts` so the two callers cannot
+ * drift apart about what the same query's time term means.
+ */
 export { extractLookbackSeconds }
-
-function extractLookbackSeconds(spl: string): number | undefined {
-  const match = /(?:earliest|earliest_time)\s*=\s*"?-(\d+)([smhdw])/.exec(spl)
-  if (match === null) return undefined
-  const amount = Number(match[1])
-  const unit = match[2]
-  const scale: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 }
-  const factor = unit === undefined ? undefined : scale[unit]
-  if (factor === undefined || Number.isNaN(amount)) return undefined
-  return amount * factor
-}
 
 function extractTerm(spl: string, key: string): string | undefined {
   const pattern = new RegExp(

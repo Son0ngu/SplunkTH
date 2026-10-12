@@ -50,6 +50,7 @@ import type { QueryIntent, SPLCandidate } from "../types/query.ts"
 import type { DetectionIR } from "./detection-ir.ts"
 import type { DetectionQueryPlan } from "./detection-query-plan.ts"
 import type { BacktestWindow } from "./backtest-window.ts"
+import { termsOutsideQuotes } from "../planning/spl-text.ts"
 
 /** Why a plan could not be turned into a runnable backtest. */
 export interface BacktestQueryRefusal {
@@ -350,38 +351,15 @@ function boundRawStage(spl: string, plan: DetectionQueryPlan): string {
 }
 
 /**
- * Split an SPL fragment into terms, treating a quoted value as ONE term.
+ * `termsOutsideQuotes` now lives in `planning/spl-text.ts` and is imported above.
  *
- * This is the property that makes rebinding safe: `process_command_line="*IEX*"`
- * comes back whole, so removing a time term cannot accidentally cut a predicate
- * in half — which is exactly what a plain `split(/\s+/)` does to a value
- * containing a space.
+ * It moved because `QueryGuard` needs the same reading and a second copy would
+ * drift: the property that makes rebinding safe — `process_command_line="*IEX*"`
+ * comes back whole, so removing a time term cannot cut a predicate in half — is
+ * the same property that stops the guard reading a time term out of a quoted
+ * value. One function, so the guard and the adapter cannot disagree about where
+ * a term ends.
  */
-function termsOutsideQuotes(text: string): readonly string[] {
-  const terms: string[] = []
-  let current = ""
-  let quote: string | undefined
-  for (const character of text) {
-    if (quote !== undefined) {
-      current += character
-      if (character === quote) quote = undefined
-      continue
-    }
-    if (character === '"' || character === "'") {
-      quote = character
-      current += character
-      continue
-    }
-    if (/\s/.test(character)) {
-      if (current.length > 0) terms.push(current)
-      current = ""
-      continue
-    }
-    current += character
-  }
-  if (current.length > 0) terms.push(current)
-  return terms
-}
 
 /**
  * The window as a lookback, or `undefined` for an interval that is not usable.
