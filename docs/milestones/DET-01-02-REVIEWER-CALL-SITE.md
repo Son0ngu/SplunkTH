@@ -194,9 +194,10 @@ guess. A verifier for the plan is DET-01-03's, and the refusal names it.
 | Check | Result |
 |---|---|
 | `npm run typecheck` (`tsc --noEmit`) | **exit 0** |
-| `npm test` | **1024 / 1024 pass, 0 fail, 0 skipped, 0 todo** (219 suites) |
+| `npm test` | **1025 / 1025 pass, 0 fail, 0 skipped, 0 todo** (219 suites) |
 | Baseline before DET-01-02 | 969 / 969 (211 suites) |
-| New tests | **55**, in 8 suites, `tests/cli-review-proposal.test.ts` |
+| New tests | **56**, in 8 suites, `tests/cli-review-proposal.test.ts` |
+| End-to-end run | **done, for real** — see [§6.1](#61-what-running-it-for-real-found) |
 | `derivedOpenQuestions` extraction | behaviour-preserving — the 117 DET-01 tests pass unchanged |
 | §10 entry-point regex over the two new modules | NONE |
 | `recordDecision` / `buildApproved` callers in `src/` | **`src/cli/review-proposal.ts`** |
@@ -213,6 +214,45 @@ the decision follows the answer for *every* verdict, including verdicts no
 channel currently produces — so those two are hand-built, and `recordDecision`
 is documented as having to tolerate exactly that.
 
+### 6.1 What running it for real found
+
+The suite was green and the command was unreadable. Both were true at once, and
+the second is why this section exists.
+
+`scripts/review-demo.ts` was written to produce a **real** proposal document
+(the repository had none — see §8), and the command was then driven under a
+pseudo-terminal with every answer. It worked on the first try and printed the
+proposal as one run-on paragraph per section:
+
+```
+── proposal proposal-1 ──candidate  detection-…hypothesis …compiled   …status     awaiting-human
+── the rule ──search index=endpoint sourcetype=acme:process …scopes to  1 index(es)time       openreads      …
+```
+
+`render` put a **leading** `\n` on each section header and nothing at all on the
+lines inside a section, which is only correct if every following write also
+begins with a newline — and most do not. Concatenated the way a terminal sees
+them, its **twenty-nine writes arrived as eight lines**.
+
+**Why 1024 passing tests did not catch it.** Every rendering assertion in the
+suite reads `lines.join("\n")` — and joining with `\n` re-supplies exactly the
+separators the renderer had failed to emit. The test reconstructed the output
+instead of reading it, so it could not fail. The regression test added here
+concatenates the writes with `join("")`, which is what stdout does, and asserts
+that fourteen named fields each **begin a line**. That test fails against the
+old renderer and passes against the new one.
+
+A second, smaller over-claim was fixed in the same pass. The empty-cost line read
+`measured   nothing — the provider never answered`, naming one cause for an empty
+`measured` list and asserting it. In the real run the provider answered seven
+guarded searches; what never ran was a cost estimator, because Phase C is not
+built. The line now states the fact — no measurement was taken, so the cost is
+unknown — which is the same correction as reading a zero count as "we could not
+look" rather than "we looked and it was quiet".
+
+Neither defect was reachable by reading the code with the tests beside it. Both
+were reachable by running the command once, which is the argument for running it.
+
 ---
 
 ## 7. Not verified
@@ -220,11 +260,25 @@ is documented as having to tolerate exactly that.
 - **No live Splunk, no live model call, no live NotebookLM.** `--review` never
   constructs a provider; it is handled before `createProvider` is reached, so a
   review needs no API key and no workspace.
-- **No human has run this command.** The TTY check is tested by reading
-  `main.ts`, not by driving a real terminal — a real terminal is not something a
-  test can witness. This is the same limit L4 named for DET-01, narrowed: the
-  call site is now reachable, and the reachability is asserted; the *person* is
-  still not something the suite can produce.
+- ~~**No human has run this command.**~~ **AMENDED — it has now been run, by
+  machine, under a pseudo-terminal** (`script -qec`, which allocates a real tty
+  and satisfies `stdin.isTTY`, so the guard fires exactly as it would for a
+  person). All five answer paths were driven: `approve` → exit 0, a decision and
+  an artifact; `reject` and `needs-work` → exit 0, a decision and no artifact; a
+  blank answer and `maybe` → exit 1, **nothing recorded**. Eight tampered
+  documents were refused before anything was shown, and all five CLI refusals
+  fired (no `--reviewer`, `--review --hunt`, a piped stdin, `--reviewer` without
+  `--review`, a file that is not a proposal).
+
+  **What this does and does not establish.** It establishes that the command
+  runs, renders, asks, records and refuses as designed on a real terminal, and
+  it is what found the rendering defect in §6.1. It does **not** establish that
+  a person has used it: the pseudo-terminal is a machine standing where a person
+  stands, and `stdin.isTTY` is a property of the file descriptor, not evidence
+  of intent. The TTY check still proves only that something interactive is
+  attached — which is why the reviewer id is required by name rather than
+  inferred, and why the record says `human` because the design says so, not
+  because the terminal can tell.
 - **No mutation run.** DET-01's nine-mutation methodology was not repeated here.
   The claim "the answer decides, not the verdict" is covered behaviourally
   twelve ways, which is stronger than a mutation for that specific property, but
@@ -239,6 +293,16 @@ is documented as having to tolerate exactly that.
   `DetectionBuilder.build`), but nothing in `src/` assembles a `DetectionProposal`
   from one. So the producer side of this channel is still a document someone
   writes. That is DET-01-03's territory and is named here rather than implied.
+
+  **Amended:** `scripts/review-demo.ts` now drives the whole chain — hunt →
+  `parseDetection` → `validate` → `compile` → `BacktestEngine.run` →
+  `buildProposal` — and writes the result as a document, so the channel has a
+  demonstrated producer even though `src/` has none. It deliberately stops
+  there: it never calls `recordDecision` or `buildApproved`, because a script
+  that could record a decision would be §10's boundary undone by `npm run`.
+  The `plan` it compiles is **not** passed to `buildProposal` (the reader
+  refuses a plan), so the proposal it emits carries `adequacy: unknown` — see
+  [L10](../DET-01-LIMITATIONS.md).
 - **`FalsePositiveSummary` is still caller-populated.** §6's analyzer is not
   built, so an empty summary means "never taken", not "clean" — and the reader
   admits an empty one because `buildProposal` does. Unchanged from DET-01.

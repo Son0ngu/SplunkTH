@@ -133,6 +133,28 @@ of this channel is a document someone writes. DET-01-03's neighbourhood.
 `plan` is refused outright rather than verified, for the same reason: it is
 optional, `classifyBacktest` reads it, and this reader does not verify its shape.
 
+### L10. Through the review channel, `no-firing` cannot be reached (DET-01-02)
+
+`classifyBacktest` reads the plan to decide `adequacy`, and `readProposalDocument`
+refuses a document that carries a plan (L9). Put together, every proposal
+reachable by `--review` has `adequacy: unknown`, so a backtest with **zero**
+firings classifies as `inconclusive` — never as `no-firing`. The four-way
+separation is intact and the direction is the conservative one (`inconclusive`
+refuses nothing; `no-firing` is the only kind that refutes), but it has a cost
+that was not stated until the command was run: **the sentence "the rule was
+tested and it did not fire" cannot reach a human through this channel at all.**
+
+Observed, not inferred. The first real run produced a rule with 1,324 firings and
+the reviewer was shown `matched / unknown`; had the same rule fired zero times it
+would have read `inconclusive / unknown`, and a reviewer would have had no way to
+tell "the estate could not have shown this rule" from "the estate could have and
+it was quiet".
+
+This closes when a `DetectionQueryPlan` verifier exists beside the producer that
+emits both — DET-01-03's territory. Until then the channel is honest about it:
+`unknown` is what `adequacy` means, and the alternative (trusting an unverified
+plan) is the thing the refusal exists to prevent.
+
 ---
 
 ## Backlog

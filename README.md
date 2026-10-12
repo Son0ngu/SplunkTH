@@ -31,7 +31,7 @@
 > caller in `src/`**, which is why that and GUARD-01 stayed latent. Both are
 > **fixed**: the mapping is now enforced by `requiresApproval` and pinned by 9
 > tests, and the surface is registered behind `--hunt`.
-> **Frozen state:** 1024/1024 offline tests, 0 fail, **and `npm run typecheck`
+> **Frozen state:** 1025/1025 offline tests, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
 > rather than type-checks. All four are fixed: three unsafe
@@ -47,10 +47,15 @@
 > It exits 0 after PERM-01/TOOLS-01. The count moved 953 → 969: nine tests for
 > the §18 mapping and seven for the wiring, which are the first tests to drive a
 > tool through the permission layer at all.
-> It exits 0 after DET-01-02. The count moved 969 → 1024: the fifty-five tests
+> It exits 0 after DET-01-02. The count moved 969 → 1025: the fifty-six tests
 > for the reviewer call site, which are the first tests to reach §10's human edge
 > from `src/` at all — before this, `recordDecision` and `buildApproved` had **no
-> caller in `src/`**, and the boundary could not be crossed by anyone.
+> caller in `src/`**, and the boundary could not be crossed by anyone. The last
+> of the fifty-six was added after the command was run for real: it concatenates
+> the renderer's writes the way stdout does, and the other fifty-five had been
+> joining them with `\n`, which re-supplied the line breaks the renderer was
+> failing to emit. See
+> [DET-01-02-REVIEWER-CALL-SITE.md §6.1](docs/milestones/DET-01-02-REVIEWER-CALL-SITE.md#61-what-running-it-for-real-found).
 >
 > **No live environment of any kind has been verified.** The Splunk MCP provider, the NotebookLM
 > knowledge adapter and the DeepSeek provider are all implemented and offline-tested, but none has
@@ -121,7 +126,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 1024 offline tests, no network, no credentials
+npm test               # 1025 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -142,6 +147,23 @@ node src/cli/main.ts --provider fake --prompt "hello"
 Permission postures (`--profile`): `ask`, `allow-edits`, `plan`, `deny-prompts`, `trusted`. All
 five still **deny any write outside the workspace root** — that boundary is a hard constraint and
 no profile, approval, or remembered rule can override it.
+
+### Reviewing a detection proposal
+
+`--review` is the human edge of the detection pipeline (§10). It shows a proposal, asks a person to
+approve, reject or send it back for work, and records the answer — then exits. It needs an
+interactive terminal, because a piped stdin is not a person deciding.
+
+```bash
+node scripts/review-demo.ts                    # build a real proposal offline → scratch/review-demo/
+node src/cli/main.ts --review scratch/review-demo/proposal.json --reviewer analyst-a
+```
+
+`review-demo.ts` drives the real chain (hunt → IR → validator → plan → backtest → `buildProposal`)
+over the **synthetic** estate and writes the document. It never records a decision — only
+`--review` does that, and only from a typed answer. See
+[DET-01-02](docs/milestones/DET-01-02-REVIEWER-CALL-SITE.md) and
+[L9/L10](docs/DET-01-LIMITATIONS.md) for what the document channel does and does not prove.
 
 ---
 
@@ -318,8 +340,9 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 1024 tests
-scripts/          Opt-in live provider smoke test
+tests/            Offline test suite (node:test), 1025 tests
+scripts/          Opt-in live provider smoke test; review-demo.ts builds a real
+                  proposal document offline (no live Splunk, no decision recorded)
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs
 docs/milestones/  Frozen milestone checkpoints (TH6C-RECONCILIATION.md)
