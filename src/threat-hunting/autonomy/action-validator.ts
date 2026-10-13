@@ -597,6 +597,12 @@ export function validateAgainstState(
  * Note the asymmetry: a planner may always conclude `inconclusive` or
  * `insufficient-environment`. Those are the honest outcomes and refusing them
  * would leave a hunt unable to stop (§6 of the hypothesis type).
+ *
+ * The two directions of a finding are held to the same standard of "the
+ * analyzer must actually have read it": `supported` needs a supporting ledger
+ * entry, and `refuted` needs the analyzer's verdict to BE `refuted`. Neither may
+ * be assembled by the planner out of a run that established nothing — see the
+ * note on the `refuted` branch below for why that one was the hole.
  */
 function checkConclusion(
   conclusion: HuntConclusion,
@@ -646,6 +652,27 @@ function checkConclusion(
       return (
         "cannot conclude `refuted` — nothing has been analyzed yet, so there is no basis for a negative " +
         "finding. Absence of evidence is not evidence of absence (§28 of TH6C)."
+      )
+    }
+    // The mirror of the `supported` branch's `hasSupportingEvidence` check, and
+    // the one it was missing. A positive conclusion is refused unless a
+    // `supporting` ledger entry carries it; a NEGATIVE conclusion was refused
+    // only when the analyzer disagreed in the other direction, so an analyzer
+    // verdict of `inconclusive` — "we could not look", or "the observations are
+    // not distinguishable" — or of `needs-more-evidence` — "ask a narrower
+    // question" — let the planner mint `refuted` from a reading that refuted
+    // nothing. §32: "REFUTED requires valid negative evidence, not missing
+    // evidence." `inconclusive` IS missing evidence, and a negative finding is
+    // the most damaging thing this system can output from one.
+    //
+    // Written as "must be `refuted`" rather than a list of the verdicts refused,
+    // so a verdict added to the analyzer's vocabulary later arrives here already
+    // denied rather than silently admitted.
+    if (context.analyzerVerdict !== "refuted") {
+      return (
+        `cannot conclude \`refuted\` — the evidence analyzer's verdict is \`${context.analyzerVerdict}\`, which is ` +
+        `not a refutation (§32). A negative finding must be the analyzer's own reading of the evidence, not the ` +
+        `planner's inference from a run that did not establish one. Conclude \`inconclusive\` instead.`
       )
     }
   }

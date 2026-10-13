@@ -37,10 +37,29 @@
  * an untested rule as a quiet one, and "the rule did not fire in the backtest" is
  * the single most reassuring sentence in the whole pipeline. It must not be
  * available to a backtest that did not run.
+ *
+ * TW-08: THE SAME SENTENCE IS UNAVAILABLE TO A RUN THAT RETURNED NO ACCOUNTING ROW
+ *
+ * "Cannot be run" and "ran and returned nothing" are not the only two cases. A
+ * third exists and used to fall through to `no-firing`: the search DID run, and
+ * zero rows reached this engine, and nothing in the result accounted for the
+ * zero. `complete` with an empty row set is the transport and the reduction
+ * disagreeing about how many answers they saw; `partial` with zero rows is a set
+ * that was clipped before we could read anything from it. Neither is a quiet
+ * rule, and both used to produce `firings: 0` with `evaluable: true`.
+ *
+ * The test is `accountsForEmptyResult(outcome, rows.length)`, applied to the same
+ * quantity the provider applies it to. A zero that arrives WITHOUT an accounting
+ * row is `evaluable: false`, which `classifyBacktest` already turns into
+ * `not-run` — so it can never be `no-firing`, and `refutes()` never returns true
+ * from it. The `{count: 0}` summary row that a bare `| stats count` returns over
+ * a quiet window IS an accounting row, so the ordinary genuine negative is
+ * untouched at 0.7 support.
  */
 
 import type { HuntOrchestrator } from "../hunt-orchestrator.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
+import { accountsForEmptyResult } from "../splunk/splunk-provider.ts"
 import type { SplunkProvider } from "../splunk/splunk-provider.ts"
 import type { QueryBudget, SPLCandidate, QueryIntent } from "../types/query.ts"
 import type { ReductionWarning, EvidenceSample, ObservedEntity } from "../types/evidence.ts"
@@ -176,7 +195,16 @@ export class BacktestEngine {
       // `complete` and `no-data` are the two outcomes that MEAN something about
       // this rule: the search ran over the whole window, and the rows are the
       // answer. Everything else is recorded, not silently counted.
+      //
+      // TW-08: and the OUTCOME alone is not enough — the SHAPE has to agree with
+      // it. A zero firing count is a reading of the rule only when the run
+      // accounts for the empty result; see `accountsForEmptyResult` and the
+      // header. `rows.length` is the right second argument here because
+      // `runAggregateSearch` hands this engine the reduced rows, which is the
+      // same set the reduction itself read.
       const outcome = result.meta.outcome
+      const firings = rows.reduce((total, row) => total + Number(row["count"] ?? 0), 0)
+      const accountedFor = accountsForEmptyResult(outcome, rows.length)
       const warnings: ReductionWarning[] = []
       if (outcome !== "complete" && outcome !== "no-data") {
         warnings.push({
@@ -186,10 +214,22 @@ export class BacktestEngine {
             `firing count below is what the run returned and not what the rule did over the interval`,
         })
       }
+      // Two warnings can stand together: `rows-truncated` reports that the count
+      // is not a reading of the rule, and this one reports that the ZERO
+      // specifically is not a negative. For a `complete` run that returned no row
+      // at all only the second fires, which is the case that used to slip through.
+      if (firings === 0 && !accountedFor) {
+        warnings.push({
+          code: "negative-unestablished",
+          message:
+            `the backtest reported \`${outcome}\` and returned no row to report the zero, so ` +
+            `this is not a negative result for the rule over this window: the run did not establish one`,
+        })
+      }
       return {
         candidateId: ir.candidateId,
         window,
-        firings: rows.reduce((total, row) => total + Number(row["count"] ?? 0), 0),
+        firings,
         samples: [],
         entityFirings: entityFirings(ir, rows),
         coverage,
@@ -200,7 +240,16 @@ export class BacktestEngine {
         // `unknown` may not — the first says the estate lacked what the query
         // needed, the second says the transport could not account for the run at
         // all, and neither is a search over this window.
-        evaluable: outcome !== "insufficient-environment" && outcome !== "unknown",
+        //
+        // TW-08 adds the second half of the same thought: an outcome that MAY
+        // claim the window still may not claim a NEGATIVE from zero firings
+        // unless the run accounted for the empty result. A positive count is
+        // unaffected — a row that arrived speaks for itself whatever the
+        // transport's bookkeeping said about the rest of the set.
+        evaluable:
+          outcome !== "insufficient-environment" &&
+          outcome !== "unknown" &&
+          (firings > 0 || accountedFor),
       }
     } catch (error) {
       return refused(ir, window, coverage, queryId, error)

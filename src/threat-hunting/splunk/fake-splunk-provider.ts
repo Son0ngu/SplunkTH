@@ -341,7 +341,16 @@ export class FakeSplunkProvider implements SplunkProvider {
         // A raw retrieval that returns nothing over a window the estate has no
         // events in is `no-data`, not a failure — the distinction §28 asks for,
         // stated rather than left to the caller's row count.
-        outcome: returned.length > 0 ? "complete" : "no-data",
+        //
+        // Read from the events the RUN matched, not from the ones the budget cap
+        // let through — the mirror of the aggregate path above, and the same
+        // reason. `returned` is ours (it is `min(maxRawEvents, maxEvidenceSamples)`
+        // wide), while `no-data` is a statement about the estate. With either cap
+        // at 0 the two disagree on every nonempty match, and the old reading
+        // reported an estate full of matching events as one that had none. The
+        // cap is this provider's own bounded query — we asked for that many — so
+        // a nonempty match is `complete`, not `partial`.
+        outcome: events.length > 0 ? "complete" : "no-data",
       },
       events: returned.map((event) => ({
         host_name: event.host,

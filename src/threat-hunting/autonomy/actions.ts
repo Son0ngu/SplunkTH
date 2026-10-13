@@ -229,6 +229,11 @@ export interface RefineHypothesisAction extends ActionRationale {
  * availability. A planner that concludes `supported` over evidence the analyzer
  * called `inconclusive` gets its conclusion REJECTED (§21, §34.H) — the
  * conclusion is recorded as rejected and the hunt does not take the status.
+ *
+ * The negative side is held to the same rule and is stricter for it: `refuted`
+ * is rejected unless the analyzer's verdict is itself `refuted` (§32), because
+ * "the evidence refutes the hypothesis" is the one claim that must never be
+ * assembled from a run that established nothing.
  */
 export type HuntConclusion =
   | "supported"
