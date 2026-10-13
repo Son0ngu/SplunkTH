@@ -73,6 +73,17 @@
 > reachable** — `totalEvents > 0` with no rows cannot occur, because the live client
 > never sets `totalEvents` and the provider derives it from the same rows the
 > reducer sees. Measured, not assumed; recorded in `docs/BACKLOG.md` D13.
+> It exits 0 again after D14, which audited that family's **reach** rather than its
+> rule and found three sites the earlier passes had not searched — the backtest
+> engine certified a zero the run never accounted for (its half of D13, unsplit),
+> the validator accepted a `refuted` conclusion from an analyzer that had asked for
+> more evidence, and the offline provider derived the raw path's outcome from the
+> list *after* its own budget cap — plus the surface a **model** reads, where both
+> search tools returned the counts and dropped the sentence. The count moved
+> 1123 → 1129 across 245 suites. Two disclosures bound it: that audit's
+> completeness-critic pass **failed on an auth error** (19 agents, 18 done), so its
+> four findings were never gap-checked; and the pre-cap row count the transport
+> parses and then discards is a named seam, deliberately left unbuilt.
 >
 > **One live environment has been verified — partially.** The Splunk MCP evidence
 > adapter has now run against a real **BOTSv1** estate: `discoverIndexes`,
