@@ -34,6 +34,12 @@ import {
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
 import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
 import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import type {
+  AggregateSearchResult,
+  GuardedSearch,
+  SearchOutcome,
+} from "../../src/threat-hunting/splunk/splunk-provider.ts"
+import { classifyBacktest } from "../../src/threat-hunting/detection/backtest-outcome.ts"
 import { QueryGuard } from "../../src/threat-hunting/planning/query-guard.ts"
 import { parseDetection } from "../../src/threat-hunting/detection/detection-ir.ts"
 import { DetectionCompiler } from "../../src/threat-hunting/detection/detection-compiler.ts"
@@ -863,6 +869,40 @@ const RECONCILED_ESTATE = new ReconciliationEngine().reconcile({
 
 // ── 4. BacktestEngine contract ──────────────────────────────────────────────
 
+/**
+ * An aggregate run whose SHAPE and OUTCOME are both chosen by the test.
+ *
+ * TW-08: `firings` is computed from the rows, so the two questions the engine
+ * must keep apart are "what did the run report?" and "did anything reach us?".
+ * This fixture lets a test hold either one fixed and vary the other — which is
+ * the only way to assert that a zero is a reading of the rule rather than of
+ * the transport.
+ */
+class AggregateRun extends FakeSplunkProvider {
+  readonly #outcome: SearchOutcome
+  readonly #rows: AggregateSearchResult["rows"]
+  constructor(outcome: SearchOutcome, rows: AggregateSearchResult["rows"] = []) {
+    super()
+    this.#outcome = outcome
+    this.#rows = rows
+  }
+
+  override async runAggregateSearch(search: GuardedSearch): Promise<AggregateSearchResult> {
+    await super.runAggregateSearch(search)
+    return {
+      meta: {
+        totalEvents: this.#rows.reduce((sum, row) => sum + Number(row["count"] ?? 0), 0),
+        returnedRows: this.#rows.length,
+        executedSpl: search.spl,
+        window: search.window,
+        outcome: this.#outcome,
+      },
+      columns: this.#rows.length > 0 ? ["count"] : [],
+      rows: this.#rows,
+    }
+  }
+}
+
 describe("DET-01 §5 — the backtest executes only searches the orchestrator guarded", () => {
   const window = BACKTEST_WINDOW
 
@@ -969,6 +1009,95 @@ describe("DET-01 §5 — the backtest executes only searches the orchestrator gu
       result.warnings.map((warning) => warning.code),
       ["negative-unestablished"],
     )
+  })
+
+  it("refuses to certify a ZERO the run did not account for (TW-08)", async () => {
+    // The third case, and the one that used to slip through both guards. "Cannot
+    // be run" is `refused`; "ran and accounted for an empty result" is a genuine
+    // negative. This is neither: the search ran, zero rows reached the engine,
+    // and nothing in the result said the zero was the estate's answer.
+    //
+    // `firings` is computed from the rows, so it is 0 in both of the first two
+    // cases as well — the count cannot tell them apart, and `evaluable` is what
+    // does. Which is why this asserts BOTH the flag and the classification: a
+    // `not-run` result can never be a `no-firing`, and `refutes()` returns true
+    // only for `no-firing`.
+    const cases: {
+      what: string
+      outcome: SearchOutcome
+      rows: AggregateSearchResult["rows"]
+      evaluable: boolean
+      firings: number
+      codes: string[]
+    }[] = [
+      {
+        what: "`complete` with no row in hand — the transport and the reduction disagree",
+        outcome: "complete",
+        rows: [],
+        evaluable: false,
+        firings: 0,
+        codes: ["negative-unestablished"],
+      },
+      {
+        what: "`partial` with no row in hand — a clipped set read as a quiet rule",
+        outcome: "partial",
+        rows: [],
+        evaluable: false,
+        firings: 0,
+        codes: ["rows-truncated", "negative-unestablished"],
+      },
+      {
+        what: "`no-data` — the estate was searched and had nothing",
+        outcome: "no-data",
+        rows: [],
+        evaluable: true,
+        firings: 0,
+        codes: [],
+      },
+      {
+        what: "`complete` with the `{count: 0}` row a bare `| stats count` returns",
+        outcome: "complete",
+        rows: [{ count: 0 }],
+        evaluable: true,
+        firings: 0,
+        codes: [],
+      },
+      {
+        what: "`partial` with a row that DID report firings — a positive reading stands",
+        outcome: "partial",
+        rows: [{ count: 3 }],
+        evaluable: true,
+        firings: 3,
+        codes: ["rows-truncated"],
+      },
+    ]
+
+    const { hunt, candidate } = await realHunt()
+    const ir = parseDetection(candidate)
+
+    for (const testCase of cases) {
+      const splunk = new AggregateRun(testCase.outcome, testCase.rows)
+      const engine = new BacktestEngine({ hunt, splunk, queryBudget: DEFAULT_QUERY_BUDGET, environment: ENVIRONMENT })
+      const result = await engine.run(ir, window, planFor(ir, window))
+      const outcome = classifyBacktest(result)
+
+      assert.equal(result.evaluable, testCase.evaluable, `evaluable for ${testCase.what}`)
+      assert.equal(result.firings, testCase.firings, `firings for ${testCase.what}`)
+      assert.deepEqual(
+        result.warnings.map((warning) => warning.code),
+        testCase.codes,
+        `warnings for ${testCase.what}`,
+      )
+      // The consequence, asserted rather than assumed: the refused zeros are
+      // `not-run` and the accounted-for ones are not, which is what keeps
+      // `refutes()` — true only for `no-firing` — away from them.
+      assert.equal(
+        outcome.kind === "not-run",
+        !testCase.evaluable,
+        `classification for ${testCase.what}`,
+      )
+      assert.equal(outcome.firings, testCase.firings)
+    }
   })
 
   it("never mints its own search — the guard is upstream, not inside it", () => {

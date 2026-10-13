@@ -26,6 +26,11 @@ import { describe, it } from "node:test"
 import { HuntController } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
 import { FakeHuntPlanner, canonicalHuntScript } from "../../src/threat-hunting/autonomy/planner.ts"
 import { allowedActions } from "../../src/threat-hunting/autonomy/allowed-actions.ts"
+import type { AllowedActionInput } from "../../src/threat-hunting/autonomy/allowed-actions.ts"
+import {
+  validateAgainstState,
+  type StateValidationContext,
+} from "../../src/threat-hunting/autonomy/action-validator.ts"
 import { BudgetLedger, DEFAULT_HUNT_BUDGET, type HuntBudget } from "../../src/threat-hunting/autonomy/budget.ts"
 import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
 import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
@@ -44,6 +49,36 @@ const SCENARIO: ThreatInput = {
     "The command line uses DownloadString or IEX against an external host.",
     "The window is hidden to avoid user interaction.",
   ].join(" "),
+}
+
+/**
+ * The allow-list input the state validator carries.
+ *
+ * Carried, not read: `validateAgainstState`'s conclusion check takes the verdict
+ * and the evidence availability and nothing else. It is supplied whole because
+ * `StateValidationContext` requires it, and it is deliberately the MOST
+ * permissive shape — a state in which every action is legal — so a refusal in a
+ * test below can only have come from the rule under test.
+ */
+const ALLOW_INPUT: AllowedActionInput = {
+  hypothesisCount: 1,
+  openHypotheses: 1,
+  hasExecutableMapping: true,
+  hasLiveVerification: true,
+  hasCandidateEntities: true,
+  hasEvidence: true,
+  knowledgeAvailability: "available",
+  evidenceAvailability: "available",
+  maxTelemetryVerifications: 4,
+  remaining: {
+    plannerTurnsRemaining: 12,
+    hypothesesRemaining: 3,
+    knowledgeLookupsRemaining: 4,
+    telemetryVerificationsRemaining: 4,
+    aggregateSearchesRemaining: 4,
+    evidenceSearchesRemaining: 3,
+    refinementsRemaining: 3,
+  },
 }
 
 /** Run the canonical hunt under a given budget, with optional overrides. */
@@ -537,6 +572,132 @@ describe("§32 — the planner proposes a conclusion; the controller validates i
       undefined,
       "a rejected conclusion must fabricate no detection candidate (§33)",
     )
+  })
+})
+
+// ── TW-08 (D14): the NEGATIVE half of §32/§21 ───────────────────────────────
+
+/**
+ * The canonical hunt, narrowed to ONE host at the evidence stage, then concluded
+ * `refuted` by the planner.
+ *
+ * The analyzer's answer to that evidence is `needs-more-evidence`, and it is
+ * right: a distinguishing indicator was found, on one host, which is as
+ * consistent with a user installing software as with the described behaviour.
+ * The planner asking for a second host — or widening — is the step the analyzer
+ * named.
+ *
+ * This is not a contrived fixture. The only change from the canonical script is
+ * `candidateEntityIds`, narrowed to the loudest host the aggregate actually
+ * surfaced; every verdict below is produced by the real analyzer from the real
+ * `FakeSplunkProvider`, and every action passes the real validator.
+ */
+async function huntRefutingOneHost(): Promise<Awaited<ReturnType<HuntController["run"]>>> {
+  const script = canonicalHuntScript(HYPOTHESIS_ID)
+  const evidenceStep = script[4]
+  if (evidenceStep?.type !== "RUN_EVIDENCE_SEARCH") {
+    // A narrowing, not a formality: `canonicalHuntScript` returns the closed
+    // union, so spreading `script[4]` unchecked would let this fixture edit
+    // whatever turn happened to sit there. If the script's shape changes, this
+    // fails loudly rather than quietly building a different action.
+    throw new Error("the canonical script no longer runs raw evidence on its fifth turn")
+  }
+  const hunt = new HuntController({
+    knowledge: new FakeKnowledgeProvider(),
+    splunk: new FakeSplunkProvider(),
+    planner: new FakeHuntPlanner([
+      script[0]!,
+      script[1]!,
+      script[2]!,
+      script[3]!,
+      { ...evidenceStep, candidateEntityIds: ["host_name:host-014"] },
+      {
+        type: "CONCLUDE_HUNT",
+        hypothesisId: HYPOTHESIS_ID,
+        conclusion: "refuted",
+        reason: "only one host showed anything, so the claim does not hold",
+      },
+    ]),
+    queryBudget: DEFAULT_QUERY_BUDGET,
+  })
+  return hunt.run(SCENARIO)
+}
+
+describe("TW-08 (D14) — a negative finding must be the analyzer's own reading (§32)", () => {
+  it("refuses REFUTED when the analyzer asked for more evidence instead", async () => {
+    // §32: "REFUTED requires valid negative evidence, not missing evidence." The
+    // suite above pins the case where nothing was analyzed at all. This is the
+    // case that was NOT refused: the analyzer ran, read the evidence, and said
+    // `needs-more-evidence` — and the planner concluded `refuted` over it, which
+    // the controller accepted, because the old rule refused a negative finding
+    // only when the analyzer disagreed in the OTHER direction (`supported`).
+    //
+    // The analyzer's finding here is that the indicator was seen on too few
+    // hosts to be a pattern. A hunt that turns "I cannot tell yet" into "the
+    // claim is false" is the most damaging output this system has, and it is
+    // the same substitution §28 forbids with the polarity reversed.
+    const result = await huntRefutingOneHost()
+
+    const rejection = result.rejectedConclusions.find((entry) => entry.conclusion === "refuted")
+    assert.ok(rejection !== undefined, "the planner's `refuted` conclusion must be recorded as REJECTED")
+    // The message carries the verdict it refused, so this asserts the PREMISE —
+    // which verdict the analyzer actually reached — rather than assuming it. The
+    // `undefined` refusal (nothing analyzed) and the `supported` refusal each
+    // have their own sentence and would not match.
+    assert.match(rejection.reason, /verdict is `needs-more-evidence`/u)
+    assert.notEqual(
+      result.finalStatus,
+      "refuted",
+      "a hunt the analyzer asked to continue has refuted nothing (§32)",
+    )
+  })
+
+  it("accepts each verdict exactly as the analyzer's own rule does", async () => {
+    // The positive control, at the level where the rule lives. Without it,
+    // "refuse every negative" would pass the test above while breaking §6 — a
+    // hunt that cannot conclude is a hunt that loops until the budget stops it.
+    //
+    // Driven directly against `validateAgainstState` rather than through a hunt,
+    // because the offline estate cannot produce a clean-coverage null result
+    // end-to-end (the synthetic environment's `acme:process` is deliberately
+    // mismatched, so an empty evidence run reads `inconclusive` however the run
+    // accounts for itself). The rule is about the VERDICT, so the verdict is
+    // what the test varies.
+    const action = {
+      type: "CONCLUDE_HUNT",
+      hypothesisId: HYPOTHESIS_ID,
+      conclusion: "refuted",
+      reason: "the evidence does not carry the claim",
+    } as const
+
+    const contextFor = (verdict: StateValidationContext["analyzerVerdict"]) => ({
+      allowed: ["CONCLUDE_HUNT"] as const,
+      hypothesisIds: [HYPOTHESIS_ID],
+      candidateEntityIds: [],
+      allowListInput: ALLOW_INPUT,
+      ...(verdict !== undefined ? { analyzerVerdict: verdict } : {}),
+      hasSupportingEvidence: false,
+      evidenceAvailability: "available" as const,
+    })
+
+    // Only the analyzer's OWN reading passes. Every other verdict is refused,
+    // including the two the old rule let through.
+    assert.equal(validateAgainstState(action, contextFor("refuted")).ok, true)
+    for (const verdict of ["inconclusive", "needs-more-evidence", "supported"] as const) {
+      const result = validateAgainstState(action, contextFor(verdict))
+      assert.equal(result.ok, false, `\`refuted\` must be refused over an analyzer verdict of \`${verdict}\``)
+      // The message carries the verdict it refused, so a reader of the ledger can
+      // see WHICH reading was overruled rather than only that one was.
+      assert.match(
+        result.violations[0]!.message,
+        verdict === "supported" ? /reached `supported`/u : new RegExp(`verdict is \`${verdict}\``, "u"),
+      )
+    }
+    // And the "nothing was analyzed at all" case, which was already refused and
+    // must stay refused with its own explanation (absence of evidence).
+    const nothing = validateAgainstState(action, contextFor(undefined))
+    assert.equal(nothing.ok, false)
+    assert.match(nothing.violations[0]!.message, /Absence of evidence is not evidence of absence/u)
   })
 })
 

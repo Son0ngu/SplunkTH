@@ -339,6 +339,34 @@ describe("TW-08 — a `{count: 0}` summary row is a genuine negative", () => {
       assert.equal(result.meta.outcome, "complete")
     })
   })
+
+  it("answers the RAW path from the run too, not from the budget's cap", () => {
+    // The same fix on the sibling path, which had been left behind. The fake
+    // derived the evidence outcome from `returned` — the list AFTER the cap —
+    // while `totalEvents` beside it counted the run. With either cap at 0 the
+    // two disagree on every match, and the old reading called an estate full of
+    // matching events `no-data`. `| head 0` is what `query-guard.ts` renders for
+    // a zero-sample budget, so this is the composed query a real caller would
+    // have executed rather than a shape invented here.
+    const provider = new FakeSplunkProvider()
+    const search = guardedSearch(
+      "search index=endpoint sourcetype=acme:process | head 0",
+      budget({ maxEvidenceSamples: 0, maxRawEvents: 0 }),
+      { status: "ALLOW", reasons: [] },
+      searchWindow("2026-08-10T00:00:00.000Z", "2026-08-10T01:00:00.000Z"),
+    )
+
+    return provider.runEvidenceSearch(search).then((result) => {
+      assert.equal(result.meta.returnedRows, 0)
+      assert.deepEqual(result.events, [])
+      assert.ok(
+        result.meta.totalEvents > 0,
+        "the fixture estate must have matching events, or this test would pass for the wrong reason",
+      )
+      // The cap is OURS; `no-data` is a claim about the estate.
+      assert.equal(result.meta.outcome, "complete")
+    })
+  })
 })
 
 // ── the reducer: the raw-evidence path ──────────────────────────────────────

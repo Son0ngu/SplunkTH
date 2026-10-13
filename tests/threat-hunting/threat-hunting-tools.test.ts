@@ -46,6 +46,12 @@ import {
 import type { ThreatHuntingToolDeps } from "../../src/threat-hunting/tools/register-threat-hunting-tools.ts"
 import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
 import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import type {
+  AggregateSearchResult,
+  EvidenceSearchResult,
+  GuardedSearch,
+  SearchOutcome,
+} from "../../src/threat-hunting/splunk/splunk-provider.ts"
 import { QueryGuard } from "../../src/threat-hunting/planning/query-guard.ts"
 import type {
   GuardDecision,
@@ -95,8 +101,12 @@ interface Harness {
   tool: (name: string) => ToolHandle
 }
 
-function harness(): Harness {
-  const splunk = new FakeSplunkProvider()
+/**
+ * The provider is injectable so a test can hold the RUN fixed and vary only what
+ * the run REPORTED — which is the whole of TW-08's subject. Every existing caller
+ * takes the default.
+ */
+function harness(splunk: FakeSplunkProvider = new FakeSplunkProvider()): Harness {
   const guard = new RecordingGuard()
   const deps: ThreatHuntingToolDeps = {
     knowledge: new FakeKnowledgeProvider(),
@@ -300,6 +310,101 @@ describe("GUARD-01 — input hygiene", () => {
       lookbackSeconds: 3600,
     })) as { resources: { indexes: readonly string[] }[] }
     assert.deepEqual(facts.resources[0]?.indexes, ["*"])
+  })
+})
+
+// ── TW-08: the run's own outcome on the model-facing surface ────────────────
+
+/**
+ * A provider whose RUN is unchanged and whose REPORTED outcome is fixed.
+ *
+ * The assertion below cannot be made with the default fake: that one derives
+ * `outcome` from the rows it found, so a tool that hardcoded a value, or dropped
+ * the field and left the counts to speak, would look identical to one that
+ * propagated it honestly. Forcing `search-failed` over an otherwise ordinary run
+ * separates the two, because no row count can produce that value.
+ */
+class ReportingSplunk extends FakeSplunkProvider {
+  readonly #outcome: SearchOutcome
+
+  constructor(outcome: SearchOutcome) {
+    super()
+    this.#outcome = outcome
+  }
+
+  override async runAggregateSearch(search: GuardedSearch): Promise<AggregateSearchResult> {
+    const result = await super.runAggregateSearch(search)
+    return { ...result, meta: { ...result.meta, outcome: this.#outcome } }
+  }
+
+  override async runEvidenceSearch(search: GuardedSearch): Promise<EvidenceSearchResult> {
+    const result = await super.runEvidenceSearch(search)
+    return { ...result, meta: { ...result.meta, outcome: this.#outcome } }
+  }
+}
+
+/** Every value of the union, so a seventh cannot be added without a decision. */
+const OUTCOME_VOCABULARY: readonly SearchOutcome[] = [
+  "complete",
+  "no-data",
+  "partial",
+  "search-failed",
+  "insufficient-environment",
+  "unknown",
+]
+
+/** The tool's own return value, as the model receives it. */
+async function outcomeOf(handle: ToolHandle, input: JsonValue): Promise<unknown> {
+  const result = await handle.descriptor.execute(input)
+  return (JSON.parse(result.text) as Record<string, unknown>)["outcome"]
+}
+
+const AGGREGATE_INPUT: JsonValue = {
+  indexes: ["endpoint"],
+  lookbackSeconds: 3600,
+  groupBy: ["host_name"],
+}
+const EVIDENCE_INPUT: JsonValue = { indexes: ["endpoint"], lookbackSeconds: 3600, maxEvents: 5 }
+
+describe("TW-08 — the run's outcome reaches the model, not only its counts", () => {
+  it("returns an outcome from the vocabulary on BOTH search tools", async () => {
+    // The surface defect §28's whole vocabulary exists to prevent: `totalEvents`
+    // is a number, and a model handed `0` cannot tell a search that failed from
+    // an estate that was quiet. Both tools now carry the sentence that says what
+    // the number is a number OF.
+    const h = harness()
+    const aggregate = await outcomeOf(h.tool("run_aggregate_search"), AGGREGATE_INPUT)
+    const evidence = await outcomeOf(h.tool("run_evidence_search"), EVIDENCE_INPUT)
+
+    assert.ok(
+      OUTCOME_VOCABULARY.includes(aggregate as SearchOutcome),
+      `run_aggregate_search returned \`${String(aggregate)}\`, which is not in the vocabulary`,
+    )
+    assert.ok(
+      OUTCOME_VOCABULARY.includes(evidence as SearchOutcome),
+      `run_evidence_search returned \`${String(evidence)}\`, which is not in the vocabulary`,
+    )
+  })
+
+  it("reports a run that did not happen as its own outcome, over an empty row set", async () => {
+    // The two payloads below are numerically IDENTICAL to a quiet estate's, and
+    // mean the opposite thing. That is the assertion: the counts cannot carry
+    // the distinction, so the field must.
+    const h = harness(new ReportingSplunk("search-failed"))
+
+    const aggregate = (await h.tool("run_aggregate_search").descriptor.execute(
+      AGGREGATE_INPUT,
+    )) as { text: string }
+    const aggregatePayload = JSON.parse(aggregate.text) as Record<string, unknown>
+    assert.equal(aggregatePayload["totalEvents"], 0)
+    assert.equal(aggregatePayload["outcome"], "search-failed")
+
+    const evidence = (await h.tool("run_evidence_search").descriptor.execute(
+      EVIDENCE_INPUT,
+    )) as { text: string }
+    const evidencePayload = JSON.parse(evidence.text) as Record<string, unknown>
+    assert.deepEqual(evidencePayload["events"], [])
+    assert.equal(evidencePayload["outcome"], "search-failed")
   })
 })
 
