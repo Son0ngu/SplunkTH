@@ -385,6 +385,13 @@ function runAggregateSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
       return {
         totalEvents: result.meta.totalEvents,
         returnedRows: result.meta.returnedRows,
+        // TW-08: `outcome` is returned, not just counted. Without it a caller —
+        // and this tool's caller is a model — reads `totalEvents: 0` and cannot
+        // tell a search that FAILED from an estate that was quiet, which is the
+        // substitution the six-value vocabulary exists to make impossible. The
+        // two counts above are numbers; this is the sentence about the run that
+        // says what they are numbers OF.
+        outcome: result.meta.outcome,
         columns: result.columns,
         rows: result.rows,
       }
@@ -453,6 +460,12 @@ function runEvidenceSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
       return {
         totalEvents: result.meta.totalEvents,
         returnedEvents: result.events.length,
+        // See `run_aggregate_search`: the run's own outcome travels with the
+        // events. An empty `events` array means "the estate was quiet" only when
+        // this reads `no-data`; `search-failed` and `unknown` mean the retrieval
+        // did not happen or could not be accounted for, and a model that reads
+        // either as an absence is making the §28 substitution.
+        outcome: result.meta.outcome,
         events: result.events,
       }
     },
