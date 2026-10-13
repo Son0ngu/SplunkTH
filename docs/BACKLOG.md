@@ -569,7 +569,7 @@ default returning zero was mundane: `now` is 2026, BOTSv1 is 2016.
 | **D8** | `#search` hard-coded `meta: { status: "success" }`, making `search-failed` unrepresentable and `complete` indistinguishable from `no-data` |
 | **D9** | `#search` sent a **fixed** `output_fields` list — `["count","sourcetype","index","host"]` — for every query. The handler turns that into Splunk's `f=` parameter, and `f=` returns result objects with **no keys at all** as soon as it names a field the row does not have. Every composed query projects one column (`\| table sourcetype`, `\| table count`), so **every** field-reading search returned the right row COUNT and zero row CONTENT. This, not D1's window, is what `discoverSourcetypes("botsv1")` was reporting as `[]` — §28's blindness read as emptiness for the third time, at the transport's own call site |
 | **D10** | `listSourcetypes` composed `\| tstats count … BY sourcetype \| table sourcetype`, **throwing away the count it had just computed**; the provider's `entry.eventCount ?? 0` then reported that absence as a measured zero. Visible only once D9 was fixed, because before it there was no `sourcetype` name to print beside the `0`. Live: `WinEventLog:Security (0)` for a sourcetype holding 380,109 events |
-| **D11** | `QueryBudget.maxConcurrentSearches` stated a limit and **nothing read it**. The guard's only use was `budget.maxConcurrentSearches < 1` (`query-guard.ts:358`) — a sanity refusal that counts nothing — so the field was `1` at every call site and enforced nowhere. Meanwhile two fan-outs issue searches through `Promise.all`: `discoverSourcetypes()` over the index allowlist, and the profiling pass over **every discovered sourcetype** (fifteen concurrent jobs on BOTSv1, against 4 vCPU). A **stated but unenforced limit** is worse than a documented absence, because the number reads as a guarantee. The guard cannot enforce it at all: `evaluate(candidate, …)` sees one query and no in-flight state. Enforced now by `SearchSlots` in the transport, where concurrency is observable; the default budget states `2` and a cap below `1` is refused at construction, because a limiter that never grants would queue forever and a hang presents as a slow estate |
+| **D11** | `QueryBudget.maxConcurrentSearches` stated a limit and **nothing read it**. The guard's only use was `budget.maxConcurrentSearches < 1` (`query-guard.ts:358`) — a sanity refusal that counts nothing — so the field was `1` at every call site and enforced nowhere. Meanwhile two fan-outs issue searches through `Promise.all`: `discoverSourcetypes()` over the index allowlist, and the profiling pass over **every discovered sourcetype** (fifteen concurrent jobs on BOTSv1, against 4 vCPU). A **stated but unenforced limit** is worse than a documented absence, because the number reads as a guarantee. The guard cannot enforce it at all: `evaluate(candidate, …)` sees one query and no in-flight state. Enforced now by `SearchSlots` in the transport, where concurrency is observable; the default budget states `2` and a cap below `1` is refused at construction, because a limiter that never grants would queue forever and a hang presents as a slow estate. **What the enforcement has as evidence, stated exactly, because the field's whole history is a number read as a guarantee**: unit tests of the limiter alone (`search-slots.test.ts`, 14), and three wiring tests in `splunk-mcp-http-client.test.ts` that read a scripted server's **request log** and assert the peak in-flight `tools/call` count. There is **no live measurement** — the fifteen-job profiling fan-out has never been observed being held to two against a real server. That is one measurement away from being discharged, and it is named here rather than implied by the word "enforced" |
 
 ### The conflict register — existing behaviour that violated the contract
 
@@ -643,6 +643,23 @@ side moves it. What it buys is that a search which cannot finish fails with the
 genuinely unresponsive endpoint now takes ten minutes to fail rather than thirty
 seconds, and under the concurrency ceiling a hung call holds its slot for that
 whole time.
+
+**Why the wall is not simply raised, recorded here because the reason is not in
+the repository.** The deployment already carries **two** patches to
+`@tocharianou/splunk-mcp` 1.0.1 — neither optional, and both in the same eight
+lines of `dist/index.js`: `handleRequest(req, res)` must pass the third
+`parsedBody` argument (otherwise `express.json()` has already drained the stream
+and every POST is `-32700 Parse error: stream is not readable`), and
+`sessionIdGenerator` must be `undefined` (otherwise the SDK selects its stateful
+mode and rejects requests that do not carry `Mcp-Session-Id`). Raising
+`MAX_POLL_ATTEMPTS` beyond 60 would be a **third** patch, and a third patch to a
+third-party package is **forbidden without explicit authorisation** — the rule
+is not derived from anything in this repo, which is exactly why it is written
+down here. Two consequences if it is ever authorised: the installer must carry
+the patch or a reinstall silently reverts the server to a 60-second wall (the
+same silent-revert shape as the two patches above), and the sentence above —
+"no client setting moves that wall" — becomes false and must be revised rather
+than left standing.
 
 ### What was not built
 
