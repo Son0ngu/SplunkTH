@@ -119,7 +119,7 @@ things hold it in place:
 
 ### Test suite
 
-**1100 tests across 236 suites, all offline and deterministic** — no network, no
+**1118 tests across 241 suites, all offline and deterministic** — no network, no
 credentials, no Splunk and no NotebookLM. The figure was 162 across 21 files when TH5 closed,
 split 106 in the generic harness core and 56 in the threat-hunting
 specialization. The core has not moved since, because no generic test has been

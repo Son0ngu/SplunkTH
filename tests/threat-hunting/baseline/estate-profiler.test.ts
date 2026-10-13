@@ -156,6 +156,28 @@ class UnreachableProvider extends FakeSplunkProvider {
   }
 }
 
+/**
+ * An estate that answered with something the client could not read as a search
+ * result. Not an empty estate, and not an unreachable one — a third thing, and
+ * the one that used to be filed as whichever of the other two was convenient.
+ */
+class UnreadableProvider extends FakeSplunkProvider {
+  override async runAggregateSearch(search: GuardedSearch): Promise<AggregateSearchResult> {
+    this.executedSearches.push(search)
+    return {
+      meta: {
+        totalEvents: 0,
+        returnedRows: 0,
+        executedSpl: search.spl,
+        window: search.window,
+        outcome: "unknown",
+      },
+      columns: [],
+      rows: [],
+    }
+  }
+}
+
 /** Records what the guard was actually handed, so the intent can be read back. */
 class CapturingGuard extends QueryGuard {
   lastIntent: QueryIntent | undefined
@@ -424,6 +446,33 @@ describe("an estate we cannot reach is not an estate with nothing in it", () => 
     assert.match(run.reason, /no acme:process events matched the window/)
     assert.match(run.reason, /not about the estate/)
     assert.ok(run.warnings.some((warning) => warning.code === "no-rows"))
+    // TW-07 (§28): and NOT the code for a run nobody could read. The two sit
+    // side by side here on purpose — the test above and this one differ in one
+    // field of the provider's meta and nothing else.
+    assert.ok(!run.warnings.some((warning) => warning.code === "negative-unestablished"))
+  })
+
+  it("does not call an unreadable run 'no-data', and does not give it that warning code", async () => {
+    // The status was already right (`unverified`) — the profiler learned in
+    // TW-05 that a row count alone does not decide what emptiness means. What
+    // was still wrong was the warning: it carried `no-rows`, the code whose
+    // entire meaning is "the search ran and the estate was quiet", on a run the
+    // client could not read at all. Two readers of the same record disagreed,
+    // and the one who trusted the code over the status got the opposite answer.
+    const run = await profiler(new UnreadableProvider()).profile(
+      REQUEST,
+      budget(),
+      syntheticEnvironment(),
+    )
+
+    assert.equal(run.status, "unverified")
+    assert.match(run.reason, /we could not account for the run/)
+    assert.deepEqual(
+      run.warnings.filter(
+        (warning) => warning.code === "no-rows" || warning.code === "negative-unestablished",
+      ).map((warning) => warning.code),
+      ["negative-unestablished"],
+    )
   })
 
   it("keeps the two apart — same request, same environment, different statuses", async () => {

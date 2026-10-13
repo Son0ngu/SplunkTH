@@ -128,6 +128,40 @@ export type SearchOutcome =
   | "insufficient-environment"
   | "unknown"
 
+/**
+ * TW-07 (§28): may an EMPTY result be recorded as a NEGATIVE?
+ *
+ * `no-data` is the only outcome that answers yes, and each of the other five
+ * answers no for its own reason — which is why this is a function rather than a
+ * comment somebody is expected to remember at five call sites:
+ *
+ *   - `complete` — the transport emits it only for a NON-ZERO result count, so
+ *     zero rows beside it means the transport and the reduction disagree. An
+ *     unexplained absence is not a quiet estate. This is the exclusion a reader
+ *     is most likely to think is wrong; it is the one that matters most, because
+ *     `complete` sounds like the strongest possible evidence that a search ran.
+ *   - `partial` — the server said the set was clipped. The rows we never read
+ *     are exactly what a negative would have to account for.
+ *   - `search-failed` — the search never completed. §28: never reported as
+ *     `no-data`.
+ *   - `insufficient-environment` — the search ran, but the estate lacks what
+ *     the query needs. A hunt settles `insufficient-environment`, never
+ *     `refuted`: "we could not look" is not "we looked and saw nothing".
+ *   - `unknown` — the response could not be read as a search result. No
+ *     preamble, no claim.
+ *
+ * THE RULE LIVES HERE, beside the type it is about, and not in the reducer that
+ * first needed it: the baseline profiler, the evidence ledger and the analyzer
+ * all ask the same question, and they sit in layers that may not import each
+ * other. A per-layer copy is how the answer drifts.
+ *
+ * A TYPE PREDICATE rather than a boolean, so a caller that indexes a
+ * per-outcome table with the remaining outcomes gets the narrowing for free.
+ */
+export function establishesNegative(outcome: SearchOutcome): outcome is "no-data" {
+  return outcome === "no-data"
+}
+
 /** What a search cost and returned, before reduction (§19). */
 export interface SearchResultMeta {
   totalEvents: number

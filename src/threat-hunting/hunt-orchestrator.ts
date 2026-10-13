@@ -63,7 +63,8 @@ import {
   classifyKnowledgeError,
   statusForCategory,
 } from "./knowledge/notebooklm/errors.ts"
-import type { SplunkProvider, GuardedSearch, SearchResultMeta } from "./splunk/splunk-provider.ts"
+import type { SplunkProvider, GuardedSearch, SearchResultMeta, SearchOutcome } from "./splunk/splunk-provider.ts"
+import { establishesNegative } from "./splunk/splunk-provider.ts"
 import { guardedSearch } from "./splunk/splunk-provider.ts"
 import { HuntCancelledError, McpTransportError, scrubMessage } from "./splunk/mcp/errors.ts"
 import { ThreatInterpreter } from "./planning/threat-interpreter.ts"
@@ -1402,6 +1403,15 @@ export class HuntOrchestrator {
    * rule holds throughout: a field the backend did not report stays ABSENT
    * rather than becoming a zero, so `totalScannedBytes()` cannot silently count
    * an unmeasured query as free.
+   *
+   * TW-07 (§28): `backendStatus` is read off the outcome rather than written as
+   * the literal `"success"`. Reaching this method means the call did not throw,
+   * so the record's `executionStatus` is honestly `ok` — but "the call
+   * completed" and "the backend says the search succeeded" are different claims,
+   * and only the outcome can support the second. A clipped set is `partial` and
+   * an unreadable response is `unknown`, both of which the field's own type
+   * already admits; writing `success` over either is the same substitution the
+   * evidence ledger had, in the record a reviewer reads for cost and coverage.
    */
   #recordExecution(
     queryId: string,
@@ -1425,7 +1435,7 @@ export class HuntOrchestrator {
         // cost, which is a different statement from zero cost.
         ...(meta?.scannedBytes !== undefined ? { scannedBytes: meta.scannedBytes } : {}),
         totalRows: evidence.totalEvents,
-        backendStatus: "success",
+        backendStatus: backendStatusFor(evidence.outcome),
       },
     })
   }
@@ -1474,6 +1484,20 @@ export class HuntOrchestrator {
    * The stance is derived from the evidence's own shape rather than from the
    * assessment, because the ledger must be usable independently: a report that
    * reads only the ledger still needs to know which entries pointed which way.
+   *
+   * TW-07 (§28): `evidence.totalEvents === 0` alone does not license the word
+   * "refuting". It says the reduction is empty; it does not say the ENTERPRISE
+   * is. Until this was fixed an `unknown` response — one the transport could not
+   * read as a search result at all — or a `partial` one, or a run over an estate
+   * that lacks the data, was written into the ledger as a finding that the
+   * hypothesis was refuted, with a one-sentence justification ("No events
+   * matched…") that the run had not earned. That is the same substitution the
+   * transport's six-value vocabulary exists to prevent, one layer up; here it
+   * reached the artefact a reader treats as the record.
+   *
+   * So the outcome is consulted, and it can only ever move the stance AWAY from
+   * refuting — never toward it. An empty result the run did not establish is
+   * `neutral` with a finding that says what actually happened.
    */
   #ledgerEntry(
     hypothesis: HuntingHypothesis,
@@ -1482,23 +1506,34 @@ export class HuntOrchestrator {
     intent: QueryIntent,
   ): EvidenceLedgerEntry {
     const benignSuppressed = evidence.warnings.length > 0
-    const stance: EvidenceLedgerEntry["stance"] =
-      evidence.totalEvents === 0
+    const empty = evidence.totalEvents === 0
+    const negativeEstablished = empty && establishesNegative(evidence.outcome)
+    const stance: EvidenceLedgerEntry["stance"] = !empty
+      ? "supporting"
+      : negativeEstablished
         ? intent.stage === "AGGREGATION" || intent.stage === "CANDIDATE"
           ? "refuting"
           : "neutral"
-        : "supporting"
+        : "neutral"
 
     return {
       id: `evidence-${hypothesis.id}-${this.evidenceLedger.all().length}`,
       hypothesisId: hypothesis.id,
       queryId: candidate.id,
-      finding:
-        evidence.totalEvents === 0
+      finding: !empty
+        ? `${evidence.totalEvents} events matched the ${intent.stage} query; ${evidence.entities.length} entity observation(s); ${benignSuppressed ? `${evidence.warnings.length} reduction warning(s) — the result was bounded` : "the result was not truncated"}.`
+        : negativeEstablished
           ? `No events matched the ${intent.stage} query over ${evidence.timeRangeSeconds}s.`
-          : `${evidence.totalEvents} events matched the ${intent.stage} query; ${evidence.entities.length} entity observation(s); ${benignSuppressed ? `${evidence.warnings.length} reduction warning(s) — the result was bounded` : "the result was not truncated"}.`,
+          : `The ${intent.stage} query over ${evidence.timeRangeSeconds}s returned nothing readable, and the run reported \`${evidence.outcome}\` rather than a completed empty search, so the ledger records neither the presence nor the absence of matching events.`,
       stance,
-      confidence: evidence.warnings.some((warning) => warning.code === "no-rows") ? 0.5 : 0.7,
+      // An entry that establishes nothing is worth less than one that does —
+      // and less, deliberately, than the pessimistic 0.5 a genuine negative
+      // carries, because a negative is at least a reading of the enterprise.
+      confidence: empty
+        ? negativeEstablished
+          ? 0.5
+          : 0.2
+        : 0.7,
       provenance: live(`${this.#splunk.sourceId}#${candidate.id}`, 1, new Date().toISOString()),
       supportingValues: evidence.topValues,
       sampleReferences: evidence.representativeSamples.slice(0, 3),
@@ -1529,6 +1564,26 @@ function statusFor(verdict: HypothesisAssessment["verdict"]): HypothesisStatus |
   return undefined
 }
 
+/**
+ * TW-07 (§28): the query ledger's `backendStatus`, from the transport's outcome.
+ *
+ * `no-data` maps to `success` deliberately: a search that ran and matched
+ * nothing SUCCEEDED. The distinction this field carries is whether the backend
+ * could account for the run, not whether the run found anything — the finding is
+ * what `resultSummary` and the evidence ledger are for.
+ *
+ * `insufficient-environment` and `search-failed` collapse to `unknown` because
+ * this enum has no word for them: in both the backend told us the search did not
+ * produce a usable answer, which is what `unknown` means here. The outcome
+ * itself is not lost — it is on `ReducedEvidence.outcome`, which is where a
+ * reader who needs the finer answer looks.
+ */
+function backendStatusFor(outcome: SearchOutcome): "success" | "partial" | "unknown" {
+  if (outcome === "complete" || outcome === "no-data") return "success"
+  if (outcome === "partial") return "partial"
+  return "unknown"
+}
+
 function emptyEvidence(hypothesisId: string): ReducedEvidence {
   return {
     queryId: "none",
@@ -1536,12 +1591,22 @@ function emptyEvidence(hypothesisId: string): ReducedEvidence {
     totalEvents: 0,
     returnedRows: 0,
     timeRangeSeconds: 0,
+    // §28 honest carrier: no query ran here, so nothing was refused and nothing
+    // was found. `search-failed` is the closest of the six — the run never
+    // completed — and the warning code below is what callers read, so an empty
+    // search stands in for "nothing was attempted" only in this unavoidable
+    // sense, and never as a negative.
+    outcome: "search-failed",
     topValues: [],
     distributions: [],
     entities: [],
     representativeSamples: [],
     warnings: [
-      { code: "no-rows", message: "no query was executed for this assessment" },
+      // NOT `no-rows`. That code asserts the search ran and the estate was
+      // quiet; this evidence exists precisely because no search was executed,
+      // and `no-rows` here would hand the analyzer's `refuted` branch a
+      // fabricated negative.
+      { code: "negative-unestablished", message: "no query was executed for this assessment" },
     ],
     reduction: { inputRows: 0, outputTopValues: 0, samplesKept: 0, samplesDropped: 0 },
   }

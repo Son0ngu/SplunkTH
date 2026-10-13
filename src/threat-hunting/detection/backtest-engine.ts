@@ -222,7 +222,18 @@ export class BacktestEngine {
    */
 }
 
-/** A backtest that did not run. Never reported as zero firings. */function refused(
+/**
+ * A backtest that did not run. Never reported as zero firings.
+ *
+ * TW-07 (§28): the warning code is `negative-unestablished`, not `no-rows`. The
+ * count is `0` because the engine sets it deliberately and `evaluable: false` is
+ * what carries the truth — but `no-rows` asserts the opposite of what happened
+ * here: it is the code for "the search ran over the window and found nothing",
+ * which is a finding about the rule. This is a failure to look. The caller that
+ * ignores `evaluable` and reads the count was already the bug this fixture
+ * guards against; a warning code that agreed with the count made it worse.
+ */
+function refused(
   ir: DetectionIR,
   window: BacktestWindow,
   coverage: readonly BacktestCoverage[],
@@ -238,7 +249,7 @@ export class BacktestEngine {
     coverage,
     warnings: [
       {
-        code: "no-rows",
+        code: "negative-unestablished",
         message: `the backtest could not be evaluated (${queryId}): ${error instanceof Error ? error.message : String(error)}`,
       },
     ],

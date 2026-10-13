@@ -73,7 +73,7 @@ import { QueryGuard } from "../planning/query-guard.ts"
 import { SplOptimizer } from "../planning/spl-optimizer.ts"
 import { MIN_GROUPBY_COVERAGE } from "../planning/telemetry-mapper.ts"
 import type { AggregateSearchResult, SplunkProvider } from "../splunk/splunk-provider.ts"
-import { guardedSearch } from "../splunk/splunk-provider.ts"
+import { establishesNegative, guardedSearch } from "../splunk/splunk-provider.ts"
 import {
   rankOutliers,
   stampFields,
@@ -278,14 +278,21 @@ export class EstateProfiler {
     // for at all, produced `no-data` — which the doc for that status defines as
     // "the search ran and the estate had nothing to say". An unreadable response
     // is not the estate being quiet.
+    //
+    // TW-07 §28 tour: the test is `establishesNegative` from the reducer, not a
+    // local list, and it is narrower than the `complete || no-data` this line
+    // used to hold. `complete` means the transport's own count said the search
+    // returned rows, so zero rows beside it is a disagreement between the
+    // transport and the reduction — the absence is unexplained, which is not the
+    // same as a quiet estate, and it must not be called a genuine negative.
     const outcome = result.meta.outcome
-    const accountedFor = outcome === "complete" || outcome === "no-data"
+    const accountedFor = establishesNegative(outcome)
     if (result.rows.length === 0) {
       warnings.push({
-        code: "no-rows",
+        code: accountedFor ? "no-rows" : "negative-unestablished",
         message: accountedFor
           ? "the profile search returned no rows. This is a genuine negative for the searched window and scope, not a reduction artefact."
-          : `the profile search returned no rows AND reported \`${outcome}\` rather than completing, so this is not the estate being quiet — the run could not be accounted for.`,
+          : `the profile search returned no rows AND reported \`${outcome}\` rather than completing empty, so this is not the estate being quiet — the run could not be accounted for.`,
       })
     }
     if (result.meta.returnedRows > result.rows.length) {

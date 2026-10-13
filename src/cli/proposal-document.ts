@@ -215,6 +215,7 @@ const WARNING_CODES = [
   "samples-truncated",
   "distribution-truncated",
   "no-rows",
+  "negative-unestablished",
   "high-cardinality",
 ] as const
 const FAILURE_CODES = [

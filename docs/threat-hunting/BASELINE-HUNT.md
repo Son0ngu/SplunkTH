@@ -177,12 +177,15 @@ states that on the record.
 
 ## The status vocabulary
 
-Four members, and the two that look similar are the ones worth keeping apart.
+Five members, and the ones that look similar are the ones worth keeping apart.
+(**This table said "four" until TW-07 and was missing `unverified` entirely** —
+the status TW-05 added and which, until then, only `src/` knew about.)
 
 | status | meaning |
 |---|---|
 | `profiled` | the search ran and returned rows |
 | `no-data` | the search ran and returned none. A genuine negative. |
+| `unverified` | the search returned no rows and **did not report completing empty** — an unreadable response, a clipped set, an estate missing what the query needs. Nothing is claimed about the sourcetype. |
 | `refused` | the guard denied the query, so **nothing ran** |
 | `insufficient-environment` | we could not look. The estate may be loud; we are blind. |
 
@@ -193,6 +196,15 @@ findings, and a status vocabulary that merged them would make an outage look lik
 a quiet estate.
 
 `refused` is distinct from both: the estate was never asked.
+
+`unverified` is the third way of failing to produce a reading, and it is why the
+profiler's *warning code* had to change with it. The status was already right;
+the warning it pushed alongside was `no-rows`, the code whose entire meaning is
+"the search ran and the estate was quiet" — so a reader who trusted the code over
+the status got the opposite answer. It is `negative-unestablished` now, and the
+rule behind the choice (`establishesNegative`, one outcome wide, beside
+`SearchOutcome`) is shared with the reducer, the analyzer and the evidence
+ledger rather than restated here.
 `GuardedSearch.guardStatus` cannot even **express** `DENY`, so a denied request is
 not merely unexecuted — it is unexecutable, which is the structural safety the
 provider's constructor enforces. The test asserts

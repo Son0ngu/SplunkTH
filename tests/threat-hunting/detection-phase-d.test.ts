@@ -54,6 +54,12 @@ function tested(firings: number, coverage: BacktestResult["coverage"] = []): Bac
  * engine sets it deliberately, and a classifier that reads the count before
  * `evaluable` cannot tell this apart from a rule that was tested and stayed
  * quiet.
+ *
+ * The warning code is `negative-unestablished` for the same reason (TW-07). It
+ * used to be `no-rows`, which is the code for "the search ran over the window
+ * and found nothing" — the exact opposite of what happened here. `evaluable`
+ * was already carrying the truth, and a code that agreed with the count instead
+ * gave a reader who trusted it a second way to reach the wrong answer.
  */
 function neverRan(): BacktestResult {
   return {
@@ -63,7 +69,7 @@ function neverRan(): BacktestResult {
     samples: [],
     entityFirings: [],
     coverage: [],
-    warnings: [{ code: "no-rows", message: "the backtest could not be evaluated: provider unreachable" }],
+    warnings: [{ code: "negative-unestablished", message: "the backtest could not be evaluated: provider unreachable" }],
     evaluable: false,
   }
 }

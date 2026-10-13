@@ -35,7 +35,12 @@ import type {
   ReductionWarning,
   ValueCount,
 } from "../types/evidence.ts"
-import type { AggregateSearchResult, EvidenceSearchResult } from "../splunk/splunk-provider.ts"
+import type {
+  AggregateSearchResult,
+  EvidenceSearchResult,
+  SearchOutcome,
+} from "../splunk/splunk-provider.ts"
+import { establishesNegative } from "../splunk/splunk-provider.ts"
 import type { QueryBudget } from "../types/query.ts"
 
 /** Fields that identify WHERE and WHO, in priority order. */
@@ -43,6 +48,50 @@ const ENTITY_FIELDS = ["host_name", "user_name", "src_ip", "dest_host", "process
 
 /** Fields never worth showing as a distribution — high cardinality, no signal. */
 const NOISY_FIELDS = new Set(["process_command_line", "file_path", "url", "_raw", "count", "counts"])
+
+/**
+ * Why an empty result establishes nothing, per outcome.
+ *
+ * The counterpart to `establishesNegative` (which lives beside `SearchOutcome`,
+ * because five other call sites in three layers need it): the boolean is for a
+ * branch and this is for the sentence a reader sees. Recorded rather than
+ * generic — "the search was inconclusive" tells an operator nothing about
+ * whether to widen collection, re-read a malformed response, or raise a result
+ * cap.
+ */
+const UNESTABLISHED_REASON: Readonly<Record<Exclude<SearchOutcome, "no-data">, string>> = {
+  complete:
+    "the response reported a non-zero result count yet no row reached the reducer, so the transport and the reduction disagree about what came back",
+  partial:
+    "the server reported its result set was clipped at a limit, so rows may exist that were never read",
+  "search-failed": "the search never completed",
+  "insufficient-environment":
+    "the estate lacks what this query needs, so the search could not have found anything either way",
+  unknown:
+    "the response could not be read as a search result, so nothing is known about the searched window",
+}
+
+/**
+ * The zero-row warning, chosen by the RUN rather than by the row count.
+ *
+ * `establishing` is the message used when the outcome genuinely earns a
+ * negative; the caller supplies it because an aggregate and an evidence search
+ * describe their emptiness differently. When the outcome earns nothing, the
+ * message names the outcome's reason instead of asserting an absence.
+ */
+function zeroRowWarning(
+  outcome: SearchOutcome,
+  establishing: string,
+  what: string,
+): ReductionWarning {
+  if (establishesNegative(outcome)) {
+    return { code: "no-rows", message: establishing }
+  }
+  return {
+    code: "negative-unestablished",
+    message: `${what} returned no rows, but ${UNESTABLISHED_REASON[outcome]}. This is NOT a negative result for the searched window and scope: the run did not establish one.`,
+  }
+}
 
 export interface ResultReducerOptions {
   /** Cap on distributions reported. Defaults to the budget-derived value. */
@@ -75,11 +124,13 @@ export class ResultReducer {
     const distributionLimit = this.#maxDistributions ?? Math.max(1, Math.min(6, budget.maxResultRows))
 
     if (rows.length === 0) {
-      warnings.push({
-        code: "no-rows",
-        message:
+      warnings.push(
+        zeroRowWarning(
+          result.meta.outcome,
           "the search returned no rows. This is a genuine negative result for the searched window and scope, not a reduction artefact.",
-      })
+          "the search",
+        ),
+      )
     }
 
     // ── numeric columns become top values; categorical columns become distributions ──
@@ -160,6 +211,7 @@ export class ResultReducer {
       totalEvents: result.meta.totalEvents,
       returnedRows: result.meta.returnedRows,
       timeRangeSeconds: context.lookbackSeconds,
+      outcome: result.meta.outcome,
       topValues,
       distributions,
       entities,
@@ -191,11 +243,13 @@ export class ResultReducer {
     const limit = Math.min(budget.maxRawEvents, budget.maxEvidenceSamples, budget.maxResultRows)
 
     if (result.events.length === 0) {
-      warnings.push({
-        code: "no-rows",
-        message:
+      warnings.push(
+        zeroRowWarning(
+          result.meta.outcome,
           "the evidence search returned no events for the narrowed scope. For a CANDIDATE/EVIDENCE stage this is a refuting observation, not an absence of data.",
-      })
+          "the evidence search",
+        ),
+      )
     }
 
     const samples: EvidenceSample[] = result.events.slice(0, limit).map((event) => ({
@@ -232,6 +286,7 @@ export class ResultReducer {
       totalEvents: result.meta.totalEvents,
       returnedRows: result.meta.returnedRows,
       timeRangeSeconds: context.lookbackSeconds,
+      outcome: result.meta.outcome,
       topValues: [],
       distributions: [],
       entities,

@@ -961,6 +961,14 @@ describe("DET-01 §5 — the backtest executes only searches the orchestrator gu
     assert.equal(result.evaluable, false)
     assert.equal(splunk.executedSearches.length, 0, "a refused query must not reach the provider")
     assert.ok(result.warnings.length > 0, "a refusal must be recorded, not silently reported as zero firings")
+    // TW-07 (§28): and the warning must not use the code that means the opposite.
+    // `no-rows` is "the rule was tested over the window and stayed quiet", which
+    // is a finding about the rule; this is a failure to test it. A reader who
+    // trusted the code rather than `evaluable` was told the wrong one.
+    assert.deepEqual(
+      result.warnings.map((warning) => warning.code),
+      ["negative-unestablished"],
+    )
   })
 
   it("never mints its own search — the guard is upstream, not inside it", () => {

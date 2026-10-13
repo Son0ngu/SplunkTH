@@ -77,6 +77,19 @@ the per-subject case is left alone rather than guessed at.
 nothing"*, which is a result. Only truncation is a gap, because only truncation
 means the hunt saw part of the picture.
 
+**`negative-unestablished` is a gap, and it is the mirror of `no-rows`.** It is the
+code an empty reduction carries when the *run* did not establish a negative — the
+response could not be read, the server clipped the set, the estate lacks what the
+query needs, the search never completed, or the transport's own count and the rows
+that reached the reducer disagree. `no-rows` is not a gap because the search could
+speak; this one is a gap because it could not, and filing it as a non-gap would say
+a hunt saw the estate when all it saw was a run it could not account for.
+
+The pair is also why `BOUNDING_WARNING_CODES` is written out in full rather than
+tested as `code !== "no-rows"`. That map is typed over the warning-code union, so
+adding `negative-unestablished` was a compile error until it was given an answer —
+which is exactly the tripwire it was built to be.
+
 **`TelemetryMappingResult.disagreements` is not counted.** Those are the mapper's
 own inline knowledge/live conflicts, and TH6C's reconciliation records supersede
 them. Counting both would report one problem twice, under two ids, and make a

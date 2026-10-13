@@ -140,6 +140,14 @@ const RECONCILIATION_GAP_KINDS: Readonly<Partial<Record<ReconciliationState, Gap
  * full rather than testing `code !== "no-rows"`: a search that returned nothing
  * is a result, and the two must not collapse. Typed over the code union so a new
  * warning code cannot be added without deciding which it is.
+ *
+ * `negative-unestablished` is the mirror image and is `true`. `no-rows` is not a
+ * gap because the search could speak; this one IS a gap because it could not —
+ * the response was unreadable, the set was clipped, the run never completed, or
+ * the estate lacks the data. Filing it as a non-gap would say a hunt saw the
+ * estate when all it saw was a run it could not account for. (This entry is what
+ * the type caught when the code was added: the map is exhaustive and the
+ * compiler refused to accept the new member without a decision.)
  */
 const BOUNDING_WARNING_CODES: Readonly<Record<ReductionWarning["code"], boolean>> = {
   "rows-truncated": true,
@@ -147,6 +155,7 @@ const BOUNDING_WARNING_CODES: Readonly<Record<ReductionWarning["code"], boolean>
   "distribution-truncated": true,
   "high-cardinality": true,
   "no-rows": false,
+  "negative-unestablished": true,
 }
 
 /**

@@ -35,6 +35,7 @@ import { derived, knowledge, live, resolvePreference, userFact } from "../../src
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 import type { ReducedEvidence } from "../../src/threat-hunting/types/evidence.ts"
 import type { QueryIntent } from "../../src/threat-hunting/types/query.ts"
+import type { SearchOutcome } from "../../src/threat-hunting/splunk/splunk-provider.ts"
 
 // ── §3: provenance ──────────────────────────────────────────────────────────
 
@@ -376,6 +377,77 @@ describe("§21 — a null result on unusable telemetry is not a refutation", () 
     assert.equal(assessment.verdict, "refuted")
   })
 
+  it("does NOT refute when the same emptiness came from a run that established nothing", () => {
+    // TW-07 (§28). The fixture pair is the assertion: this test and the one
+    // above pass the SAME verified mapping, the SAME hypothesis and the SAME
+    // zero rows, and differ in exactly one field — what the transport said the
+    // run did. If the verdict tracked the row count, these two would be
+    // identical, and the whole class of "we could not read the answer" would
+    // keep arriving downstream as a refuted hypothesis.
+    const analyzer = new EvidenceAnalyzer()
+    const hypothesis = new HypothesisBuilder().build(
+      POWERSHELL_DOWNLOAD,
+      new ThreatInterpreter().interpret(POWERSHELL_DOWNLOAD),
+    )
+    const usableTelemetry = {
+      hypothesisId: hypothesis.id,
+      mappings: [verifiedProcessMapping(hypothesis.id)],
+      unmappedConcepts: [],
+      disagreements: [],
+      sufficientForQueryPlanning: true,
+    }
+
+    for (const outcome of ["unknown", "partial", "insufficient-environment", "complete"] as const) {
+      const assessment = analyzer.analyze(
+        {
+          hypothesis,
+          intent: bareIntent(),
+          evidence: emptyEvidenceWithNoRows(outcome),
+          mapping: usableTelemetry,
+        },
+        [],
+      )
+
+      assert.equal(assessment.verdict, "inconclusive", `\`${outcome}\` must not refute`)
+      // And it must not SAY the negative either. The verdict is the machine's
+      // reading; the reasoning is the one a human quotes into a report, and a
+      // sentence beginning "No events matched" beside a run nobody could read
+      // is how the old verdict survives its own fix.
+      assert.ok(
+        !/^No events matched/u.test(assessment.reasoning),
+        `the reasoning for \`${outcome}\` must not assert the absence: ${assessment.reasoning}`,
+      )
+      assert.match(assessment.reasoning, /did not establish a negative/u)
+    }
+  })
+
+  it("keeps the refuting verdict for the one outcome that earns it", () => {
+    // The control for the loop above: `no-data` still refutes through the same
+    // code path, so the fix narrowed the branch rather than disabling it.
+    const analyzer = new EvidenceAnalyzer()
+    const hypothesis = new HypothesisBuilder().build(
+      POWERSHELL_DOWNLOAD,
+      new ThreatInterpreter().interpret(POWERSHELL_DOWNLOAD),
+    )
+    const assessment = analyzer.analyze(
+      {
+        hypothesis,
+        intent: bareIntent(),
+        evidence: emptyEvidenceWithNoRows("no-data"),
+        mapping: {
+          hypothesisId: hypothesis.id,
+          mappings: [verifiedProcessMapping(hypothesis.id)],
+          unmappedConcepts: [],
+          disagreements: [],
+          sufficientForQueryPlanning: true,
+        },
+      },
+      [],
+    )
+
+    assert.equal(assessment.verdict, "refuted")
+  })
+
   it("requests the next intent through the planner, never raw SPL", () => {
     // §21: "Do not directly produce arbitrary SPL here. Next intent returns
     // through QueryPlanner → Optimizer → Guard." So `nextIntent` must be a
@@ -488,18 +560,32 @@ function bareIntent(): QueryIntent {
   }
 }
 
-function emptyEvidenceWithNoRows(): ReducedEvidence {
+function emptyEvidenceWithNoRows(outcome: SearchOutcome = "no-data"): ReducedEvidence {
   return {
     queryId: "q",
     hypothesisId: "hypothesis-h",
     totalEvents: 0,
     returnedRows: 0,
     timeRangeSeconds: 7 * 24 * 60 * 60,
+    // `no-data` by default — the transport's own word for "the search ran over
+    // this window and matched nothing". It is the ONLY outcome that earns the
+    // `no-rows` warning below (§28), so the fixture states it rather than
+    // leaving it to be assumed, and takes an override so a test can hold the
+    // emptiness fixed and vary only what the RUN reported.
+    outcome,
     topValues: [],
     distributions: [],
     entities: [],
     representativeSamples: [],
-    warnings: [{ code: "no-rows", message: "the bounded search returned no matching events" }],
+    warnings:
+      outcome === "no-data"
+        ? [{ code: "no-rows", message: "the bounded search returned no matching events" }]
+        : [
+            {
+              code: "negative-unestablished",
+              message: `the search returned no rows, but the run reported \`${outcome}\` rather than an empty completion`,
+            },
+          ],
     reduction: { inputRows: 0, outputTopValues: 0, samplesKept: 0, samplesDropped: 0 },
   }
 }
@@ -512,6 +598,7 @@ function evidenceWithBroadShapeOnly(): ReducedEvidence {
     totalEvents: 412,
     returnedRows: 3,
     timeRangeSeconds: 7 * 24 * 60 * 60,
+    outcome: "complete",
     topValues: [],
     distributions: [
       {

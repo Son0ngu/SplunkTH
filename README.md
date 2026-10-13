@@ -31,7 +31,7 @@
 > caller in `src/`**, which is why that and GUARD-01 stayed latent. Both are
 > **fixed**: the mapping is now enforced by `requiresApproval` and pinned by 9
 > tests, and the surface is registered behind `--hunt`.
-> **Frozen state:** 1100/1100 offline tests across 236 suites, 0 fail, **and `npm run typecheck`
+> **Frozen state:** 1118/1118 offline tests across 241 suites, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
 > rather than type-checks. All four are fixed: three unsafe
@@ -58,6 +58,10 @@
 > [DET-01-02-REVIEWER-CALL-SITE.md §6.1](docs/milestones/DET-01-02-REVIEWER-CALL-SITE.md#61-what-running-it-for-real-found).
 > It exits 0 again after the TW-01 time contract and the concurrency ceiling. The
 > count moved 1025 → 1100 across 236 suites.
+> It exits 0 again after TW-07, whose fix widens a model-facing type: the count
+> moved 1100 → 1118 across 241 suites, and the new rule is asserted by holding the
+> emptiness fixed and varying only what the run reported, so a regression to
+> row-count reasoning fails on the case that differs.
 >
 > **One live environment has been verified — partially.** The Splunk MCP evidence
 > adapter has now run against a real **BOTSv1** estate: `discoverIndexes`,
@@ -134,7 +138,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 1100 offline tests, no network, no credentials
+npm test               # 1118 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -348,7 +352,7 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 1100 tests
+tests/            Offline test suite (node:test), 1118 tests
 scripts/          Opt-in live provider smoke test; review-demo.ts builds a real
                   proposal document offline (no live Splunk, no decision recorded)
 design/           Independent harness design documents

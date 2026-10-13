@@ -15,6 +15,8 @@
  * top values, distributions, entities, and a bounded number of samples.
  */
 
+import type { SearchOutcome } from "../splunk/splunk-provider.ts"
+
 /** One value and its count, from a `stats count by X`-shaped result. */
 export interface ValueCount {
   value: string
@@ -60,6 +62,26 @@ export interface ReductionWarning {
     | "distribution-truncated"
     | "no-rows"
     | "high-cardinality"
+    /**
+     * TW-07 (§28): the result was empty, and NOTHING establishes it as a
+     * negative.
+     *
+     * `no-rows` says "the search ran over the searched window and scope and
+     * found nothing" — a result, and a refuting one at a `CANDIDATE` stage.
+     * This code says the opposite kind of thing: the reduction came out empty
+     * for a reason that describes the RUN rather than the estate — the response
+     * could not be read (`unknown`), the set was clipped (`partial`), the
+     * estate lacks what the query needs (`insufficient-environment`), the run
+     * never completed (`search-failed`), or the transport's own count and the
+     * rows reaching the reducer disagree (`complete`).
+     *
+     * THE TWO MUST NOT COLLAPSE. Every reader of zero rows downstream — the
+     * analyzer's `refuted` branch, the ledger's `refuting` stance, a baseliner's
+     * `no-data` status — treats emptiness as a finding about the enterprise.
+     * That reading is only available when the search could speak, and this code
+     * is how a caller tells that it could not.
+     */
+    | "negative-unestablished"
   message: string
 }
 
@@ -72,6 +94,23 @@ export interface ReducedEvidence {
   totalEvents: number
   returnedRows: number
   timeRangeSeconds: number
+  /**
+   * TW-07 (§28): what the TRANSPORT said the run did.
+   *
+   * Carried here because `totalEvents`, `returnedRows` and the warnings all
+   * describe the SHAPE of a reduction, and shape alone cannot tell "the
+   * enterprise was quiet" from "we could not read the answer". Both reduce to
+   * zero rows. The outcome is the one field on this object that is evidence
+   * about the run rather than about the rows, so a caller — the analyzer, the
+   * evidence ledger, a report — can refuse to draw a conclusion the search did
+   * not establish.
+   *
+   * It is REQUIRED, not optional. An optional field would let a construction
+   * site omit it and silently restore the old reading, which is the defect this
+   * exists to remove; the compiler is what enforces that every reducer threads
+   * it through.
+   */
+  outcome: SearchOutcome
   topValues: readonly ValueCount[]
   distributions: readonly Distribution[]
   entities: readonly ObservedEntity[]

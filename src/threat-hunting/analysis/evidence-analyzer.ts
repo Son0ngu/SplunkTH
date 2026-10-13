@@ -114,6 +114,27 @@ export class EvidenceAnalyzer {
     const coverageInsufficient = this.#coverageInsufficient(mapping)
     const noRows = evidence.warnings.some((warning) => warning.code === "no-rows")
 
+    // TW-07 (§28): a result that came back empty for a reason about the RUN is
+    // not evidence about the enterprise, in either direction. Checked BEFORE
+    // `noRows` rather than inside it, because the branch that must not run is
+    // the `refuted` one below — and, just as importantly, the sentence a reader
+    // gets must not begin "No events matched", which is the assertion the
+    // warning beside it exists to withhold. The verdict is `inconclusive`, the
+    // same terminal reading a blind run gets everywhere else in this pipeline:
+    // "we could not look" is not "we looked and saw nothing".
+    const unestablished = evidence.warnings.find(
+      (warning) => warning.code === "negative-unestablished",
+    )
+    if (unestablished !== undefined) {
+      return this.#assessment(
+        hypothesis,
+        "inconclusive",
+        `The ${input.intent.stage} search came back empty, but the run did not establish a negative: ${unestablished.message} The absence is therefore a statement about the search rather than about the enterprise, and no conclusion follows from it in either direction.`,
+        ledger,
+        0.2,
+      )
+    }
+
     if (noRows) {
       // §21's most important branch. A null result on data that could not have
       // shown the behaviour is NOT a refutation.

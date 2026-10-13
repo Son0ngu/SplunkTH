@@ -42,6 +42,12 @@ import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 import type { HuntingHypothesis } from "../../src/threat-hunting/types/hypothesis.ts"
 import type { TelemetryMapping } from "../../src/threat-hunting/types/telemetry.ts"
 import type { QueryIntent, SPLCandidate } from "../../src/threat-hunting/types/query.ts"
+import type {
+  AggregateSearchResult,
+  EvidenceSearchResult,
+  GuardedSearch,
+  SearchOutcome,
+} from "../../src/threat-hunting/splunk/splunk-provider.ts"
 import { derived } from "../../src/threat-hunting/types/provenance.ts"
 
 // ── §29: synthetic only ─────────────────────────────────────────────────────
@@ -154,6 +160,140 @@ describe("§25 — the synthetic hunt runs the whole lifecycle", () => {
     })
     assert.notEqual(result.assessment.verdict, "supported")
     assert.equal(result.detection, undefined)
+  })
+})
+
+// ── §28 / TW-07: blindness is not emptiness, in the ledger ──────────────────
+
+/**
+ * An estate that answers every search with a response the client could not read.
+ *
+ * It returns no rows, which is the whole point: an unreadable response and a
+ * quiet estate reach the reducer as the SAME empty row set, and the only thing
+ * that distinguishes them is the outcome in `meta`. A provider that returned
+ * rows here would prove nothing about the defect — the ledger's mistake was
+ * reading emptiness, not reading rows.
+ */
+class UnreadableEstate extends FakeSplunkProvider {
+  readonly #outcome: SearchOutcome
+  constructor(outcome: SearchOutcome) {
+    super()
+    this.#outcome = outcome
+  }
+
+  override async runAggregateSearch(search: GuardedSearch): Promise<AggregateSearchResult> {
+    await super.runAggregateSearch(search)
+    return {
+      meta: {
+        totalEvents: 0,
+        returnedRows: 0,
+        executedSpl: search.spl,
+        window: search.window,
+        outcome: this.#outcome,
+      },
+      columns: [],
+      rows: [],
+    }
+  }
+
+  override async runEvidenceSearch(search: GuardedSearch): Promise<EvidenceSearchResult> {
+    await super.runEvidenceSearch(search)
+    return {
+      meta: {
+        totalEvents: 0,
+        returnedRows: 0,
+        executedSpl: search.spl,
+        window: search.window,
+        outcome: this.#outcome,
+      },
+      events: [],
+    }
+  }
+}
+
+function blindHunt(outcome: SearchOutcome): HuntOrchestrator {
+  return new HuntOrchestrator({
+    knowledge: new FakeKnowledgeProvider(),
+    splunk: new UnreadableEstate(outcome),
+    budget: DEFAULT_HUNT_BUDGET,
+  })
+}
+
+describe("§28 — an empty ledger entry is only refuting when the run earned it", () => {
+  it("does not record a refutation for a hunt whose searches could not be read", async () => {
+    // THE DEFECT THIS PINS, stated as the reader it harmed. `#ledgerEntry`
+    // decided the stance from `totalEvents === 0` alone, so a hunt that never
+    // read a single successful response wrote entries saying "No events matched
+    // the AGGREGATION query" with the stance `refuting` — an assertion about the
+    // enterprise assembled entirely out of our own failures to look. The ledger
+    // is the artefact a report is assembled from and the thing a reviewer reads
+    // months later, which is why this mattered more here than anywhere else the
+    // same substitution appeared.
+    const hunt = blindHunt("unknown")
+    await hunt.run(SCENARIO)
+
+    const entries = hunt.evidenceLedger.all()
+    assert.ok(entries.length > 0, "the hunt should still have executed and recorded searches")
+
+    for (const entry of entries) {
+      assert.notEqual(entry.stance, "refuting", `a blind run must not refute: ${entry.finding}`)
+      assert.equal(entry.stance, "neutral")
+      assert.ok(
+        !/^No events matched/u.test(entry.finding),
+        `the finding must not assert an absence nobody observed: ${entry.finding}`,
+      )
+      assert.match(entry.finding, /neither the presence nor the absence/u)
+      // §20's confidence is part of the claim: an entry that establishes nothing
+      // must not carry the weight of one that does.
+      assert.equal(entry.confidence, 0.2)
+    }
+  })
+
+  it("leaves no query record claiming the backend succeeded", async () => {
+    // The same substitution in the OTHER ledger. `#recordExecution` wrote the
+    // literal `backendStatus: "success"` for any call that did not throw, so a
+    // response the transport explicitly classified as `unknown` reached the
+    // query ledger — the record a reviewer reads for cost and coverage — as a
+    // success. The field's own type has had `partial` and `unknown` all along.
+    const hunt = blindHunt("unknown")
+    await hunt.run(SCENARIO)
+
+    const executed = hunt.queryLedger.all().filter((record) => record.executionStatus === "ok")
+    assert.ok(executed.length > 0, "the hunt should have completed searches")
+
+    for (const record of executed) {
+      assert.equal(
+        record.execution?.backendStatus,
+        "unknown",
+        `an unreadable response was recorded as ${record.execution?.backendStatus}`,
+      )
+    }
+  })
+
+  it("still records a refutation when the run really did find nothing", async () => {
+    // The control, and the reason this is a narrowing rather than a removal:
+    // the SAME empty estate, with the one outcome that earns a negative, must
+    // still produce `refuting` entries. A fix that made every empty ledger
+    // entry neutral would pass the tests above and quietly destroy the
+    // pipeline's only way to say "we looked and it was not there".
+    const hunt = blindHunt("no-data")
+    await hunt.run(SCENARIO)
+
+    const entries = hunt.evidenceLedger.all()
+    assert.ok(entries.length > 0)
+    assert.ok(
+      entries.some((entry) => entry.stance === "refuting"),
+      `a genuinely empty estate must still refute, got ${entries.map((entry) => entry.stance).join(", ")}`,
+    )
+    assert.ok(
+      entries.some((entry) => /^No events matched/u.test(entry.finding)),
+      "the genuine negative keeps its sentence",
+    )
+    // And the query ledger distinguishes the two runs even though both returned
+    // zero rows: `no-data` IS a successful backend run, `unknown` is not.
+    for (const record of hunt.queryLedger.all().filter((entry) => entry.executionStatus === "ok")) {
+      assert.equal(record.execution?.backendStatus, "success")
+    }
   })
 })
 
