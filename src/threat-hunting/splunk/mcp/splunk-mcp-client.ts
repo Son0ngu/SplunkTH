@@ -76,6 +76,7 @@ import { QueryGuard } from "../../planning/query-guard.ts"
 import { epochSecondsOf, renderWindow } from "../../planning/search-window.ts"
 import { live } from "../../types/provenance.ts"
 import { McpAbortError, HttpMcpClient, type HttpMcpClientOptions } from "./http-client.ts"
+import { SearchSlots } from "./search-slots.ts"
 import {
   HuntCancelledError,
   McpTransportError,
@@ -151,6 +152,15 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
   #environment: SplunkEnvironmentProfile
   #guard = new QueryGuard()
   #defaultProfileFields: readonly string[]
+  /**
+   * The ceiling on searches in flight, built from `budget.maxConcurrentSearches`.
+   *
+   * The budget already reached this class and was already stored on it; what was
+   * missing is that nothing READ the concurrency field. See `search-slots.ts` for
+   * why the enforcement belongs here rather than in the guard — the short version
+   * is that the guard is shown one query at a time and cannot count in-flight work.
+   */
+  #slots: SearchSlots
 
   /** The last normalized failure category, for callers that branch on it. */
   #lastErrorCategory: McpErrorInfo["category"] | undefined
@@ -160,6 +170,7 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
     this.#budget = options.budget
     this.#environment = options.environment ?? emptyEnvironment("1970-01-01T00:00:00.000Z")
     this.#defaultProfileFields = [...(options.defaultProfileFields ?? [])]
+    this.#slots = new SearchSlots(options.budget.maxConcurrentSearches)
     this.serverId = options.serverId ?? DEFAULT_SERVER_ID
   }
 
@@ -467,23 +478,32 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
     window: SearchWindow,
     signal?: AbortSignal,
   ): Promise<{ rows: readonly RawRow[]; meta: RawQueryResult["meta"] }> {
-    const started = Date.now()
-    const text = await this.#client.callTool(
-      "search_splunk",
-      {
-        query: spl,
-        earliest_time: String(epochSecondsOf(window.earliest)),
-        latest_time: String(epochSecondsOf(window.latest)),
-        max_results: maxRows,
-        max_tokens: 100_000,
-        // A hunt's rows are read by code, not by a model, so the limiter that
-        // exists to protect a model's context has no one to protect here. Left
-        // on, it would replace a legitimate row set with an "output too large"
-        // message that this parser would correctly call `malformed`.
-        break_token_rule: true,
-      },
-      signal,
-    )
+    // THE SLOT IS TAKEN AROUND THE CALL, AND THE CLOCK STARTS AFTER IT IS GRANTED.
+    // `started` is stamped inside the thunk, so a search that waited in the queue
+    // reports the duration of the SEARCH and not the duration of the wait — a
+    // number that would otherwise inflate under the concurrency ceiling and be
+    // read as a slow estate. `SearchSlots.run` takes a thunk rather than a promise
+    // precisely so `callTool`'s own timeout cannot start before the slot is free.
+    let started = 0
+    const text = await this.#slots.run(() => {
+      started = Date.now()
+      return this.#client.callTool(
+        "search_splunk",
+        {
+          query: spl,
+          earliest_time: String(epochSecondsOf(window.earliest)),
+          latest_time: String(epochSecondsOf(window.latest)),
+          max_results: maxRows,
+          max_tokens: 100_000,
+          // A hunt's rows are read by code, not by a model, so the limiter that
+          // exists to protect a model's context has no one to protect here. Left
+          // on, it would replace a legitimate row set with an "output too large"
+          // message that this parser would correctly call `malformed`.
+          break_token_rule: true,
+        },
+        signal,
+      )
+    }, signal)
     const rows = parseSearchProse(text)
     return {
       rows,

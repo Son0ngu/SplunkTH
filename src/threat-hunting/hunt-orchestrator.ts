@@ -337,11 +337,22 @@ export interface ProfiledEnvironment {
   evidenceAvailability: EvidenceAvailability
 }
 
-/** The default budget. Conservative on purpose: §15 is a hard boundary. */export const DEFAULT_HUNT_BUDGET: QueryBudget = {
+/**
+ * The default budget. Conservative on purpose: §15 is a hard boundary.
+ *
+ * `maxConcurrentSearches: 2` is a ceiling that is now ENFORCED. It used to be `1`,
+ * and neither value did anything: no code read the field, so a fan-out issuing
+ * fifteen searches at once (the profiling pass over BOTSv1's fifteen sourcetypes)
+ * was admitted exactly as readily as a sequential one. `SearchSlots` in the
+ * transport reads it, so the statement and the behaviour finally agree — and this
+ * is the operator's statement about the cost they will pay, which is why the
+ * number is stated here rather than derived.
+ */
+export const DEFAULT_HUNT_BUDGET: QueryBudget = {
   maxLookbackSeconds: 30 * 24 * 60 * 60,
   maxResultRows: 100,
   maxRawEvents: 20,
-  maxConcurrentSearches: 1,
+  maxConcurrentSearches: 2,
   allowAllIndexes: false,
   allowRawEvidence: true,
   maxEvidenceSamples: 10,

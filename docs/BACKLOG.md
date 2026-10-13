@@ -569,6 +569,7 @@ default returning zero was mundane: `now` is 2026, BOTSv1 is 2016.
 | **D8** | `#search` hard-coded `meta: { status: "success" }`, making `search-failed` unrepresentable and `complete` indistinguishable from `no-data` |
 | **D9** | `#search` sent a **fixed** `output_fields` list — `["count","sourcetype","index","host"]` — for every query. The handler turns that into Splunk's `f=` parameter, and `f=` returns result objects with **no keys at all** as soon as it names a field the row does not have. Every composed query projects one column (`\| table sourcetype`, `\| table count`), so **every** field-reading search returned the right row COUNT and zero row CONTENT. This, not D1's window, is what `discoverSourcetypes("botsv1")` was reporting as `[]` — §28's blindness read as emptiness for the third time, at the transport's own call site |
 | **D10** | `listSourcetypes` composed `\| tstats count … BY sourcetype \| table sourcetype`, **throwing away the count it had just computed**; the provider's `entry.eventCount ?? 0` then reported that absence as a measured zero. Visible only once D9 was fixed, because before it there was no `sourcetype` name to print beside the `0`. Live: `WinEventLog:Security (0)` for a sourcetype holding 380,109 events |
+| **D11** | `QueryBudget.maxConcurrentSearches` stated a limit and **nothing read it**. The guard's only use was `budget.maxConcurrentSearches < 1` (`query-guard.ts:358`) — a sanity refusal that counts nothing — so the field was `1` at every call site and enforced nowhere. Meanwhile two fan-outs issue searches through `Promise.all`: `discoverSourcetypes()` over the index allowlist, and the profiling pass over **every discovered sourcetype** (fifteen concurrent jobs on BOTSv1, against 4 vCPU). A **stated but unenforced limit** is worse than a documented absence, because the number reads as a guarantee. The guard cannot enforce it at all: `evaluate(candidate, …)` sees one query and no in-flight state. Enforced now by `SearchSlots` in the transport, where concurrency is observable; the default budget states `2` and a cap below `1` is refused at construction, because a limiter that never grants would queue forever and a hang presents as a slow estate |
 
 ### The conflict register — existing behaviour that violated the contract
 
@@ -633,9 +634,15 @@ property of the server, not of the contract: the failure is **loud**
 is precisely why the outcome type exists. Finding it also showed the transport's
 30 s default timeout is *shorter than the server's own limit*, so it replaced the
 server's explanation with a client-side one; the live script sets it above 60 s so
-the server gets to speak. The default itself is unchanged — nothing in the
-repository constructs the transport outside tests yet, and a faster failure is not
-a bound anyone should see widened without their say.
+the server gets to speak. **The default is now 10 minutes**, on the operator's
+instruction, so that this holds for every caller and not only for the live script.
+What that does and does not buy is worth stating exactly: it does **not** let any
+search run past 60 seconds, because the wall is the server's and no value on this
+side moves it. What it buys is that a search which cannot finish fails with the
+**server's** diagnosis instead of our impatience. The cost is bounded and real — a
+genuinely unresponsive endpoint now takes ten minutes to fail rather than thirty
+seconds, and under the concurrency ceiling a hung call holds its slot for that
+whole time.
 
 ### What was not built
 

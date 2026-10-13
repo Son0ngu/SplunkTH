@@ -140,16 +140,19 @@ const transport = new HttpSplunkMCPTransport({
   budget: BUDGET,
   environment: emptyEnvironment(new Date().toISOString()),
   serverId: "splunk-mcp-http",
-  // THE DEFAULT IS 30 SECONDS, AND IT IS SHORTER THAN THE SERVER'S OWN WALL.
-  // The MCP server abandons a search job after 60 seconds, so a client patience
-  // below that replaces the server's own explanation with a client-side one: the
-  // first run of this script failed as "the MCP call timed out after 30000ms
-  // without a response" while Splunk was still working, where the honest report
-  // is the server's "Search job timed out after 60 seconds". This number is set
-  // ABOVE 60s so the server gets to speak. It is NOT a claim that a search will
-  // finish: nothing a client sets can complete a job the server has abandoned,
-  // and such a run is `search-failed` — recorded, never read as `no-data`.
-  timeoutMs: 300_000,
+  // NO `timeoutMs` OVERRIDE, AND ITS ABSENCE IS THE POINT. This script used to set
+  // 300 s by hand because the transport's default was 30 s — BELOW the server's own
+  // 60-second wall, so this client's impatience fired first and replaced the
+  // server's explanation with its own. The first run of this script failed as "the
+  // MCP call timed out after 30000ms without a response" while Splunk was still
+  // working, where the honest report was the server's "Search job timed out after
+  // 60 seconds". The default is now ten minutes for every caller, so the override is
+  // gone rather than retuned: what this script needed was the right default, not a
+  // private exception to a wrong one.
+  //
+  // What this still does NOT claim: nothing on this side can complete a job the
+  // server has abandoned after 60 s. Such a run is `search-failed` — recorded by
+  // the caller, never read as `no-data`.
   // The MCP server has no field-enumeration tool, so "profile what you can" is
   // not answerable there. Naming fields is the caller's job, and this caller
   // names the two BOTSv1 is known to carry.

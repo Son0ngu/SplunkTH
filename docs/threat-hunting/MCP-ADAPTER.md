@@ -143,9 +143,23 @@ recorded in [QUERY-PIPELINE.md](QUERY-PIPELINE.md), *The time contract*:
   seven-day *width* is legal while a seven-day *raw scan* is not affordable on
   this estate, and the ceiling bounds only the former. The failure is loud:
   `search-failed`, recorded by the caller and never read as `no-data`. This is also
-  why the transport's 30 s default timeout is worth watching — it is *below* the
-  server's own limit, so it replaces the server's explanation with a client-side
-  one.
+  why the transport's request timeout is **10 minutes** and not 30 seconds: a
+  client clock *below* the server's wall fires first and replaces the server's
+  explanation with a client-side one — measured, the first live smoke run reported
+  "the MCP call timed out after 30000ms without a response" while Splunk was still
+  working. Raising it changes no search's duration, because nothing on this side
+  moves a wall the server imposes; what it changes is *whose* diagnosis a caller
+  reads when a search cannot finish.
+- **The transport runs at most `budget.maxConcurrentSearches` searches at once.**
+  That field stated a limit and was read by nobody: the guard's only use of it was
+  a `< 1` sanity refusal, which counts nothing, so it was `1` at every call site
+  and meant nothing. A ceiling on concurrency cannot be enforced by `QueryGuard`,
+  which is shown one query at a time and has no view of what is in flight; it is
+  enforced by the transport, the only component that issues searches. Not
+  decorative: `SplunkMCPProvider.discoverSourcetypes()` fans out one search per
+  allowlist member, and the profiling pass fans out one `profileFields` call per
+  discovered sourcetype — fifteen concurrent jobs on BOTSv1, against a box with
+  4 vCPU. The default hunt budget now states `2`, and the transport obeys it.
 
 Consequently `meta.status` is no longer hard-coded `"success"` — that made
 `search-failed` unrepresentable at this layer. `SearchResultMeta.outcome` carries

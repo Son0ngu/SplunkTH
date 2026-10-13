@@ -121,7 +121,12 @@ export interface HttpMcpClientOptions {
    * silently points somewhere.
    */
   endpoint: string
-  /** Milliseconds before an in-flight request is abandoned. Default 30s. */
+  /**
+   * Milliseconds before an in-flight request is abandoned. Default 10 minutes —
+   * deliberately above the server's own hardcoded 60-second search ceiling, so
+   * that a search which cannot finish fails with the SERVER's diagnosis rather
+   * than with a client timeout that fired first. See `DEFAULT_TIMEOUT_MS`.
+   */
   timeoutMs?: number
   /** Injected for tests. Defaults to global `fetch`. */
   fetchImpl?: typeof fetch
@@ -154,7 +159,36 @@ export interface InitializeOutcome {
   sessionId?: string
 }
 
-const DEFAULT_TIMEOUT_MS = 30_000
+/**
+ * Ten minutes, and the reason is that this clock must NOT be the one that fires.
+ *
+ * The MCP server abandons a search job on its own after 60 SECONDS — `search.js`
+ * polls 60 times at one second — and that ceiling is HARDCODED: no environment
+ * variable, no argument, no configuration on this side moves it. A client patience
+ * BELOW it therefore does not shorten anything the server was going to do; it only
+ * replaces the server's explanation with a client-side one. Measured: the first
+ * live run of `scripts/live-splunk-smoke.ts` reported "the MCP call timed out after
+ * 30000ms without a response" while Splunk was still working, where the honest
+ * report was the server's own "Search job timed out after 60 seconds".
+ *
+ * So the default sits comfortably ABOVE the server's wall, and what a client sees
+ * when a search cannot finish is the server's diagnosis rather than our impatience.
+ * Ten minutes is the stated operational ceiling for one call.
+ *
+ * IT DOES NOT MAKE ANY SEARCH RUN LONGER, and that is worth stating plainly so the
+ * number is not mistaken for a capability. It is an upper bound on how long THIS
+ * side waits; the server still gives up at 60 seconds, and a job the server has
+ * abandoned cannot be completed by any value set here. A search that needs more
+ * than 60 seconds on this lab needs the server's poll ceiling raised, which means
+ * patching a third-party package — not a change to this file.
+ *
+ * The cost of setting it high is real and bounded: a genuinely unresponsive
+ * endpoint (not a slow search — a hung socket) now takes ten minutes to fail
+ * instead of thirty seconds, and under the transport's search-slot ceiling a hung
+ * call holds its slot for that whole time. Both are acceptable against the
+ * alternative, which is a diagnostic that names the wrong culprit.
+ */
+const DEFAULT_TIMEOUT_MS = 600_000
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 const DEFAULT_CLIENT_NAME = "splunkth"
 const DEFAULT_CLIENT_VERSION = "0.1.0"

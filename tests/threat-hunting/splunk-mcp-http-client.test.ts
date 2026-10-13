@@ -1900,3 +1900,103 @@ describe("composed query intents", () => {
     assert.equal(INTENT.timeRangeSeconds, 3600)
   })
 })
+
+describe("HttpSplunkMCPTransport — the search ceiling", () => {
+  /**
+   * THE WIRING TEST. `search-slots.test.ts` proves the limiter counts correctly in
+   * isolation; this proves the number a caller states is the number the transport
+   * obeys — that `budget.maxConcurrentSearches` is finally READ by something.
+   *
+   * It is measured on the REQUEST LOG, not on return values, and for the reason
+   * this file's header gives: a transport that returned the right rows while
+   * running every search at once would pass any assertion on the rows.
+   *
+   * The concurrency is observed the only way it can be observed honestly — with
+   * the wire PARKED. A `search_splunk` request is recorded before it is parked, so
+   * counting the recorded searches once nothing can complete IS the number of
+   * searches in flight. No timing assumption is needed beyond "the requests that
+   * are going to be made have been made", and a parked request cannot be
+   * un-recorded.
+   */
+  function searches(server: ScriptedServer): number {
+    return server.calls.filter((call) => call.tool === "search_splunk").length
+  }
+
+  async function drain(turns = 25): Promise<void> {
+    for (let turn = 0; turn < turns; turn += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+
+  /** Wait for a condition to become true, bounded so a wedge fails rather than hangs. */
+  async function until(predicate: () => boolean, turns = 200): Promise<void> {
+    for (let turn = 0; turn < turns; turn += 1) {
+      if (predicate()) return
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+
+  it("runs no more searches at once than the budget allows", async () => {
+    const server = new ScriptedServer()
+    server.pending.add("tools/call")
+    const transport = transportFor(server, { budget: { ...BUDGET, maxConcurrentSearches: 2 } })
+
+    const running = [1, 2, 3, 4].map((n) =>
+      transport.runBoundedQuery(mintedQuery(`search index=acme:main ${renderWindow(windowEndingAt(3_600))} | head ${n}`)),
+    )
+
+    await until(() => searches(server) > 0)
+    await drain()
+    assert.equal(searches(server), 2, "the CALLER's ceiling, not the width of the fan-out")
+
+    // Release batch after batch; four searches at a ceiling of two is two rounds.
+    for (let round = 0; round < 8; round += 1) {
+      server.release()
+      await drain()
+    }
+    await Promise.all(running)
+    assert.equal(searches(server), 4, "all four ran — queued and served, never dropped")
+  })
+
+  it("holds a fan-out of four to one search at a time when the budget says one", async () => {
+    // `BUDGET` states 1, which is what every fixture and the live smoke script use.
+    const server = new ScriptedServer()
+    server.pending.add("tools/call")
+    const transport = transportFor(server)
+
+    const running = [1, 2, 3, 4].map((n) =>
+      transport.runBoundedQuery(mintedQuery(`search index=acme:main ${renderWindow(windowEndingAt(3_600))} | head ${n}`)),
+    )
+
+    await until(() => searches(server) > 0)
+    await drain()
+    assert.equal(searches(server), 1, "a stated ceiling of one means one")
+
+    for (let round = 0; round < 12; round += 1) {
+      server.release()
+      await drain()
+    }
+    await Promise.all(running)
+    assert.equal(searches(server), 4)
+  })
+
+  it("returns the slot when a search fails, so one failure does not wedge the queue", async () => {
+    // With a ceiling of one, a stranded slot is not a slow test — it is a HANG,
+    // because the second search would wait for a slot its predecessor never gave
+    // back. The failure mode of this test is a timeout, which is the honest signal.
+    const server = new ScriptedServer()
+    server.failingTools.set("search_splunk", "the search failed")
+    const transport = transportFor(server)
+
+    await assert.rejects(
+      transport.runBoundedQuery(mintedQuery(`search index=acme:main ${renderWindow(windowEndingAt(3_600))} | stats count`)),
+    )
+    assert.equal(searches(server), 1)
+
+    server.failingTools.clear()
+    await transport.runBoundedQuery(
+      mintedQuery(`search index=acme:main ${renderWindow(windowEndingAt(3_600))} | stats count`),
+    )
+    assert.equal(searches(server), 2, "the ceiling survived the failure")
+  })
+})
