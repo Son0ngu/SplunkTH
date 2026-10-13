@@ -265,7 +265,12 @@ signal. Three call sites of ~20 lines is the cheaper side of that trade.
 **Goal:** validate `SplunkMCPProvider` against a real, supported MCP server.
 
 The adapter is implemented and offline-tested against a fake transport. It has
-never spoken to a real server, so its assumptions about the wire are unverified.
+now spoken to a real server, but only along its **search** path:
+`discoverIndexes`, `discoverSourcetypes`, `runAggregateSearch` and the time
+contract are live-verified against BOTSv1 (`scripts/live-splunk-smoke.ts`, six
+checks green). Its remaining wire assumptions — `profileFields`,
+`estimateSearch`, `runEvidenceSearch`, `lookupDetection` — are still unverified,
+and so is every assumption about any estate other than BOTSv1.
 
 ### Required verification
 
@@ -645,21 +650,31 @@ seconds, and under the concurrency ceiling a hung call holds its slot for that
 whole time.
 
 **Why the wall is not simply raised, recorded here because the reason is not in
-the repository.** The deployment already carries **two** patches to
-`@tocharianou/splunk-mcp` 1.0.1 — neither optional, and both in the same eight
-lines of `dist/index.js`: `handleRequest(req, res)` must pass the third
-`parsedBody` argument (otherwise `express.json()` has already drained the stream
-and every POST is `-32700 Parse error: stream is not readable`), and
-`sessionIdGenerator` must be `undefined` (otherwise the SDK selects its stateful
-mode and rejects requests that do not carry `Mcp-Session-Id`). Raising
-`MAX_POLL_ATTEMPTS` beyond 60 would be a **third** patch, and a third patch to a
-third-party package is **forbidden without explicit authorisation** — the rule
-is not derived from anything in this repo, which is exactly why it is written
-down here. Two consequences if it is ever authorised: the installer must carry
-the patch or a reinstall silently reverts the server to a 60-second wall (the
-same silent-revert shape as the two patches above), and the sentence above —
-"no client setting moves that wall" — becomes false and must be revised rather
-than left standing.
+the repository.** The deployment already carries **three** patches to
+`@tocharianou/splunk-mcp` 1.0.1. None is optional, and all three are in the same
+few lines of `dist/index.js`:
+
+| # | Patch | What breaks without it |
+|---|---|---|
+| **(a)** | `handleRequest(req, res, req.body)` — pass the third `parsedBody` argument | `express.json()` upstream has already drained the stream, so the SDK re-reads a consumed body and **every** POST answers `-32700 Parse error: stream is not readable`. As published the server cannot serve **any** spec-compliant MCP client over HTTP |
+| **(b)** | `sessionIdGenerator: undefined` — the SDK's documented stateless form | a set generator selects **stateful** mode, so the SDK mints `Mcp-Session-Id` and then rejects non-initialization requests that omit it (`Bad Request: Mcp-Session-Id header is required`). `http-client.ts` is written against a stateless server |
+| **(c)** | `app.listen(port, '127.0.0.1')` — bind loopback instead of every interface | **the security one, and the reason a reader must not conclude "two wire patches".** `app.listen(port, …)` names no host, so Node binds every interface — `ss -ltn` confirms `*:3008` — and this server holds the Splunk **admin** credential. As published it put an authenticated Splunk API on the LAN. Observed, not theorised |
+
+Raising `MAX_POLL_ATTEMPTS` beyond 60 would therefore be a **fourth** patch, and
+a further patch to a third-party package is **forbidden without explicit
+authorisation** — the rule is not derived from anything in this repo, which is
+exactly why it is written down here. Two consequences if it is ever authorised:
+the installer must carry it or a reinstall silently reverts the server to a
+60-second wall (the same silent-revert shape as the three patches above), and the
+sentence above — "no client setting moves that wall" — becomes false and must be
+revised rather than left standing.
+
+**The live-verified search path is a patched build, and saying so is part of the
+claim.** Every result in this file that came from a live run came from a server
+carrying (a), (b) and (c). A reader reproducing the live path from this
+repository alone cannot reconstruct that dependency, because the patch lives in
+the lab project's installer, not here — so it is named here as a precondition
+rather than left as an unstated one.
 
 ### What was not built
 

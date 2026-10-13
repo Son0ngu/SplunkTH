@@ -38,12 +38,17 @@
  *     already drained the stream, so **every** POST answers `-32700 Parse error:
  *     stream is not readable`. The package cannot serve an HTTP client as
  *     shipped, which is why no client could be written against it unpatched.
- *   - The **deployment** patches both lines to the SDK's documented stateless
- *     form (`sessionIdGenerator: undefined`) and asserts the anchors it edits, so
- *     the server we OBSERVE is genuinely stateless. That is what this client is
- *     written against. The patch lives in the installer, not in this repo — a
- *     reinstall that does not carry it silently restores the stateful package,
- *     and the failure presents as a Parse error rather than as a missing patch.
+ *   - The **deployment** patches those two lines to the SDK's documented
+ *     stateless form (`sessionIdGenerator: undefined`) and passes `req.body`,
+ *     asserting the anchors it edits — so the server we OBSERVE is genuinely
+ *     stateless, which is what this client is written against. It patches a
+ *     **third** thing that is not this client's concern but is worth knowing
+ *     here: `app.listen(port, …)` names no host, so as published Node bound
+ *     **every** interface while the process held the Splunk ADMIN credential.
+ *     The deployment pins the listener to `127.0.0.1`. The patch lives in the
+ *     installer, not in this repo; a reinstall that does not carry it silently
+ *     restores a stateful, LAN-exposed server, and the failure presents as a
+ *     Parse error rather than as a missing patch.
  *
  * Hence a session id is not expected here, and the opportunistic capture below
  * is kept anyway because it costs nothing and is correct either way: if a

@@ -31,7 +31,7 @@
 > caller in `src/`**, which is why that and GUARD-01 stayed latent. Both are
 > **fixed**: the mapping is now enforced by `requiresApproval` and pinned by 9
 > tests, and the surface is registered behind `--hunt`.
-> **Frozen state:** 1025/1025 offline tests, 0 fail, **and `npm run typecheck`
+> **Frozen state:** 1100/1100 offline tests across 236 suites, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
 > rather than type-checks. All four are fixed: three unsafe
@@ -56,12 +56,20 @@
 > joining them with `\n`, which re-supplied the line breaks the renderer was
 > failing to emit. See
 > [DET-01-02-REVIEWER-CALL-SITE.md §6.1](docs/milestones/DET-01-02-REVIEWER-CALL-SITE.md#61-what-running-it-for-real-found).
+> It exits 0 again after the TW-01 time contract and the concurrency ceiling. The
+> count moved 1025 → 1100 across 236 suites.
 >
-> **No live environment of any kind has been verified.** The Splunk MCP provider, the NotebookLM
-> knowledge adapter and the DeepSeek provider are all implemented and offline-tested, but none has
-> ever called a real service. Every reconciliation this repository has performed was between two
-> **synthetic** planes, and the autonomous hunt has only ever been driven by a scripted planner or
-> a fake transport. Nothing here is production-ready.
+> **One live environment has been verified — partially.** The Splunk MCP evidence
+> adapter has now run against a real **BOTSv1** estate: `discoverIndexes`,
+> `discoverSourcetypes`, `runAggregateSearch` and the whole time contract are
+> green, and the ground-truth hour reproduces exactly 35,540 events. That is
+> **three of the seven wire surfaces**, not the adapter. `profileFields`,
+> `estimateSearch`, `runEvidenceSearch`, `lookupDetection` and the transport's
+> `ping` have never touched a real server; the NotebookLM knowledge adapter and
+> the DeepSeek provider have never called a real service at all; every
+> reconciliation this repository has performed was between two **synthetic**
+> planes; and the autonomous hunt has only ever been driven by a scripted planner
+> or a fake transport. Nothing here is production-ready.
 
 ---
 
@@ -126,7 +134,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 1025 offline tests, no network, no credentials
+npm test               # 1100 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -340,7 +348,7 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 1025 tests
+tests/            Offline test suite (node:test), 1100 tests
 scripts/          Opt-in live provider smoke test; review-demo.ts builds a real
                   proposal document offline (no live Splunk, no decision recorded)
 design/           Independent harness design documents
@@ -369,11 +377,14 @@ the design and why.
 | 6 | Detection engineering pipeline | **DET-01 complete, offline-tested** — tag `v0.4.0-det-01` |
 | 7 | Hunting program layer (PEAK Prepare/Act) | **PEAK-01 complete, offline-tested** |
 | 8 | Baseline / EDA hunting (PEAK's second hunt type) | **PEAK-02 complete, offline-tested** |
-| 9 | Live MCP verification | **not started** — the client is built and offline-tested (LIVE-01 Phase D); no live run, S0–S9 never executed |
+| 9 | Live MCP verification | **partly done** — the search path is live-verified against BOTSv1 (extent, discovery, aggregation, the time contract); `profileFields`/`estimateSearch`/`runEvidenceSearch`/`lookupDetection`/`ping` are not, and LIVE-01 S0–S9 have never been executed |
 
 Live verification is deliberately **not** marked complete for anything Splunk- or
-NotebookLM-facing: no server binary, SDK or `.mcp.json` exists in this
-environment, so every reconciliation so far has been between two synthetic planes.
+NotebookLM-facing. The Splunk **search path** has run against BOTSv1 via
+`scripts/live-splunk-smoke.ts`, and the roadmap row above says exactly how far
+that reaches; the NotebookLM side has no server binary, SDK or `.mcp.json` in
+this environment, so every reconciliation so far has been between two synthetic
+planes.
 Marking it complete would claim something that was not verified. See
 [docs/BACKLOG.md](docs/BACKLOG.md).
 

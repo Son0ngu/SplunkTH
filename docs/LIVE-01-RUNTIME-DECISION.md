@@ -134,9 +134,16 @@ Three options were considered.
   external service survives a `SplunkTH` restart, and its health is observable
   without starting a hunt.
 - **The choice is not forced by the server.** Because `@tocharianou/splunk-mcp`
-  already serves HTTP, B is reachable without patching or wrapping anything. Had
-  only stdio implementations existed, B would still be reachable by running the
-  server behind a thin stdio→HTTP shim (see §7, U1).
+  already serves HTTP, B needs no stdio→HTTP shim. **It does need patches, and an
+  earlier version of this line said "without patching anything", which the live
+  work disproved.** `1.0.1` as published cannot serve any spec-compliant MCP
+  client over HTTP: `handleRequest` drops `parsedBody` after `express.json()` has
+  drained the stream (every POST is `-32700`), a set `sessionIdGenerator` selects
+  the SDK's stateful mode, and `app.listen(port, …)` binds **every** interface
+  while the process holds the Splunk admin credential. The deployment patches all
+  three; see [BACKLOG.md](BACKLOG.md) for the table and the security note. The
+  decision between A and B is unchanged — B still avoids the shim — but "no
+  patching" was wrong and is corrected here rather than quietly deleted.
 
 ### The one advantage A has, stated honestly
 

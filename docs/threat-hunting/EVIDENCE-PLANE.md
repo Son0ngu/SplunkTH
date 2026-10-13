@@ -182,12 +182,22 @@ test and review at each call site, not by the compiler. See
 
 ### Live status
 
-**Offline-tested, not live-verified.** Every adapter response is scripted; no
-Splunk server was contacted, because none is configured and no credentials
-exist. §24's smoke test was skipped, not passed. Do not read this section as
-evidence that the integration works against a real estate — it is evidence that
-it is *correct against the described contract*, which is a different and weaker
-claim.
+**Offline-tested — and the Splunk search path is now live-verified, the rest is
+not.** Every test in the offline suite runs against a scripted adapter; §24's
+smoke test proper was skipped, not passed. Separately, and not by that route,
+`scripts/live-splunk-smoke.ts` has been run against a real **BOTSv1** estate and
+is green for `discoverIndexes`, `discoverSourcetypes`, `runAggregateSearch` and
+the whole time contract — see
+[MCP-ADAPTER.md §1](MCP-ADAPTER.md#1-status).
+
+That is a narrower claim than it sounds, and the boundary is worth keeping
+sharp: a green search path says nothing about `profileFields`,
+`estimateSearch`, `runEvidenceSearch` or `lookupDetection`, which have never
+touched a real server, nor about any other estate. Nothing in this plane may be
+read as verified because the search path is — it is still evidence that the
+integration is *correct against the described contract* first, and against one
+real estate second, for three of its surfaces. The NotebookLM knowledge plane
+has no live verification at all.
 
 
 ---

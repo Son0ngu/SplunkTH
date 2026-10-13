@@ -520,6 +520,13 @@ Neither was visible from a passing suite before Phase D. That is the argument fo
 the fixture observing requests: the adapter's 69 tests were green throughout both.
 
 **What this section does not claim.** The transport is **implemented** and
-**offline-tested**. It is **not live-verified** — see §9. In particular, the
-server-side payload shapes in §2 remain described rather than observed, and
-whether `tstats` is available on any given estate is untested.
+**offline-tested**, and its **search path is now live-verified** against BOTSv1
+(§1). What stays unverified: the server-side payload shapes behind
+`profileFields`, `estimateSearch`, `runEvidenceSearch` and `lookupDetection`,
+and every payload shape on any estate other than BOTSv1 — see §9. One specific
+claim this section used to make is now answered for one estate and only one:
+`tstats` **is** available on BOTSv1 (the live seven-day aggregate ran as
+`| tstats count WHERE index=botsv1 … BY sourcetype` and returned fifteen rows in
+seconds), which is why the script uses it — a seven-day **raw-event** aggregate
+over 33.4 M events cannot finish inside the server's 60-second wall. Availability
+on any other estate remains untested.
