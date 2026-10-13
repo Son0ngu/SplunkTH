@@ -37,6 +37,7 @@ import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-
 import { DetectionBuilder } from "../../src/threat-hunting/detection/detection-builder.ts"
 import { DetectionOverlapAnalyzer } from "../../src/threat-hunting/detection/overlap-analyzer.ts"
 import { isCopiedHuntQuery } from "../../src/threat-hunting/types/detection.ts"
+import { searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 import type { HuntingHypothesis } from "../../src/threat-hunting/types/hypothesis.ts"
 import type { TelemetryMapping } from "../../src/threat-hunting/types/telemetry.ts"
@@ -394,6 +395,11 @@ function bareCandidate(): SPLCandidate {
     id: "candidate-1",
     intentId: "intent-1",
     spl: "search index=endpoint sourcetype=acme:process earliest=-7d | stats count by host_name",
+    // TW-01 makes `window` REQUIRED. This candidate is only ever handed to
+    // `execute` under a DENY (which throws before the window is read) or to the
+    // detection builder (which never executes), so the value is not consulted —
+    // but the type will not let the fixture omit it.
+    window: searchWindow("2026-08-25T00:00:00.000Z", "2026-09-01T00:00:00.000Z"),
     appliedGuidelines: [],
     usesDataModel: false,
     rationale: ["test fixture"],

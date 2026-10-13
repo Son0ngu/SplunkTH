@@ -28,7 +28,13 @@ import type {
   LiveSourcetype,
 } from "../types/telemetry.ts"
 import { knowledge, live } from "../types/provenance.ts"
-import { extractLookbackSeconds } from "../planning/search-window.ts"
+import {
+  epochSecondsOf,
+  extractLookbackSeconds,
+  searchWindow,
+  windowsIntersect,
+  type SearchWindow,
+} from "../planning/search-window.ts"
 import type {
   AggregateSearchResult,
   EvidenceSearchResult,
@@ -37,6 +43,7 @@ import type {
   SplunkProvider,
 } from "./splunk-provider.ts"
 import {
+  SYNTHETIC_ESTATE_WINDOW,
   SYNTHETIC_EVENTS,
   SYNTHETIC_EXISTING_DETECTIONS,
   SYNTHETIC_FIELDS,
@@ -47,6 +54,20 @@ import {
   SYNTHETIC_PROXY_ROWS,
   SYNTHETIC_SOURCETYPES,
 } from "./synthetic-environment.ts"
+
+/**
+ * The synthetic estate's domain as a `SearchWindow`, so the temporal check below
+ * is the SHARED intersection rule rather than a second implementation of it.
+ *
+ * Built at module load and allowed to THROW. A typo in the fixture's bounds is a
+ * defect in this repository, and a fixture that silently stopped checking
+ * whether a window touches the estate would disable exactly the offline guard
+ * TW-01 adds — quietly, and in the direction of passing.
+ */
+const SYNTHETIC_DOMAIN = searchWindow(
+  SYNTHETIC_ESTATE_WINDOW.earliest,
+  SYNTHETIC_ESTATE_WINDOW.latest,
+)
 
 export interface FakeSplunkProviderOptions {
   sourceId?: string
@@ -76,6 +97,17 @@ export interface FakeSplunkProviderOptions {
 
 export class FakeSplunkProvider implements SplunkProvider {
   readonly sourceId: string
+  /**
+   * TW-01: the synthetic estate's own present, so the offline path resolves its
+   * windows against a modelled clock instead of the machine's.
+   *
+   * Without this the fake is a provider whose data sits in August 2026 while
+   * every window is anchored to the month the test happens to run in — the same
+   * defect as searching BOTSv1 (2016) at wall-clock now, one level down, and the
+   * reason it is declared rather than inferred from the event timestamps: an
+   * inferred domain would move the moment a fixture event was added.
+   */
+  readonly estateWindow = SYNTHETIC_ESTATE_WINDOW
   #estimatesUnreliable: boolean
   #unavailable: boolean
   /** Counts every executed search, so tests can assert budget behaviour. */
@@ -99,7 +131,14 @@ export class FakeSplunkProvider implements SplunkProvider {
     return SYNTHETIC_INDEXES.map((index) => ({
       name: index.name,
       eventCount: index.eventCount,
-      overSeconds: 30 * 24 * 60 * 60,
+      overSeconds: SYNTHETIC_DOMAIN.widthSeconds,
+      // TW-01: the extent is REPORTED, not discarded — the same field
+      // `list_indexes` emits and the live provider now keeps. Every synthetic
+      // index covers the one synthetic corpus, so stating the domain per index
+      // is what this fixture actually knows; inventing a different extent per
+      // index would be a more detailed claim than the fixture can support.
+      earliest: SYNTHETIC_DOMAIN.earliest,
+      latest: SYNTHETIC_DOMAIN.latest,
     }))
   }
 
@@ -145,8 +184,13 @@ export class FakeSplunkProvider implements SplunkProvider {
     }
     const index = extractIndex(search.spl)
     const known = SYNTHETIC_INDEXES.find((candidate) => candidate.name === index)
-    const lookback = extractLookbackSeconds(search.spl) ?? 30 * 24 * 60 * 60
-    const fraction = lookback / (30 * 24 * 60 * 60)
+    // TW-01: the period comes from the WINDOW, not from a regex over the query
+    // text. The old reader asked the SPL how far back it reached, which stopped
+    // being answerable the moment generated SPL became an absolute epoch pair —
+    // so every search would have been costed as the 30-day fallback regardless
+    // of how narrow it actually was, and a one-hour hunt would be priced as a
+    // month. The window is on the guarded search, so this is a field read.
+    const fraction = search.window.widthSeconds / SYNTHETIC_DOMAIN.widthSeconds
     // A rough proportional estimate. Deterministic, and wrong in the direction
     // that matters: an unbounded or all-index search estimates large.
     const estimatedRows = Math.round(
@@ -157,6 +201,36 @@ export class FakeSplunkProvider implements SplunkProvider {
       scannedBytes: estimatedRows * 420,
       reliable: true,
     }
+  }
+
+  /**
+   * Whether a window touches the synthetic estate AT ALL.
+   *
+   * This is the temporal check the fake could not make before, and its absence
+   * is why the offline path could not catch the defect TW-01 removes: a backtest
+   * that executed `[anchor − width, anchor)` with a wall-clock anchor searched
+   * October 2026 while reporting a period weeks earlier and got the SAME rows
+   * back, because the fake ignored the bound entirely. Two different periods
+   * were one run to it.
+   *
+   * INTERSECTION, NOT CONTAINMENT, and the reason is what this fixture knows.
+   * Its aggregate rows carry no timestamps at all, so it cannot answer "which
+   * events fall in this hour" — only "is this window in the period the corpus
+   * covers". A containment test would refuse windows that legitimately clip the
+   * estate's edge, which is a claim the fixture has no basis for. What it does
+   * answer is the one that matters here: a window pointed at a period the estate
+   * has no data in returns nothing, rather than the corpus.
+   *
+   * AN UNREADABLE INSTANT IS NOT "OUTSIDE". Returning `false` for a bound the
+   * fake cannot parse would manufacture a `no-data` verdict out of the fixture's
+   * own ignorance — §28's blindness-as-emptiness, arriving through the test
+   * double. The guard is the authority on unreadable bounds and refuses them;
+   * the fake simply does not filter.
+   */
+  #within(window: SearchWindow): boolean {
+    if (epochSecondsOf(window.earliest) === undefined) return true
+    if (epochSecondsOf(window.latest) === undefined) return true
+    return windowsIntersect(window, SYNTHETIC_DOMAIN)
   }
 
   async runAggregateSearch(search: GuardedSearch): Promise<AggregateSearchResult> {
@@ -172,10 +246,15 @@ export class FakeSplunkProvider implements SplunkProvider {
       throw new Error("refusing aggregate search over index=* without budget approval")
     }
 
-    const rows = this.#projectAggregate(
-      this.#aggregateRows(sourcetype, narrowed, budget),
-      search,
-    )
+    // TW-01: a window the estate has no data in returns nothing. The row count
+    // is 0 for the honest reason — the period was empty — and `outcome` says so
+    // rather than leaving a caller to read an empty table as a quiet estate.
+    const rows = this.#within(search.window)
+      ? this.#projectAggregate(
+          this.#aggregateRows(sourcetype, narrowed, budget),
+          search,
+        )
+      : []
     const totalEvents = rows.reduce(
       (sum, row) => sum + Number(row["count"] ?? 0),
       0,
@@ -191,6 +270,13 @@ export class FakeSplunkProvider implements SplunkProvider {
         scannedBytes: totalEvents * 420,
         elapsedMs: 120 + bounded.length * 3,
         executedSpl: search.spl,
+        // TW-01: the window that ran, and what the run DID. The fake previously
+        // reported neither, which is why it could not catch a backtest searching
+        // one period and reporting another: it ignored the time bound entirely,
+        // so `[earliest, latest)` and `[anchor-width, anchor)` were the same run
+        // to it. It reads the bound now — see `#within` — and reports the window.
+        window: search.window,
+        outcome: bounded.length > 0 ? "complete" : "no-data",
       },
       columns: bounded.length > 0 ? Object.keys(bounded[0] ?? {}) : [],
       rows: bounded,
@@ -220,6 +306,12 @@ export class FakeSplunkProvider implements SplunkProvider {
         (!suspiciousOnly || event.suspicious),
     )
 
+    // TW-01: a raw retrieval over a period the estate has no data in returns no
+    // events — see `#within`. Applied here as well as to the aggregate path
+    // because the two are the pair a backtest compares: a report that read an
+    // empty period as "the rule did not fire" is the failure this closes.
+    if (!this.#within(search.window)) events = []
+
     // §15: clamped to BOTH the budget's raw-event cap and its evidence-sample
     // cap. Either can bind; the provider honours the tighter one.
     const limit = Math.min(budget.maxRawEvents, budget.maxEvidenceSamples)
@@ -240,6 +332,11 @@ export class FakeSplunkProvider implements SplunkProvider {
         scannedBytes: events.length * 420,
         elapsedMs: 90 + returned.length * 2,
         executedSpl: search.spl,
+        window: search.window,
+        // A raw retrieval that returns nothing over a window the estate has no
+        // events in is `no-data`, not a failure — the distinction §28 asks for,
+        // stated rather than left to the caller's row count.
+        outcome: returned.length > 0 ? "complete" : "no-data",
       },
       events: returned.map((event) => ({
         host_name: event.host,
@@ -392,6 +489,13 @@ export function extractEquals(spl: string, key: string): string | undefined {
  * no bound, and the fake must not substitute a default one. Re-exported from
  * `planning/search-window.ts`, where it is one reader over the whole time
  * contract rather than a regex that the guard also carried a copy of.
+ *
+ * TW-01: this provider no longer CALLS it. The estimate reads the resolved
+ * window (`search.window.widthSeconds`), because generated SPL is now an
+ * absolute epoch pair — a form this reader deliberately does not price, since it
+ * answers the reach question for a front end that types a relative bound. The
+ * export stays for the tests that read it directly, and one reader over time
+ * text is the point; a second copy inside this file is not.
  */
 export { extractLookbackSeconds }
 

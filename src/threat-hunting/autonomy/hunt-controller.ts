@@ -147,6 +147,7 @@ import { TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { QueryPlanner } from "../planning/query-planner.ts"
 import { SplOptimizer } from "../planning/spl-optimizer.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
+import { estateWindowField } from "../planning/search-window.ts"
 import { ResultReducer } from "../analysis/result-reducer.ts"
 import { EvidenceAnalyzer } from "../analysis/evidence-analyzer.ts"
 import { InMemoryEvidenceLedger, InMemoryQueryLedger } from "../analysis/evidence-ledger.ts"
@@ -1183,6 +1184,7 @@ export class HuntController {
         stage,
         intent,
         generatedSPL: candidate.spl,
+        window: candidate.window,
         guardDecision: decision,
         executionStatus: "not-run",
         timestamp: this.#timestamp(),
@@ -1208,10 +1210,16 @@ export class HuntController {
     // TW-01 turned that per-site discipline into a type: `guardedSearch` now
     // takes the decision rather than a status string, so "this status came from
     // a real evaluation" is no longer a property each caller must remember.
+    // TW-01: the window comes from the CANDIDATE, which is the object the
+    // optimizer resolved the interval on before it wrote the SPL. Reading it
+    // from anywhere else — re-resolving the intent here, say — would be a second
+    // resolution, and a second resolution is a second chance to disagree with
+    // the interval the guard just checked containment for.
     const search: GuardedSearch = guardedSearch(
       decision.rewrittenSpl ?? candidate.spl,
       this.#queryBudget,
       decision,
+      candidate.window,
     )
 
     this.queryLedger.append({
@@ -1221,6 +1229,7 @@ export class HuntController {
       stage,
       intent,
       generatedSPL: candidate.spl,
+      window: candidate.window,
       guardDecision: decision,
       executionStatus: "pending",
       ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
@@ -1826,6 +1835,10 @@ export class HuntController {
       sourcetypes: sourcetypes.value,
       fields,
       dataModels: knowledge.dataModels,
+      // TW-01: the domain comes from the provider that read the extents — see
+      // `estateWindowField`. Without it every window in an autonomous hunt is
+      // anchored to wall-clock now.
+      ...estateWindowField(this.#splunk),
       guidelines: knowledge.guidelines,
       disagreements: [],
       lastVerifiedAt: this.#timestamp(),
@@ -2203,6 +2216,11 @@ function candidateFromRecord(record: QueryRecord): SPLCandidate {
     id: `spl-${record.intentId}`,
     intentId: record.intentId,
     spl: record.executedSPL ?? record.generatedSPL,
+    // TW-01: replayed from the record, not re-resolved. This path rebuilds a
+    // candidate purely so the detection builder can read the query it produced,
+    // and resolving a fresh window here would attach a DIFFERENT interval to a
+    // query that already ran — the record's own window is the only honest one.
+    window: record.window,
     appliedGuidelines: [],
     usesDataModel: false,
     rationale: [],

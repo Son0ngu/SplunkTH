@@ -54,10 +54,10 @@ import { BacktestEngine } from "../src/threat-hunting/detection/backtest-engine.
 import {
   buildProposal,
   type AdmissibleValidation,
+  type EvaluableBacktest,
 } from "../src/threat-hunting/detection/detection-proposal.ts"
 import { ReconciliationEngine } from "../src/threat-hunting/reconciliation/engine.ts"
 import { knowledge } from "../src/threat-hunting/types/provenance.ts"
-import type { DetectionCandidate } from "../src/threat-hunting/types/detection.ts"
 import type { ThreatInput } from "../src/threat-hunting/types/threat.ts"
 import type {
   FieldKnowledge,
@@ -199,9 +199,37 @@ function shift(iso: string, deltaSeconds: number): string {
   return new Date(new Date(iso).getTime() + deltaSeconds * 1000).toISOString()
 }
 
-/** The intervals the rule was WRITTEN FROM. The backtest must not touch them. */
-function generatingIntervals(candidate: DetectionCandidate): readonly { earliest: string; latest: string }[] {
-  return [{ earliest: shift(candidate.timestamp, -7 * 24 * 60 * 60), latest: candidate.timestamp }]
+/** One week, in seconds. Both windows below are exactly this wide. */
+const WEEK_SECONDS = 7 * 24 * 60 * 60
+
+/**
+ * The estate's two most recent weeks — the one the rule was written from, and
+ * the one immediately before it that it is scored on.
+ *
+ * TW-01: BOTH come off the ESTATE's clock (`SplunkProvider.estateWindow`), never
+ * the wall clock. The synthetic estate's events stop at 2026-09-01 while the
+ * machine's clock runs on, so a window anchored to `new Date()` searches a period
+ * the estate demonstrably has no data in — the live BOTSv1 defect (2016 data, a
+ * 2026 clock) reproduced one level down, and it would report `no-data` for a
+ * reason that has nothing to do with the rule.
+ *
+ * It also has to fit the ceiling. The fixture this replaces asked for 30 days
+ * (2026-08-13 → 2026-09-12), which `QueryGuard` now DENIES outright — that is
+ * what made this script stop producing a proposal at all. Seven days is exactly
+ * the ceiling, and the two windows touch without overlapping, which
+ * `proposeBacktest` permits on its half-open `[from, to)` reading.
+ */
+function holdingOut(domain: { earliest: string; latest: string }): {
+  generating: readonly { earliest: string; latest: string }[]
+  backtest: { earliest: string; latest: string }
+} {
+  return {
+    generating: [{ earliest: shift(domain.latest, -WEEK_SECONDS), latest: domain.latest }],
+    backtest: {
+      earliest: shift(domain.latest, -2 * WEEK_SECONDS),
+      latest: shift(domain.latest, -WEEK_SECONDS),
+    },
+  }
 }
 
 function planFor(ir: ReturnType<typeof parseDetection>, window: BacktestWindow): DetectionQueryPlan {
@@ -234,10 +262,20 @@ async function main(): Promise<number> {
 
   // 3. The window. Disjointness is PROVEN by the constructor, not asserted here:
   //    it throws if the window overlaps the evidence the rule was written from.
+  //    The domain it is anchored to comes from the provider, so a fake estate
+  //    that moves moves these with it.
+  const domain = splunk.estateWindow
+  if (domain === undefined) {
+    throw new Error(
+      "the synthetic estate declares no time domain, so no window can be anchored to it " +
+        "(`SplunkProvider.estateWindow` is optional and deliberately has no default)",
+    )
+  }
+  const weeks = holdingOut(domain)
   const window = proposeBacktest(candidate, {
-    generating: generatingIntervals(candidate),
-    earliest: shift(candidate.timestamp, -60 * 24 * 60 * 60),
-    latest: shift(candidate.timestamp, -30 * 24 * 60 * 60),
+    generating: weeks.generating,
+    earliest: weeks.backtest.earliest,
+    latest: weeks.backtest.latest,
   })
 
   // 4. The plan the backtest runs under — and the real backtest.
@@ -248,6 +286,27 @@ async function main(): Promise<number> {
     queryBudget: DEFAULT_HUNT_BUDGET,
     environment: ENVIRONMENT,
   }).run(ir, window, plan)
+
+  // ...and the check that makes it a PROPOSAL input rather than a bare result.
+  // `BacktestResult.evaluable` is a plain boolean; `buildProposal` takes the
+  // narrowed `EvaluableBacktest`, so this is where the obligation is discharged —
+  // and it is discharged with the WINDOW named, because "the run found nothing"
+  // and "the run was pointed at a period the estate has no data in" are the two
+  // readings a reader has to tell apart, and only the window tells them apart.
+  // Before TW-01 this script could not even reach the second case: its backtest
+  // window was a thirty-day reach off the wall clock, which the guard now denies.
+  if (!backtest.evaluable) {
+    throw new Error(
+      `the backtest over ${window.earliest} → ${window.latest} did not run, so there is no ` +
+        `proposal to review — a rule nobody could test is not a proposal ` +
+        `(BacktestResult.evaluable is false)`,
+    )
+  }
+  // TypeScript narrows the PROPERTY `backtest.evaluable` from the guard above but
+  // not the OBJECT, so the narrowed value is constructed with the literal the
+  // guard just established. Spelled out rather than cast, because a cast here
+  // would assert evaluability instead of having checked it.
+  const evaluable: EvaluableBacktest = { ...backtest, evaluable: true }
 
   // 5. The proposal. `plan` is deliberately NOT passed — see the header and
   //    `docs/DET-01-02-REVIEWER-CALL-SITE.md` §5. Carrying it would make the
@@ -264,7 +323,7 @@ async function main(): Promise<number> {
     candidate,
     ir,
     validation,
-    backtest,
+    backtest: evaluable,
     // The false-positive analyzer is Phase C; it does not exist. What is stated
     // here is what the candidate itself already names, and `observed` is empty
     // because nothing has observed anything — not because nothing was found.

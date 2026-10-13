@@ -110,6 +110,17 @@ export interface SPLCandidate {
   id: string
   intentId: string
   spl: string
+  /**
+   * TW-01: the interval the SPL above runs over, resolved by the optimizer
+   * against the estate BEFORE the SPL was written.
+   *
+   * REQUIRED, and it is what makes the guard's consistency check a comparison
+   * rather than a re-derivation. The optimizer is the component that turns a
+   * question into an executable query, so it is the component that must fix
+   * WHEN — and a candidate that named two instants but not an interval was the
+   * shape that let a search run over one period and report another.
+   */
+  window: SearchWindow
   /** Which guideline ids shaped this query, so each choice is attributable. */
   appliedGuidelines: readonly string[]
   /** Whether `tstats` was used, and why — required to be justified, not assumed. */
@@ -262,6 +273,18 @@ export interface QueryRecord {
   stage: SearchStage
   intent: QueryIntent
   generatedSPL: string
+  /**
+   * TW-01: the interval this query was resolved to run over.
+   *
+   * ON THE RECORD, BECAUSE THE RECORD IS WHAT A READER CHECKS. Without it the
+   * ledger could say which SPL was generated and which decision admitted it but
+   * not WHICH PERIOD was searched, so a run over the wrong window and a run over
+   * the right one were the same document. A reader compares this with
+   * `executedSPL`'s own time terms and with the proposal that asked for the
+   * query; TW-01's contract is that all three are equal, and this field is what
+   * makes that checkable after the fact rather than only at generation time.
+   */
+  window: SearchWindow
   guardDecision: GuardDecision
   /**
    * §14: the outcome of the execution attempt.

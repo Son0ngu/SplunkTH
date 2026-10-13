@@ -29,7 +29,7 @@
  * reach these methods with unguarded SPL.
  */
 
-import type { GuardDecision, QueryBudget } from "../types/query.ts"
+import type { GuardDecision, QueryBudget, SearchWindow } from "../types/query.ts"
 import type {
   ExistingDetection,
   FieldProfile,
@@ -59,6 +59,17 @@ export interface GuardedSearch {
   readonly spl: string
   /** The budget this search was authorised under. Enforced on the result. */
   readonly budget: QueryBudget
+  /**
+   * TW-01: the interval this search runs over, resolved before the guard saw it.
+   *
+   * REQUIRED, AND THAT IS THE POINT. A `GuardedSearch` is the repo's proof that a
+   * query was authorised; a proof that says nothing about WHEN it looks is the
+   * hole TW-01 was opened to close. Before this field, a caller could hand the
+   * provider SPL naming one interval, hold a budget naming another, and the
+   * provider had no third value to check them against — which is how a live
+   * search came to run over 2026 against an estate that ends in 2016.
+   */
+  readonly window: SearchWindow
   /** The guard decision that produced it, retained for the ledger. */
   readonly decision: GuardDecision
   /** The decision's status, for readers that only need the verdict. */
@@ -74,6 +85,7 @@ export function guardedSearch(
   spl: string,
   budget: QueryBudget,
   decision: GuardDecision,
+  window: SearchWindow,
 ): GuardedSearch {
   if (decision.status === "DENY") {
     throw new GuardedSearchRefused(
@@ -81,8 +93,40 @@ export function guardedSearch(
         `${decision.reasons.map((reason) => reason.code).join(", ") || "no reason recorded"}`,
     )
   }
-  return { spl, budget, decision, guardStatus: decision.status }
+  return { spl, budget, window, decision, guardStatus: decision.status }
 }
+
+/**
+ * What a search did, as distinct from what it returned (TW-01, defect D8).
+ *
+ * SIX OUTCOMES. The repo had one — a search either returned rows or threw — so
+ * "this rule did not fire in this window" and "this search never ran" were the
+ * same observation to every caller downstream. §28's rule that blindness is not
+ * emptiness needs a name to point at, and this is it.
+ *
+ *   - `complete`  — ran over THIS window and returned rows.
+ *   - `no-data`   — ran over THIS window and matched nothing.
+ *   - `partial`   — ran, results truncated or incomplete.
+ *   - `search-failed` — never completed. NEVER reported as `no-data`.
+ *   - `insufficient-environment` — ran, but the estate lacks what the query needs.
+ *   - `unknown`   — the transport could not tell. A SIXTH value, added because the
+ *     alternative is worse: mapping "we could not read the response" onto any of
+ *     the five above asserts something we do not know, and `complete` is exactly
+ *     the assertion this type exists to stop being free.
+ *
+ * `search-failed` and `insufficient-environment` are CALLER-RECORDED: a
+ * transport failure throws, and a caller that catches one records it rather than
+ * substituting an empty row set, which is the substitution that turns a blind
+ * search into a confident negative. The provider produces the rest from the
+ * transport's own evidence and never guesses.
+ */
+export type SearchOutcome =
+  | "complete"
+  | "no-data"
+  | "partial"
+  | "search-failed"
+  | "insufficient-environment"
+  | "unknown"
 
 /** What a search cost and returned, before reduction (§19). */
 export interface SearchResultMeta {
@@ -92,6 +136,16 @@ export interface SearchResultMeta {
   elapsedMs?: number
   /** The SPL that actually executed — differs from the request after a rewrite. */
   executedSpl: string
+  /**
+   * TW-01: the interval that actually ran.
+   *
+   * Recorded rather than derived, so a reader can compare it with the window the
+   * request stated and find them equal — or find that they differ, which before
+   * this field was invisible.
+   */
+  window: SearchWindow
+  /** What the search did. See `SearchOutcome` — never inferred from row count alone. */
+  outcome: SearchOutcome
 }
 
 export interface AggregateSearchResult {
@@ -119,6 +173,26 @@ export interface SearchEstimate {
 /** §8: the evidence plane. Authoritative for WHAT EXISTS NOW. */
 export interface SplunkProvider {
   readonly sourceId: string
+
+  /**
+   * TW-01: the time DOMAIN this provider's data occupies, when it knows one.
+   *
+   * The profile the pipeline reasons over carries this field
+   * (`SplunkEnvironmentProfile.estateWindow`), and it is what makes "now" mean
+   * the estate's present rather than the wall clock. The provider is the
+   * component that read `list_indexes`, so it is the one that can state it — and
+   * stating it here rather than only on the profile keeps a single source: the
+   * profile copies this, it does not re-derive it.
+   *
+   * OPTIONAL, AND THERE IS NO DEFAULT. Absent means "the present is the wall
+   * clock", which is the honest reading for an estate being searched as it is
+   * lived in, and it is also the state of every provider that has not been told
+   * where its data begins and ends. A default would silently point somewhere.
+   *
+   * It is a DOMAIN and never a query: it may span years, and a search is built
+   * from a `SearchWindow` that must lie inside it.
+   */
+  readonly estateWindow?: { readonly earliest: string; readonly latest: string }
 
   /** Indexes that currently exist, with event counts over a discovery window. */
   discoverIndexes(): Promise<readonly LiveIndex[]>

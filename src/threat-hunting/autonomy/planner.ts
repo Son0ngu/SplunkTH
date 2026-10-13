@@ -183,7 +183,15 @@ export function canonicalHuntScript(hypothesisId: string): readonly HuntAction[]
       hypothesisId,
       objective: "establish whether any host shows download-shaped PowerShell activity",
       concepts: ["process creation"],
-      desiredTimeRangeSeconds: 30 * 24 * 60 * 60,
+      // TW-01: seven days, not thirty. This is the CANONICAL script — the
+      // well-formed plan the controller is expected to accept — and a planner
+      // asking for thirty days is now stating a window the hard limit refuses, so
+      // `validateAction` rejects the action as malformed and the hunt never
+      // reaches a search. Seven days is exactly the ceiling, which is the most a
+      // caller may ask for and therefore the honest figure for "as much history as
+      // this pipeline will look at in one query". The controller clamps whatever it
+      // is given to `min(requested, budget, default)` regardless (§11).
+      desiredTimeRangeSeconds: 7 * 24 * 60 * 60,
       groupBy: ["host"],
       reason: "prevalence before raw evidence: a single host is as likely to be an install",
       expectedInformationGain: "the set of hosts with matching activity, and how concentrated it is",
@@ -200,7 +208,8 @@ export function canonicalHuntScript(hypothesisId: string): readonly HuntAction[]
       // what `minDistinctHostsForSupport` (default 2) requires before the
       // analyzer will call an indicator distributed rather than isolated.
       candidateEntityIds: ["host_name:host-014", "host_name:host-022"],
-      desiredTimeRangeSeconds: 30 * 24 * 60 * 60,
+      // TW-01: same ceiling as the aggregate above — see the note there.
+      desiredTimeRangeSeconds: 7 * 24 * 60 * 60,
       maxSamplesRequested: 4,
       reason: "the aggregate surfaced two hosts; retrieve both their event sets for review",
       expectedInformationGain: "the command lines behind the aggregate count, and whether they are benign",

@@ -37,7 +37,7 @@ import type {
   BoundedQuery,
   SplunkMCPTransport,
 } from "../../src/threat-hunting/splunk/mcp/transport.ts"
-import type { QueryBudget } from "../../src/threat-hunting/types/query.ts"
+import type { QueryBudget, SearchWindow } from "../../src/threat-hunting/types/query.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 
 // ── a transport that answers the pipeline's real queries ────────────────────
@@ -174,7 +174,7 @@ class ScriptedSplunk implements SplunkMCPTransport {
     return this.indexes
   }
 
-  async listSourcetypes(index: string, _overSeconds: number) {
+  async listSourcetypes(index: string, _window: SearchWindow) {
     return this.sourcetypes.map((entry) => ({ ...entry, index }))
   }
 
@@ -212,7 +212,11 @@ class ScriptedSplunk implements SplunkMCPTransport {
           totalEvents: rows.reduce((sum, row) => sum + Number(row.count), 0),
           elapsedMs: 140,
           ...(this.scannedBytes !== undefined ? { scannedBytes: this.scannedBytes } : {}),
-          status: "success",
+          // TW-01 (defect D8): the transport's status vocabulary no longer has
+          // `"success"`; a search that ran and returned rows is `complete`. The
+          // old literal would now normalize to `unknown`, which reads as "we
+          // could not tell" — a different and false claim about this fixture.
+          status: "complete",
         },
       }
     }
@@ -222,7 +226,7 @@ class ScriptedSplunk implements SplunkMCPTransport {
     // `minDistinctHostsForSupport` floor is met.
     return {
       rows: [SUSPICIOUS_SAMPLE_A, SUSPICIOUS_SAMPLE_B],
-      meta: { totalEvents: 2, elapsedMs: 90, status: "success" },
+      meta: { totalEvents: 2, elapsedMs: 90, status: "complete" },
     }
   }
 }
@@ -319,7 +323,7 @@ describe("§18 — the live adapter drives the real hunt loop", () => {
             host_name: `host-${index}`,
             count: "1",
           })),
-          meta: { totalEvents: 5_000, elapsedMs: 12, status: "success" },
+          meta: { totalEvents: 5_000, elapsedMs: 12, status: "complete" },
         }
       }
     }

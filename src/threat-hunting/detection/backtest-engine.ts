@@ -165,6 +165,27 @@ export class BacktestEngine {
     try {
       const result = await this.#splunk.runAggregateSearch(guarded)
       const rows = result.rows
+      // TW-01/TW-05: the OUTCOME decides what the count means, and this is the
+      // audit the plan named. `firings` was computed from the rows alone, so a
+      // run the transport reported as `partial` produced a truncated count
+      // presented as the rule's firing count, and one reported as `unknown` — the
+      // prose could not be read — produced a zero presented as a rule that did
+      // not fire. Both are "we could not look" wearing "we looked and it was not
+      // there", which is the single substitution SAFETY.md §3 forbids.
+      //
+      // `complete` and `no-data` are the two outcomes that MEAN something about
+      // this rule: the search ran over the whole window, and the rows are the
+      // answer. Everything else is recorded, not silently counted.
+      const outcome = result.meta.outcome
+      const warnings: ReductionWarning[] = []
+      if (outcome !== "complete" && outcome !== "no-data") {
+        warnings.push({
+          code: "rows-truncated",
+          message:
+            `the search reported \`${outcome}\` rather than completing over the window, so the ` +
+            `firing count below is what the run returned and not what the rule did over the interval`,
+        })
+      }
       return {
         candidateId: ir.candidateId,
         window,
@@ -172,8 +193,14 @@ export class BacktestEngine {
         samples: [],
         entityFirings: entityFirings(ir, rows),
         coverage,
-        warnings: [],
-        evaluable: true,
+        warnings,
+        // WHICH OUTCOMES MAY CLAIM THE WINDOW WAS SEARCHED. `partial` may: the
+        // search ran over the window and returned less than all of it, which the
+        // warning above states beside the count. `insufficient-environment` and
+        // `unknown` may not — the first says the estate lacked what the query
+        // needed, the second says the transport could not account for the run at
+        // all, and neither is a search over this window.
+        evaluable: outcome !== "insufficient-environment" && outcome !== "unknown",
       }
     } catch (error) {
       return refused(ir, window, coverage, queryId, error)

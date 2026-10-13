@@ -63,6 +63,7 @@ import type { GuardedSearch, SplunkProvider } from "../splunk/splunk-provider.ts
 import { HuntOrchestrator, DEFAULT_HUNT_BUDGET } from "../hunt-orchestrator.ts"
 import { guardedSearch } from "../splunk/splunk-provider.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
+import { isRefusal, windowForIntent } from "../planning/search-window.ts"
 import { userFact } from "../types/provenance.ts"
 
 export interface ThreatHuntingToolDeps {
@@ -850,10 +851,30 @@ function admitSearch(
 ): GuardedSearch {
   const budget = budgetOr(deps)
   const id = `tool-${request.tool}`
+  // TW-01: the window is resolved BEFORE the guard sees the candidate, because
+  // the guard checks the SPL's own time terms against it. Resolving it here also
+  // means the model-facing tool path cannot state a 30-day reach and have the
+  // pipeline silently agree — `clampLookbackSeconds` reduces it first, so the
+  // request the operator sees and the window that runs are the same window.
+  const window = windowForIntent(
+    { timeRangeSeconds: request.lookbackSeconds },
+    deps.environment ?? emptyEnvironment(),
+    budget,
+  )
+  // Refused as its own error rather than as a `GuardedQueryRefused`: no guard
+  // ran here. Manufacturing a `GuardDecision` to reuse that type would put a
+  // decision nobody made into an error a reader would take as the guard's.
+  if (isRefusal(window)) {
+    throw new Error(
+      `refusing to run \`${request.tool}\`: its time bound cannot be resolved ` +
+        `(${window.refusal}). §16 denies an unbounded search.`,
+    )
+  }
   const candidate: SPLCandidate = {
     id,
     intentId: id,
     spl: request.spl,
+    window,
     appliedGuidelines: [],
     usesDataModel: false,
     rationale: [],
@@ -888,7 +909,7 @@ function admitSearch(
   )
   if (decision.status === "DENY") throw new GuardedQueryRefused(request.tool, decision)
 
-  return guardedSearch(decision.rewrittenSpl ?? request.spl, budget, decision)
+  return guardedSearch(decision.rewrittenSpl ?? request.spl, budget, decision, window)
 }
 
 /** Narrowing helper: the descriptor's `validateInput` receives `unknown`. */

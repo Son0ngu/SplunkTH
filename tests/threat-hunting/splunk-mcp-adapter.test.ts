@@ -26,6 +26,7 @@ import { describe, it } from "node:test"
 
 import { SplunkMCPProvider } from "../../src/threat-hunting/splunk/splunk-mcp-provider.ts"
 import { guardedSearch } from "../../src/threat-hunting/splunk/splunk-provider.ts"
+import { searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
 import {
   HuntCancelledError,
   McpTransportError,
@@ -44,7 +45,7 @@ import type {
   RawSourcetype,
   SplunkMCPTransport,
 } from "../../src/threat-hunting/splunk/mcp/transport.ts"
-import type { QueryBudget } from "../../src/threat-hunting/types/query.ts"
+import type { QueryBudget, SearchWindow } from "../../src/threat-hunting/types/query.ts"
 import { allow, deny, rewrite } from "../helpers/guard-decisions.ts"
 
 // ── the fake transport (§22: no network required) ───────────────────────────
@@ -80,7 +81,11 @@ class FakeMcpTransport implements SplunkMCPTransport {
   response: unknown = {
     rows: [{ host_name: "host-014", count: "3" }],
     columns: ["host_name", "count"],
-    meta: { totalEvents: 3, elapsedMs: 120, status: "success" },
+    // TW-01 (defect D8): the transport's status vocabulary is
+    // `complete | no-data | partial | search-failed | unknown`. `"success"` no
+    // longer exists and would normalize to `unknown`, so a successful search is
+    // stated as `complete` — which is what a caller must now read it as.
+    meta: { totalEvents: 3, elapsedMs: 120, status: "complete" },
   }
   failWith: unknown
   pingFails: unknown
@@ -91,7 +96,7 @@ class FakeMcpTransport implements SplunkMCPTransport {
     return this.indexes
   }
 
-  async listSourcetypes(index: string, _overSeconds: number): Promise<readonly RawSourcetype[]> {
+  async listSourcetypes(index: string, _window: SearchWindow): Promise<readonly RawSourcetype[]> {
     this.calls.push(`listSourcetypes:${index}`)
     if (this.failWith !== undefined) throw this.failWith
     return this.sourcetypes.map((entry) => ({ ...entry, index }))
@@ -100,7 +105,7 @@ class FakeMcpTransport implements SplunkMCPTransport {
   async profileFields(
     index: string,
     sourcetype: string,
-    _overSeconds: number,
+    _window: SearchWindow,
     _fields: readonly string[],
   ): Promise<readonly RawFieldProfile[]> {
     this.calls.push(`profileFields:${index}:${sourcetype}`)
@@ -130,6 +135,17 @@ const BUDGET: QueryBudget = {
   maxEvidenceSamples: 10,
 }
 
+/**
+ * The interval the hand-built searches in this file run over.
+ *
+ * TW-01 made `GuardedSearch.window` REQUIRED: the repo's proof that a query was
+ * authorised now also says WHEN it looks, so a caller can no longer hand the
+ * provider SPL naming one period while holding a budget naming another. A fixed
+ * pair keeps the fixtures deterministic — `Date.now()` here would race the
+ * assertions on the window the provider copies onto its result metadata.
+ */
+const WINDOW: SearchWindow = searchWindow("2026-08-31T00:00:00.000Z", "2026-09-01T00:00:00.000Z")
+
 function provider(
   transport: FakeMcpTransport,
   overrides: Partial<ConstructorParameters<typeof SplunkMCPProvider>[0]> = {},
@@ -143,7 +159,7 @@ function provider(
 }
 
 function guarded(spl: string, budget: QueryBudget = BUDGET) {
-  return guardedSearch(spl, budget, allow())
+  return guardedSearch(spl, budget, allow(), WINDOW)
 }
 
 // ── §7: index discovery ─────────────────────────────────────────────────────
@@ -235,10 +251,19 @@ describe("§8 — discoverSourcetypes requires an explicit index scope", () => {
     // A sourcetype seen in a 24h window is known to have appeared at least at
     // the window's start. Claiming `now` would assert more than the search
     // established, so the window start is the honest value.
+    //
+    // TW-01: that window is now anchored by the configured `estateWindow`, not
+    // by the injected `now` (which only stamps `verifiedAt` now). With no domain
+    // configured the anchor is the WALL CLOCK, so this assertion would depend on
+    // the day it ran. Configuring the domain fixes the window — and therefore
+    // which instant the fallback names — to the estate's own present.
     const transport = new FakeMcpTransport()
-    const sourcetypes = await provider(transport).discoverSourcetypes("endpoint")
+    const sourcetypes = await provider(transport, {
+      estateWindow: { earliest: "2026-01-01T00:00:00.000Z", latest: "2026-09-23T00:00:00.000Z" },
+    }).discoverSourcetypes("endpoint")
     const acmeFile = sourcetypes.find((entry) => entry.name === "acme:file")
     assert.ok(acmeFile !== undefined)
+    // `[latest - 24h, latest)`, so the start of the searched window is this.
     assert.equal(acmeFile.lastSeen, "2026-09-22T00:00:00.000Z")
   })
 })
@@ -352,7 +377,10 @@ describe("§11 — aggregate search normalizes and clamps to the harness budget"
     )
     const [query] = transport.queries
     assert.ok(query !== undefined)
-    assert.deepEqual(query.bounds, boundsFromBudget(BUDGET))
+    // TW-01: `bounds` now carries the resolved window too, so this deepEqual
+    // also asserts the interval travelled with the bounds rather than only the
+    // row/byte caps.
+    assert.deepEqual(query.bounds, boundsFromBudget(BUDGET, WINDOW))
     // §5: the transport is TOLD the harness's ceiling.
     assert.equal(query.bounds.maxLookbackSeconds, BUDGET.maxLookbackSeconds)
     assert.equal(query.bounds.allowAllIndexes, false)
@@ -372,7 +400,7 @@ describe("§11 — aggregate search normalizes and clamps to the harness budget"
   it("preserves the guard status it was handed", async () => {
     const transport = new FakeMcpTransport()
     await provider(transport).runAggregateSearch(
-      guardedSearch("search index=endpoint | stats count", BUDGET, rewrite()),
+      guardedSearch("search index=endpoint | stats count", BUDGET, rewrite(), WINDOW),
     )
     const [query] = transport.queries
     assert.ok(query !== undefined)
@@ -617,7 +645,7 @@ describe("§23 — unguarded execution is not expressible", () => {
       () =>
         boundedQuery(
           "search index=endpoint",
-          boundsFromBudget(BUDGET),
+          boundsFromBudget(BUDGET, WINDOW),
           deny({ code: "index-wildcard", message: "forged", severity: "deny" }),
           "intent-1",
         ),
@@ -627,7 +655,7 @@ describe("§23 — unguarded execution is not expressible", () => {
 
   it("refuses to mint a query with empty SPL", () => {
     assert.throws(
-      () => boundedQuery("   ", boundsFromBudget(BUDGET), allow(), "intent-1"),
+      () => boundedQuery("   ", boundsFromBudget(BUDGET, WINDOW), allow(), "intent-1"),
       UnguardedQueryError,
     )
   })
@@ -642,6 +670,10 @@ describe("§23 — unguarded execution is not expressible", () => {
         provider(transport).runAggregateSearch({
           spl: "search index=endpoint | stats count",
           budget: BUDGET,
+          // TW-01 made the window REQUIRED on the type, so the forgery has to
+          // name one too — but a real window buys the forger nothing either:
+          // `boundedQuery` reads the DECISION, and this one refuses.
+          window: WINDOW,
           // A caller who bypassed `execute` and forged this value. Since TW-01
           // the forgery has to be a whole DECISION rather than one status
           // string, and the two fields below deliberately disagree — the

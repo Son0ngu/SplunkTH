@@ -55,6 +55,11 @@ import {
   boundedQuery,
   boundsFromBudget,
 } from "../../src/threat-hunting/splunk/mcp/transport.ts"
+import {
+  isoOf,
+  renderWindow,
+  searchWindow,
+} from "../../src/threat-hunting/planning/search-window.ts"
 import { SplunkMCPProvider } from "../../src/threat-hunting/splunk/splunk-mcp-provider.ts"
 import { live } from "../../src/threat-hunting/types/provenance.ts"
 import type {
@@ -62,7 +67,7 @@ import type {
   RawFieldProfile,
   RawIndex,
 } from "../../src/threat-hunting/splunk/mcp/transport.ts"
-import type { QueryBudget, QueryIntent } from "../../src/threat-hunting/types/query.ts"
+import type { QueryBudget, QueryIntent, SearchWindow } from "../../src/threat-hunting/types/query.ts"
 import { allow, deny } from "../helpers/guard-decisions.ts"
 
 // ── the scripted wire ───────────────────────────────────────────────────────
@@ -344,6 +349,23 @@ const BUDGET: QueryBudget = {
 
 const ENDPOINT = "http://127.0.0.1:3008/mcp"
 
+/**
+ * The fixed present every window below ends at.
+ *
+ * TW-01 replaced the "reach in seconds" every bounded call used to take with a
+ * `SearchWindow` — two instants, not a distance — so the tests need an anchor.
+ * It is a literal rather than `Date.now()` on purpose: the SPL these tests read
+ * back carries the window as an absolute epoch pair, and an anchor that moved
+ * with the clock would make every assertion on it a race.
+ */
+const WINDOW_ANCHOR = "2026-08-31T00:00:00.000Z"
+const ANCHOR_EPOCH = Math.floor(Date.parse(WINDOW_ANCHOR) / 1000)
+
+/** A real window `seconds` wide, ending at the fixed anchor. */
+function windowEndingAt(seconds: number): SearchWindow {
+  return searchWindow(isoOf(ANCHOR_EPOCH - seconds), isoOf(ANCHOR_EPOCH))
+}
+
 function transportFor(
   server: ScriptedServer,
   overrides: { budget?: QueryBudget; defaultProfileFields?: readonly string[] } = {},
@@ -360,7 +382,7 @@ function transportFor(
 
 /** A `BoundedQuery`, minted the only way one can be. */
 function mintedQuery(spl: string): BoundedQuery {
-  return boundedQuery(spl, boundsFromBudget(BUDGET), allow(), "intent-test")
+  return boundedQuery(spl, boundsFromBudget(BUDGET, windowEndingAt(3_600)), allow(), "intent-test")
 }
 
 const INTENT: QueryIntent = {
@@ -1132,14 +1154,21 @@ describe("HttpSplunkMCPTransport — listSourcetypes", () => {
       { content: [{ type: "text", text: countResponse(0, "2") }] },
     )
     const transport = transportFor(server)
+    const window = windowEndingAt(86_400)
 
-    await transport.listSourcetypes("endpoint", 86_400)
+    await transport.listSourcetypes("endpoint", window)
 
     const sent = server.queries[0]
     assert.ok(sent, "a search was issued")
     assert.match(sent, /index=endpoint/, "the index is explicit")
     assert.doesNotMatch(sent, /index=\*/, "never an all-index search")
-    assert.match(sent, /earliest=-86400s/, "the window is explicit")
+    // TW-01: the bound is now the ABSOLUTE epoch pair the caller's window
+    // renders to. The old expectation here was `/earliest=-86400s/` — a relative
+    // form anchored to Splunk's own wall clock, which against a historical
+    // estate searched the wrong decade and returned `[]` (read as an empty
+    // index rather than as a wrong-window search).
+    assert.ok(sent.includes(renderWindow(window)), "the caller's window is rendered into the SPL")
+    assert.match(sent, /earliest=\d+ latest=\d+/, "and it is an absolute instant pair")
     assert.match(sent, /BY sourcetype/, "it aggregates by sourcetype")
     assert.match(sent, /\| tstats/, "it uses tstats, the cheapest sufficient stage")
   })
@@ -1148,7 +1177,7 @@ describe("HttpSplunkMCPTransport — listSourcetypes", () => {
     const server = new ScriptedServer()
     const transport = transportFor(server)
 
-    await transport.listSourcetypes("endpoint", 86_400)
+    await transport.listSourcetypes("endpoint", windowEndingAt(86_400))
 
     // `get_indexes_and_sourcetypes` hardcodes `index=*` in its own handler,
     // outside any guard this repository controls. It must never be reached.
@@ -1177,7 +1206,7 @@ describe("HttpSplunkMCPTransport — listSourcetypes", () => {
     })
     const transport = transportFor(server)
 
-    const found = await transport.listSourcetypes("endpoint", 3_600)
+    const found = await transport.listSourcetypes("endpoint", windowEndingAt(3_600))
 
     assert.deepEqual(
       found.map((entry) => entry.name),
@@ -1191,7 +1220,7 @@ describe("HttpSplunkMCPTransport — listSourcetypes", () => {
     const transport = transportFor(server)
 
     await assert.rejects(
-      () => transport.listSourcetypes("*", 3_600),
+      () => transport.listSourcetypes("*", windowEndingAt(3_600)),
       (error: unknown) => {
         assert.ok(error instanceof McpTransportError)
         assert.equal(error.category, "rejected")
@@ -1206,27 +1235,34 @@ describe("HttpSplunkMCPTransport — listSourcetypes", () => {
   it("composes a bound the guard can read, so the query is never unbounded", async () => {
     const server = new ScriptedServer()
     const transport = transportFor(server)
+    const window = windowEndingAt(3_600)
 
-    await transport.listSourcetypes("endpoint", 3_600)
+    await transport.listSourcetypes("endpoint", window)
 
-    // `QueryGuard` refuses a query with no readable `earliest`, so the composed
-    // form must always carry a parseable one. `-0s` is legal and means "now",
-    // which is a real bound rather than an absent one — the point is that the
-    // composed SPL can never be bound-free, whatever number is passed.
+    // `QueryGuard` refuses a query with no readable time bound, so the composed
+    // form must always carry one. TW-01 changed WHICH bound: an ABSOLUTE epoch
+    // pair, because a relative `earliest=-3600s latest=now` is resolved against
+    // Splunk's own clock rather than against the window the caller resolved — the
+    // defect that measured 2026 while the estate ended in 2016. The subject of
+    // the test is unchanged: the composed SPL can never be bound-free.
     const sent = server.queries[0]
     assert.ok(sent)
-    assert.match(sent, /earliest=-\d+[smhdw]/, "always a parseable lookback")
-    assert.match(sent, /latest=now/)
+    assert.ok(sent.includes(renderWindow(window)), "the caller's window is rendered verbatim")
+    assert.match(sent, /earliest=\d+ latest=\d+/, "an absolute instant pair, not a relative lookback")
   })
 
   it("refuses a lookback beyond the budget rather than widening to fit", async () => {
     const server = new ScriptedServer()
     const transport = transportFor(server)
 
-    // The budget caps lookback at 7 days. A caller asking for 30 days must be
-    // refused: silently clamping would run a query the harness never approved.
+    // TW-01 turned the over-budget input from a lookback into a WINDOW, and the
+    // 7-day ceiling (MAX_SEARCH_WINDOW_SECONDS) is now a POLICY limit rather than
+    // a budget: a window past it is REFUSED, never silently narrowed, so a caller
+    // cannot be handed a query the harness never approved. 30 days exceeds both
+    // the budget and the hard ceiling, and the window is stated outright rather
+    // than generated, so nothing clamps it on the way in.
     await assert.rejects(
-      () => transport.listSourcetypes("endpoint", 30 * 24 * 60 * 60),
+      () => transport.listSourcetypes("endpoint", windowEndingAt(30 * 24 * 60 * 60)),
       (error: unknown) => {
         assert.ok(error instanceof McpTransportError)
         assert.equal(error.category, "rejected")
@@ -1286,7 +1322,7 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     const server = countingServer({ denominator: 100, process_name: 98 })
     const transport = transportFor(server)
 
-    await transport.profileFields("endpoint", "acme:process", 86_400, ["process_name"])
+    await transport.profileFields("endpoint", "acme:process", windowEndingAt(86_400), ["process_name"])
 
     const denominator = server.queries[0]
     assert.ok(denominator)
@@ -1301,15 +1337,20 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
   it("takes the denominator from a guarded query, not from metadata", async () => {
     const server = countingServer({ denominator: 100, process_name: 98 })
     const transport = transportFor(server)
+    const window = windowEndingAt(86_400)
 
-    await transport.profileFields("endpoint", "acme:process", 86_400, ["process_name"])
+    await transport.profileFields("endpoint", "acme:process", window, ["process_name"])
 
     const denominator = server.queries[0]
     assert.ok(denominator, "a denominator query was actually executed")
     // Provenance is asserted as EXECUTION, not as a number: the count came out
     // of a query that ran through the guard, over this exact slice.
     assert.match(denominator, /^\| tstats count WHERE index=endpoint sourcetype=acme:process /)
-    assert.match(denominator, /earliest=-86400s latest=now/)
+    // TW-01: the slice is the ABSOLUTE epoch pair the caller's window renders to.
+    // The old expectation was `/earliest=-86400s latest=now/`, which is a relative
+    // form resolved against Splunk's clock rather than the window that was
+    // measured — so the recorded period and the executed one could differ.
+    assert.ok(denominator.includes(renderWindow(window)), "the denominator carries the resolved window")
     assert.doesNotMatch(denominator, /=argv|=_raw/, "not a lifetime index-wide count")
     assert.deepEqual(server.toolsCalled, ["search_splunk", "search_splunk"])
   })
@@ -1317,12 +1358,16 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
   it("measures the numerator over the SAME index, sourcetype and window", async () => {
     const server = countingServer({ denominator: 100, process_name: 98 })
     const transport = transportFor(server)
+    const window = windowEndingAt(86_400)
 
-    await transport.profileFields("endpoint", "acme:process", 86_400, ["process_name"])
+    await transport.profileFields("endpoint", "acme:process", window, ["process_name"])
 
     const [denominator, numerator] = server.queries
     assert.ok(denominator && numerator)
-    for (const fragment of ["index=endpoint", "sourcetype=acme:process", "earliest=-86400s", "latest=now"]) {
+    // TW-01: the shared slice is now the rendered window, so both queries
+    // provably ran over the SAME instants rather than over two relative reaches
+    // that Splunk would resolve against its clock a moment apart.
+    for (const fragment of ["index=endpoint", "sourcetype=acme:process", renderWindow(window)]) {
       assert.ok(denominator.includes(fragment), `denominator carries ${fragment}`)
       assert.ok(numerator.includes(fragment), `numerator carries ${fragment}`)
     }
@@ -1333,7 +1378,7 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     const server = countingServer({ denominator: 100, process_name: 98 })
     const transport = transportFor(server)
 
-    const profiles = await transport.profileFields("endpoint", "acme:process", 86_400, ["process_name"])
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(86_400), ["process_name"])
 
     assert.deepEqual(profiles, [{ name: "process_name", presentCount: 98, population: 100 }])
   })
@@ -1342,7 +1387,7 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     const server = countingServer({ denominator: 0, process_name: 0 })
     const transport = transportFor(server)
 
-    const profiles = await transport.profileFields("endpoint", "acme:process", 86_400, ["process_name"])
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(86_400), ["process_name"])
 
     // The field is still REPORTED — dropping it would read as "absent".
     assert.equal(profiles.length, 1)
@@ -1360,7 +1405,7 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     })
     const transport = transportFor(server)
 
-    const profiles = await transport.profileFields("endpoint", "acme:process", 86_400, ["process_name"])
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(86_400), ["process_name"])
 
     assert.equal(profiles[0]?.population, undefined)
     assert.equal(profiles[0]?.presentCount, undefined)
@@ -1370,7 +1415,7 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     const server = countingServer({ denominator: 100, a_field: 10, b_field: 20 })
     const transport = transportFor(server)
 
-    const profiles = await transport.profileFields("endpoint", "acme:process", 86_400, [
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(86_400), [
       "a_field",
       "b_field",
     ])
@@ -1388,7 +1433,7 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     const server = new ScriptedServer()
     const transport = transportFor(server)
 
-    const profiles = await transport.profileFields("endpoint", "acme:process", 86_400, [])
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(86_400), [])
 
     assert.deepEqual(profiles, [])
     assert.equal(server.calls.length, 0, "nothing named means nothing asked")
@@ -1398,7 +1443,7 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     const server = countingServer({ denominator: 50, host_field: 25 })
     const transport = transportFor(server, { defaultProfileFields: ["host_field"] })
 
-    const profiles = await transport.profileFields("endpoint", "acme:process", 3_600, [])
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(3_600), [])
 
     assert.deepEqual(profiles, [{ name: "host_field", presentCount: 25, population: 50 }])
   })
@@ -1407,7 +1452,7 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     const server = countingServer({ denominator: 100 })
     const transport = transportFor(server)
 
-    const profiles = await transport.profileFields("endpoint", "acme:process", 3_600, [
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(3_600), [
       "ok_field",
       "bad field=* OR index=*",
     ])
@@ -1551,7 +1596,12 @@ describe("HttpSplunkMCPTransport — bounded execution", () => {
       mintedQuery("| tstats count WHERE index=endpoint"),
     )) as { meta: { status?: string; elapsedMs?: number } }
 
-    assert.equal(raw.meta.status, "success")
+    // TW-01 (defect D8): the transport no longer reports the literal "success".
+    // It classifies the server's own preamble, so a search that ran and returned
+    // rows is `complete` — and `no-data`/`unknown` are now distinguishable from
+    // it rather than collapsing into the same word. The old expectation here was
+    // `"success"`, a value that meant "we did not check".
+    assert.equal(raw.meta.status, "complete")
     assert.equal(typeof raw.meta.elapsedMs, "number")
   })
 
@@ -1576,7 +1626,7 @@ describe("HttpSplunkMCPTransport — bounded execution", () => {
     assert.throws(
       () => boundedQuery(
         "index=*",
-        boundsFromBudget(BUDGET),
+        boundsFromBudget(BUDGET, windowEndingAt(3_600)),
         deny({ code: "index-wildcard", message: "forged", severity: "deny" }),
         "intent-test",
       ),
@@ -1587,7 +1637,7 @@ describe("HttpSplunkMCPTransport — bounded execution", () => {
 
   it("refuses to construct a query from empty SPL", () => {
     assert.throws(
-      () => boundedQuery("   ", boundsFromBudget(BUDGET), allow(), "intent-test"),
+      () => boundedQuery("   ", boundsFromBudget(BUDGET, windowEndingAt(3_600)), allow(), "intent-test"),
       UnguardedQueryError,
     )
   })
@@ -1823,7 +1873,7 @@ describe("SplunkMCPProvider — argument order across the boundary", () => {
     const composed = server.queries[0]
     assert.ok(composed)
     // The provider's own signature is `(sourcetype, index, fields)`; the
-    // transport's is `(index, sourcetype, overSeconds, fields)`. This asserts
+    // transport's is `(index, sourcetype, window, fields)`. This asserts
     // the flip actually happens, which is the one place it can be got wrong
     // without any type error.
     assert.match(composed, /index=endpoint\b/)

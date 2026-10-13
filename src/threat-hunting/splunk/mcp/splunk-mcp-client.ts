@@ -70,9 +70,10 @@
  * you were not told.
  */
 
-import type { QueryBudget } from "../../types/query.ts"
+import type { QueryBudget, SearchWindow } from "../../types/query.ts"
 import type { SplunkEnvironmentProfile } from "../../types/telemetry.ts"
 import { QueryGuard } from "../../planning/query-guard.ts"
+import { epochSecondsOf, renderWindow } from "../../planning/search-window.ts"
 import { live } from "../../types/provenance.ts"
 import { McpAbortError, HttpMcpClient, type HttpMcpClientOptions } from "./http-client.ts"
 import {
@@ -85,6 +86,7 @@ import {
   boundedQuery,
   boundsFromBudget,
   type BoundedQuery,
+  type ExecutionMeta,
   type RawFieldProfile,
   type RawIndex,
   type RawQueryResult,
@@ -236,13 +238,29 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
    *
    * What runs instead:
    *
-   *     | tstats count WHERE index=<explicit> earliest=-<overSeconds>s latest=now
+   *     | tstats count WHERE index=<explicit> earliest=<epoch> latest=<epoch>
    *       BY sourcetype | table sourcetype
    *
+   * TW-01: the two instants come from the `SearchWindow` the caller resolved —
+   * an ABSOLUTE epoch pair, not `earliest=-<n>s latest=now`. The old relative
+   * form anchored the search to wall-clock present, so against BOTSv1 (2016) it
+   * matched nothing and `discoverSourcetypes("botsv1")` returned `[]` — which
+   * read as "this index has no sourcetypes" rather than as "this search looked
+   * in the wrong decade". `renderWindow` is the only way a window becomes SPL
+   * text, so that failure cannot be reintroduced here without deleting it.
+   *
    * `tstats` because it reads index metadata rather than events — the cheapest
-   * sufficient stage (§13) for a question about what exists. `| table
-   * sourcetype` because the answer comes back as prose and an explicit
-   * projection is the only way to make the block readable.
+   * sufficient stage (§13) for a question about what exists. The projection is
+   * `| table sourcetype count` and NOT `| table sourcetype`, which is defect D10:
+   * the query computes a count per sourcetype and the narrower projection threw
+   * it away, so `RawSourcetype.eventCount` was always absent and the provider's
+   * `entry.eventCount ?? 0` turned that absence into a measured ZERO. Live, that
+   * printed `WinEventLog:Security (0)` for a sourcetype holding millions of
+   * events — a fabricated measurement of absence, and the same §28 confusion
+   * between "we read nothing" and "there is nothing" that D9 had just been fixed
+   * for one layer down. Both columns are projected because the block format is
+   * `name<padding>value` per line, so a second column costs a second line and
+   * nothing else.
    *
    * The index is interpolated into the query, which is safe here for a specific
    * reason worth stating: `QueryGuard` parses this string back out and DENIES
@@ -250,17 +268,23 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
    * an empty name does not get an unscoped search — they get a refusal. The
    * guard, not this method, is what makes the interpolation safe.
    */
-  async listSourcetypes(index: string, overSeconds: number): Promise<readonly RawSourcetype[]> {
+  async listSourcetypes(index: string, window: SearchWindow): Promise<readonly RawSourcetype[]> {
     return await this.#call("listSourcetypes", async () => {
       const spl =
-        `| tstats count WHERE index=${index} earliest=-${overSeconds}s latest=now ` +
-        `BY sourcetype | table sourcetype`
-      const raw = await this.#runComposed("listSourcetypes", spl, overSeconds)
+        `| tstats count WHERE index=${index} ${renderWindow(window)} ` +
+        `BY sourcetype | table sourcetype count`
+      const raw = await this.#runComposed("listSourcetypes", spl, window)
       const rows = rowsOf(raw)
       return dedupeSourcetypes(
         rows.map((row) => {
           const entry: RawSourcetype = { name: String(row["sourcetype"] ?? "") }
           entry.index = index
+          // Absent stays absent: `numericOrUndefined` returns `undefined` for a
+          // count this parser could not read, and the provider's `?? 0` then
+          // applies only where nothing was claimed at all. Reporting a readable
+          // count as 0 would be the D10 defect in its other direction.
+          const counted = numericOrUndefined(row["count"])
+          if (counted !== undefined) entry.eventCount = counted
           return entry
         }),
       )
@@ -275,8 +299,8 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
    *
    * For each field, TWO queries over the SAME slice:
    *
-   *     denominator   | tstats count WHERE index=I sourcetype=S          earliest=W latest=now | table count
-   *     numerator     | tstats count WHERE index=I sourcetype=S <field>=* earliest=W latest=now | table count
+   *     denominator   | tstats count WHERE index=I sourcetype=S          <window> | table count
+   *     numerator     | tstats count WHERE index=I sourcetype=S <field>=* <window> | table count
    *
    * Both name the same index, the same sourcetype and the same window, and both
    * go through `QueryGuard` and `runBoundedQuery`. That is what makes
@@ -306,7 +330,7 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
   async profileFields(
     index: string,
     sourcetype: string,
-    overSeconds: number,
+    window: SearchWindow,
     fields: readonly string[],
   ): Promise<readonly RawFieldProfile[]> {
     return await this.#call("profileFields", async () => {
@@ -316,8 +340,8 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
       // ONE denominator for the whole slice, measured once. Re-measuring it per
       // field would be N extra queries that must all agree — and any that did
       // not would be a bug this design cannot express.
-      const denominatorSpl = denominatorQuery(index, sourcetype, overSeconds)
-      const population = await this.#countOf("profileFields", denominatorSpl, overSeconds)
+      const denominatorSpl = denominatorQuery(index, sourcetype, window)
+      const population = await this.#countOf("profileFields", denominatorSpl, window)
 
       const profiles: RawFieldProfile[] = []
       for (const field of wanted) {
@@ -330,8 +354,8 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
         // message would surface.
         if (!isBareIdentifier(field)) continue
 
-        const numeratorSpl = numeratorQuery(index, sourcetype, field, overSeconds)
-        const presentCount = await this.#countOf("profileFields", numeratorSpl, overSeconds)
+        const numeratorSpl = numeratorQuery(index, sourcetype, field, window)
+        const presentCount = await this.#countOf("profileFields", numeratorSpl, window)
 
         // §10: no denominator, no measurement. The field is still REPORTED —
         // dropping it would read as "this field does not exist".
@@ -364,7 +388,7 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
    */
   async runBoundedQuery(query: BoundedQuery, signal?: AbortSignal): Promise<unknown> {
     return await this.#call("runBoundedQuery", async () => {
-      const outcome = await this.#search(query.spl, query.bounds.maxRows, signal)
+      const outcome = await this.#search(query.spl, query.bounds.maxRows, query.window, signal)
       return { rows: outcome.rows, meta: outcome.meta }
     })
   }
@@ -380,14 +404,67 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
    * `spl`. §3 says the generic capability is allowed to live inside a transport
    * implementation; this method is what that sentence means concretely.
    *
-   * `output_fields` is requested for the columns we might read, and the prose
-   * parser reads them anyway — the argument reduces the server's own truncation
-   * at 300 characters per value, which is the difference between reading a count
-   * and reading `1234…`.
+   * `output_fields` IS NOT SENT, AND THAT IS THE FIX FOR DEFECT D9. It used to be
+   * a FIXED four-field list — `["count", "sourcetype", "index", "host"]` — for
+   * every query, on the theory that it reduced the handler's own truncation at
+   * 300 characters per value. It does something else entirely: the handler turns
+   * the argument into Splunk's `f=` parameter, and `f=` returns result objects
+   * with NO KEYS AT ALL as soon as it names a field the row does not have.
+   *
+   * Measured live on BOTSv1, holding the query fixed at
+   * `| tstats count WHERE index=botsv1 earliest=… latest=… BY sourcetype | table sourcetype`
+   * and varying only the list:
+   *
+   *     f = (omitted)                     →  15 rows, every `sourcetype` printed
+   *     f = ["sourcetype"]                →  15 rows, every `sourcetype` printed
+   *     f = ["sourcetype", "host"]        →  15 rows, ALL FIFTEEN EMPTY
+   *     f = ["host"]                      →  15 rows, ALL FIFTEEN EMPTY
+   *     f = the four-field list above     →  15 rows, ALL FIFTEEN EMPTY
+   *
+   * So the row COUNT is always right and the row CONTENT is gone — and because
+   * the prose parser reads blocks and each block then held nothing, every
+   * field-reading composition in this file returned `[]`. That is what
+   * `discoverSourcetypes("botsv1")` was reporting, against an index holding
+   * 33,413,777 events and fifteen sourcetypes: §28's blindness read as emptiness
+   * for the third time, this time at the transport's own call site. Nothing about
+   * the estate, the window or the anchor was wrong.
+   *
+   * The list cannot be repaired by making it accurate, which is why it is gone
+   * rather than corrected. A composed query's projection varies — `| table
+   * sourcetype` here, `| table count` in `denominatorQuery`/`numeratorQuery`, and
+   * whatever rule SPL the planner wrote — so any single list is wrong for some
+   * query, and deriving the list from the projection means parsing SPL to GUESS
+   * what columns a search will emit. A guess whose failure mode is a silently
+   * empty row set is the exact failure this file spent eight defects learning to
+   * name, so the argument is simply not worth its risk: omitting `f=` costs the
+   * extra field lines the handler would otherwise print, and the parser ignores
+   * the ones it does not need.
+   *
+   * TW-01: THE JOB PARAMETERS ARE NOT THE BOUND, AND THIS COMMENT EXISTS SO NO
+   * ONE MISTAKES THEM FOR IT. `earliest_time`/`latest_time` are sent as epoch
+   * seconds, and the honest statement about them is that they are NOT
+   * load-bearing: an in-SPL time term WINS over the job parameter, proven live
+   * three ways (same SPL with a conflicting `earliest_time: "-24h"` returned the
+   * same 35,540 rows as without it). They are sent anyway for two reasons that
+   * are worth the two parameters: they are the only bound when the SPL carries
+   * none, and they make the server's echoed `Time:` line truthful instead of a
+   * fiction about the run. What actually bounds every generated search is the
+   * epoch pair `renderWindow` writes INTO the SPL — see `docs/threat-hunting/MCP-ADAPTER.md`.
+   *
+   * `meta.status` USED TO BE THE LITERAL `"success"` (defect D8). That made a
+   * search that ran over a clipped window, and a search that never ran at all,
+   * indistinguishable from one that succeeded — which is §28's blindness read as
+   * emptiness. It is now read off the server's own preamble by
+   * `classifySearchOutcome`: the count comes from the `Results:` line the server
+   * emits, not from our row count, so "the server said 0" and "we parsed 0
+   * lines" are different answers. Where the preamble is absent the status is
+   * `unknown` rather than `"success"`, because a response we could not read is
+   * not evidence that a search ran.
    */
   async #search(
     spl: string,
     maxRows: number,
+    window: SearchWindow,
     signal?: AbortSignal,
   ): Promise<{ rows: readonly RawRow[]; meta: RawQueryResult["meta"] }> {
     const started = Date.now()
@@ -395,8 +472,9 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
       "search_splunk",
       {
         query: spl,
+        earliest_time: String(epochSecondsOf(window.earliest)),
+        latest_time: String(epochSecondsOf(window.latest)),
         max_results: maxRows,
-        output_fields: ["count", "sourcetype", "index", "host"],
         max_tokens: 100_000,
         // A hunt's rows are read by code, not by a model, so the limiter that
         // exists to protect a model's context has no one to protect here. Left
@@ -406,7 +484,15 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
       },
       signal,
     )
-    return { rows: parseSearchProse(text), meta: { status: "success", elapsedMs: Date.now() - started } }
+    const rows = parseSearchProse(text)
+    return {
+      rows,
+      meta: {
+        status: classifySearchOutcome(text),
+        totalRows: reportedResultCount(text),
+        elapsedMs: Date.now() - started,
+      },
+    }
   }
 
   /**
@@ -425,26 +511,27 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
   async #runComposed(
     operation: string,
     spl: string,
-    overSeconds: number,
+    window: SearchWindow,
     signal?: AbortSignal,
   ): Promise<RawQueryResult> {
-    const query = this.#boundedQueryFor(operation, spl, overSeconds)
+    const query = this.#boundedQueryFor(operation, spl, window)
     const raw = await this.runBoundedQuery(query, signal)
     return readRawQueryResult(operation, raw)
   }
 
   /** The guard call and the type mint, in one place so both always happen together. */
-  #boundedQueryFor(operation: string, spl: string, overSeconds: number): BoundedQuery {
+  #boundedQueryFor(operation: string, spl: string, window: SearchWindow): BoundedQuery {
     const decided = this.#guard.evaluate(
       {
         id: `composed-${operation}`,
         intentId: `composed-${operation}`,
         spl,
+        window,
         appliedGuidelines: [],
         usesDataModel: false,
         rationale: [],
       },
-      composedIntent(operation, overSeconds),
+      composedIntent(operation, window),
       this.#budget,
       this.#environment,
     )
@@ -458,15 +545,15 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
     const executed = decided.rewrittenSpl ?? spl
     return boundedQuery(
       executed,
-      boundsFromBudget(this.#budget),
+      boundsFromBudget(this.#budget, window),
       decided,
       `composed-${operation}`,
     )
   }
 
   /** The count column, or `undefined` when it could not be read as a number. */
-  async #countOf(operation: string, spl: string, overSeconds: number): Promise<number | undefined> {
-    const raw = await this.#runComposed(operation, spl, overSeconds)
+  async #countOf(operation: string, spl: string, window: SearchWindow): Promise<number | undefined> {
+    const raw = await this.#runComposed(operation, spl, window)
     const rows = rowsOf(raw)
     const last = rows.at(-1)
     if (last === undefined) return undefined
@@ -498,23 +585,17 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
 
 // ── composed query construction ─────────────────────────────────────────────
 
-function denominatorQuery(index: string, sourcetype: string, overSeconds: number): string {
-  return (
-    `| tstats count WHERE index=${index} sourcetype=${sourcetype} ` +
-    `earliest=-${overSeconds}s latest=now | table count`
-  )
+function denominatorQuery(index: string, sourcetype: string, window: SearchWindow): string {
+  return `| tstats count WHERE index=${index} sourcetype=${sourcetype} ${renderWindow(window)} | table count`
 }
 
 function numeratorQuery(
   index: string,
   sourcetype: string,
   field: string,
-  overSeconds: number,
+  window: SearchWindow,
 ): string {
-  return (
-    `| tstats count WHERE index=${index} sourcetype=${sourcetype} ${field}=* ` +
-    `earliest=-${overSeconds}s latest=now | table count`
-  )
+  return `| tstats count WHERE index=${index} sourcetype=${sourcetype} ${field}=* ${renderWindow(window)} | table count`
 }
 
 /**
@@ -524,10 +605,17 @@ function numeratorQuery(
  * what a discovery or profiling query observes — a metadata question, not a
  * hunt — and they are deliberately dull: this is not a hypothesis, and dressing
  * it as one would put a fiction into a ledger that records real hunts.
+ *
+ * TW-01: THE INTENT CARRIES THE WINDOW, and that is what lets the guard's
+ * consistency check mean something. Before, the intent stated a `timeRangeSeconds`
+ * reach and said nothing about WHICH interval, so a composed query running over
+ * a different period than the one it reported was indistinguishable from one
+ * that agreed. `window` is the statement the guard compares the SPL against;
+ * `timeRangeSeconds` stays beside it as the dull metadata it always was.
  */
 function composedIntent(
   operation: string,
-  overSeconds: number,
+  window: SearchWindow,
 ): import("../../types/query.ts").QueryIntent {
   return {
     id: `composed-${operation}`,
@@ -536,7 +624,8 @@ function composedIntent(
     concept: "environment metadata",
     stage: "DISCOVERY",
     indexes: [],
-    timeRangeSeconds: overSeconds,
+    timeRangeSeconds: window.widthSeconds,
+    window,
     groupBy: [],
     requiredFields: [],
     provenance: live("splunk-mcp-transport", 1, "1970-01-01T00:00:00.000Z"),
@@ -647,6 +736,61 @@ export function parseSearchProse(text: string): readonly RawRow[] {
   }
   if (current !== undefined) rows.push(current)
   return rows
+}
+
+// ── execution status, read off the server's own preamble (defect D8) ────────
+
+/**
+ * The count the SERVER says it produced, or `undefined` when it did not say.
+ *
+ * Read from the `Results:    N` line of the preamble the handler emits, NOT from
+ * our row count. The two differ whenever the server truncates — `max_results`
+ * bounds the server's set, `max_tokens` bounds its prose — and when they differ
+ * the fringe is the server's to report, not ours to infer.
+ *
+ * `(limit reached, ...)` may follow the number, so the match stops at the first
+ * non-digit. Absent or unreadable is `undefined`, never 0: a count we could not
+ * read is not a count of nothing (§13), and this is the field a caller uses to
+ * tell "the backend matched no rows" from "we could not read the answer".
+ */
+export function reportedResultCount(text: string): number | undefined {
+  const match = /^\s*Results:\s*([\d,]+)/m.exec(text)
+  const captured = match?.[1]
+  if (captured === undefined) return undefined
+  const value = Number(captured.replace(/,/g, ""))
+  return Number.isFinite(value) ? value : undefined
+}
+
+/**
+ * What the server's response says happened (defect D8, §28).
+ *
+ * THE DISTINCTION THIS EXISTS TO PRESERVE. Until TW-01 `#search` returned the
+ * literal `status: "success"` for every call that did not throw. So "the search
+ * ran over a window that had no data in it", "the search ran and the estate is
+ * empty", and "the response was not a search result at all" all arrived
+ * downstream as the same word, and a reader had no field to tell them apart.
+ * Live, that is how `0` against an index holding 33,413,777 events was read as
+ * an absence of activity rather than as a search pointed at the wrong decade.
+ *
+ * `unknown` IS THE HONEST ANSWER FOR A RESPONSE WE CANNOT READ, and it is
+ * deliberately NOT `"success"`. The classification is driven by the preamble the
+ * handler emits — `Splunk Search Results`, then `Query:`, `Time:`, `Results:` —
+ * because that preamble is the server stating that a search ran. No preamble,
+ * no claim. `search-failed` is not produced here: a failure in this transport
+ * throws (`#call`), and the callers that catch record it — see the five-outcome
+ * table in `types/query.ts`.
+ */
+export function classifySearchOutcome(text: string): ExecutionMeta["status"] {
+  // Fail closed at the top: without the handler's own header there is no
+  // evidence a search ran, whatever else the response contains.
+  if (!/Splunk Search Results/u.test(text)) return "unknown"
+  const count = reportedResultCount(text)
+  if (count === undefined) return "unknown"
+  // The server says its own set was clipped. A clipped set is `partial` even
+  // when the rows we read look complete, because the rows we did not read are
+  // exactly what the caller would otherwise assume away.
+  if (/^\s*Results:\s*[\d,]+\s*\(limit reached/u.test(text)) return "partial"
+  return count === 0 ? "no-data" : "complete"
 }
 
 // ── normalization helpers ───────────────────────────────────────────────────

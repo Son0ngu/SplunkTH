@@ -45,11 +45,13 @@ import {
   FakeSplunkProvider,
 } from "../../../src/threat-hunting/splunk/fake-splunk-provider.ts"
 import {
+  SYNTHETIC_ESTATE_WINDOW,
   SYNTHETIC_FIELDS,
   SYNTHETIC_INDEXES,
   SYNTHETIC_NOW,
   SYNTHETIC_SOURCETYPES,
 } from "../../../src/threat-hunting/splunk/synthetic-environment.ts"
+import { renderWindow, searchWindow } from "../../../src/threat-hunting/planning/search-window.ts"
 import type { AggregateSearchResult, GuardedSearch, SplunkProvider } from "../../../src/threat-hunting/splunk/splunk-provider.ts"
 import type {
   GuardDecision,
@@ -98,6 +100,13 @@ function syntheticEnvironment(): SplunkEnvironmentProfile {
     dataModels: [],
     lastVerifiedAt: SYNTHETIC_NOW,
     disagreements: [],
+    // TW-01: the estate's own DOMAIN, copied from the provider exactly as the
+    // orchestrator, controller and CLI copy it. Without it the optimizer's
+    // generated window anchors to the WALL CLOCK, lands outside the synthetic
+    // corpus's month, and the FakeSplunkProvider returns no rows — so a profile
+    // that should have ranked three hosts would report `no-data` instead. It is
+    // also what makes the guard's `window-outside-estate` check meaningful here.
+    estateWindow: SYNTHETIC_ESTATE_WINDOW,
   }
 }
 
@@ -129,7 +138,11 @@ class EmptyEstateProvider extends FakeSplunkProvider {
   override async runAggregateSearch(search: GuardedSearch): Promise<AggregateSearchResult> {
     this.executedSearches.push(search)
     return {
-      meta: { totalEvents: 0, returnedRows: 0, executedSpl: search.spl },
+      // TW-01: the meta states the window that ran and what the run DID. An
+      // empty result set is `no-data` — the estate had nothing to say over this
+      // window — which is a different sentence from "the run could not be
+      // accounted for".
+      meta: { totalEvents: 0, returnedRows: 0, executedSpl: search.spl, window: search.window, outcome: "no-data" },
       columns: [],
       rows: [],
     }
@@ -171,6 +184,17 @@ class CapturingOptimizer extends SplOptimizer {
 }
 
 /**
+ * A window inside the synthetic estate's month, for the hand-built candidate.
+ *
+ * Seven days — the hard ceiling — ending at the estate's own present. TW-01
+ * requires a candidate to carry a window, and the guard reads the SPL's own
+ * terms; an absolute pair is used because a relative `-2592000s` (the old
+ * fixture) is now REFUSED against an anchored estate, and a 30-day window
+ * exceeds the ceiling. See `TransactionOptimizer`.
+ */
+const FIXTURE_WINDOW = searchWindow("2026-08-25T00:00:00.000Z", "2026-09-01T00:00:00.000Z")
+
+/**
  * An optimizer that emits `transaction`, which the house rules forbid.
  *
  * The engine's own optimizer never produces it — so this is how the guard's
@@ -182,9 +206,14 @@ class TransactionOptimizer extends SplOptimizer {
     return {
       id: `spl-${intent.id}`,
       intentId: intent.id,
+      // Absolute epoch pair, seven days, inside the estate's domain. The old
+      // fixture used `earliest=-2592000s`: a RELATIVE form the guard no longer
+      // accepts (it resolves against Splunk's clock, not the estate's), and a
+      // 30-day reach that now trips the hard ceiling before the REWRITE branch.
       spl:
-        "search index=endpoint sourcetype=acme:process earliest=-2592000s " +
+        `search ${renderWindow(FIXTURE_WINDOW)} index=endpoint sourcetype=acme:process ` +
         "| transaction host_name | stats count by host_name, process_command_line",
+      window: FIXTURE_WINDOW,
       appliedGuidelines: [],
       usesDataModel: false,
       rationale: ["test fixture: a candidate the house optimizer would not emit"],
@@ -323,9 +352,14 @@ describe("the guard is the boundary, and a refusal means nothing ran", () => {
     const provider = new FakeSplunkProvider()
     const run = await profiler(provider).profile(
       REQUEST,
-      // The enterprise's affordable window is a week; the request asks for a
-      // month. The guard is where that is decided, not the engine.
-      budget({ maxLookbackSeconds: 7 * DAY }),
+      // The enterprise's affordable window is THREE days; the request asks for a
+      // month. The request is a GENERATED one, so the optimizer clamps its reach
+      // to the hard ceiling before the guard sees anything — the window that
+      // reaches the guard is seven days, not thirty. Under a seven-day budget
+      // that would now be ALLOWED, so the budget here is deliberately tighter
+      // than the ceiling to keep the guard's budget refusal reachable. The guard
+      // is where that is decided, not the engine.
+      budget({ maxLookbackSeconds: 3 * DAY }),
       syntheticEnvironment(),
     )
 
@@ -333,8 +367,11 @@ describe("the guard is the boundary, and a refusal means nothing ran", () => {
     assert.equal(run.guardDecision?.status, "DENY")
     assert.match(run.reason, /the guard refused this profile and nothing was executed/)
     // The SPL that was refused is on the record, so "we were refused" is
-    // distinguishable from "we never asked".
-    assert.match(run.spl ?? "", /earliest=-2592000s/)
+    // distinguishable from "we never asked". It carries an ABSOLUTE EPOCH PAIR;
+    // the old assertion looked for `earliest=-2592000s`, a relative 30-day form
+    // the pipeline no longer emits (generated queries render two instants, and a
+    // relative term is refused against an anchored estate).
+    assert.match(run.spl ?? "", /earliest=\d+ latest=\d+/)
     assert.equal(provider.executedSearches.length, 0)
     assert.deepEqual(run.profiles, [])
   })

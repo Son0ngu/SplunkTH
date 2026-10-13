@@ -154,7 +154,12 @@ describe("§19 — raw evidence cannot precede aggregation", () => {
       hypothesisId: HYPOTHESIS_ID,
       objective: "narrow to an entity nobody surfaced",
       candidateEntityIds: ["host_name:host-999"],
-      desiredTimeRangeSeconds: 30 * 24 * 60 * 60,
+      // TW-01: seven days, so the ONLY violation is the unknown entity. Thirty
+      // days now trips the shape validator's time-range rule as well, and shape
+      // is checked before state — the refusal would then be recorded against the
+      // window rather than against the entity, and this test's subject would be
+      // asserted about a different failure.
+      desiredTimeRangeSeconds: 7 * 24 * 60 * 60,
       maxSamplesRequested: 4,
       reason: "naming an entity the aggregate never produced",
     }

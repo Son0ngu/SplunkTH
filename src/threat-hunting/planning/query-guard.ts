@@ -41,8 +41,21 @@
 
 import type { SPLCandidate, GuardDecision, GuardReason, QueryBudget, QueryIntent } from "../types/query.ts"
 import type { SplunkEnvironmentProfile } from "../types/telemetry.ts"
+import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
 import { analyseSpl } from "../../permissions/spl-risk.ts"
-import { extractLookbackSeconds } from "./search-window.ts"
+import {
+  effectiveMaxSeconds,
+  estateAnchor,
+  isRefusal,
+  parseWindow,
+  renderWindow,
+  resolveWindow,
+  sameWindow,
+  trySearchWindow,
+  windowContains,
+  windowFromLookback,
+} from "./search-window.ts"
+import type { ParsedWindow, SearchWindow, WindowRefusal } from "./search-window.ts"
 
 /** Commands the guard treats as expensive, with the severity of each. */
 const EXPENSIVE_COMMANDS: Readonly<Record<string, GuardReason["severity"]>> = {
@@ -103,22 +116,180 @@ export class QueryGuard {
       })
     }
 
-    // ── time bound ──────────────────────────────────────────────────────────
-    const lookback = extractLookbackSeconds(candidate.spl)
-    if (lookback === undefined) {
-      reasons.push({
-        code: "missing-time-bound",
-        message: "query has no earliest/latest bound",
-        severity: "deny",
-        remedy: `bound the search, e.g. earliest=-${budget.maxLookbackSeconds}s`,
-      })
-    } else if (lookback > budget.maxLookbackSeconds) {
-      reasons.push({
-        code: "time-range-exceeds-budget",
-        message: `query lookback ${lookback}s exceeds the budget of ${budget.maxLookbackSeconds}s`,
-        severity: "deny",
-        remedy: `reduce the lookback to at most ${budget.maxLookbackSeconds}s, or raise the budget deliberately`,
-      })
+    // ── the time contract (TW-01) ───────────────────────────────────────────
+    //
+    // THE TYPED WINDOW IS THE SOURCE OF TRUTH, and the SPL's own terms are read
+    // back only to VERIFY. That inversion is the whole of this block. Before it,
+    // a regex over the SPL text was the mechanism: it scanned the raw string, so a
+    // time-looking term inside a quoted value or a subsearch was read as the
+    // query's bound, and it read `earliest=-30d latest=-29d` as thirty days when
+    // the query means one day, twenty-nine days ago. The search ran either way and
+    // the recorded window looked reasonable.
+    //
+    // Now the interval arrives as data, and the text has to AGREE with it. Because
+    // every composer renders an absolute epoch pair, agreement is EQUALITY of two
+    // integers rather than a re-resolution of a relative form.
+    //
+    // FOUR DISTINCT FAILURES, and they are kept apart because their remedies are:
+    //
+    //   no bound in the text            DENY  — the executed query would fall back
+    //                                          to the server's own default window
+    //   a bound that cannot be trusted  DENY  — the text contradicts itself
+    //   a bound that is not the intent's DENY — the query is not the question
+    //   a window past the ceiling       DENY  — never narrowed, never split
+    const typed = intent.window
+    const parsed = parseWindow(candidate.spl)
+    const estateDomain = estateDomainOf(environment)
+
+    let effective: SearchWindow | undefined
+
+    if (typed !== undefined) {
+      // The SPL must render EXACTLY this interval. A relative term cannot: it is
+      // read against Splunk's clock, and this pipeline renders absolute pairs
+      // precisely so that "the executed window is the recorded window" is a
+      // checkable equality rather than a hope that two clocks agree.
+      if (parsed.kind === "invalid") {
+        reasons.push({
+          code: "invalid-time-bound",
+          message: `the query's time bound cannot be trusted: ${parsed.reason}`,
+          severity: "deny",
+          remedy: `render the window as an absolute epoch pair: ${renderWindow(typed)}`,
+        })
+      } else if (parsed.kind === "none") {
+        // The dangerous one, and the reason it is checked at all: an intent that
+        // states a window but a query that names none would be executed by Splunk
+        // over its OWN default range. The recorded interval and the executed one
+        // would differ, and both would look fine.
+        reasons.push({
+          code: "missing-time-bound",
+          message:
+            `the intent states the window ${typed.earliest}..${typed.latest}, but the query names ` +
+            `no bound at all, so Splunk would run it over its own default range instead`,
+          severity: "deny",
+          remedy: `append \`${renderWindow(typed)}\``,
+        })
+      } else if (parsed.kind === "relative") {
+        // A relative term can never equal an absolute window, and it is worth its
+        // own message because the two readings differ by however much the estate's
+        // present differs from the wall clock — which for this repository's corpus
+        // is about ten years.
+        reasons.push({
+          code: "window-not-consistent",
+          message:
+            `the query bounds itself relatively (\`earliest=-${parsed.reachSeconds}s\`), which ` +
+            `Splunk resolves against its own clock, while the intent states the absolute window ` +
+            `${typed.earliest}..${typed.latest}`,
+          severity: "deny",
+          remedy: `render the intent's window with \`${renderWindow(typed)}\``,
+        })
+      } else {
+        const rendered = trySearchWindow(parsed.earliest, parsed.latest)
+        if (isRefusal(rendered)) {
+          reasons.push({
+            code: "invalid-time-bound",
+            message: `the query's time bound cannot be trusted: ${rendered.refusal}`,
+            severity: "deny",
+          })
+        } else if (!sameWindow(rendered, typed)) {
+          reasons.push({
+            code: "window-not-consistent",
+            message:
+              `the query runs over ${rendered.earliest}..${rendered.latest} ` +
+              `(${rendered.widthSeconds}s), but the intent states ` +
+              `${typed.earliest}..${typed.latest} (${typed.widthSeconds}s)`,
+            severity: "deny",
+            remedy: `render the intent's window with \`${renderWindow(typed)}\``,
+          })
+        }
+      }
+      effective = typed
+    } else {
+      // No typed window: this is foreign SPL — a caller's `BoundedQuery` — and the
+      // only thing left is to read its bound. A relative form resolves against the
+      // estate anchor; when the estate has its own present, that is refused rather
+      // than resolved against a clock Splunk will not use.
+      const resolved = resolveWindow(parsed, estateAnchor(environment))
+      if (isRefusal(resolved)) {
+        // A bound that is MISSING and a bound that was stated but cannot be used
+        // are different instructions to whoever has to fix this. A relative term
+        // against an anchored estate is the second kind: it named a bound, and the
+        // bound is unusable here rather than absent.
+        reasons.push({
+          code: parsed.kind === "none" ? "missing-time-bound" : "invalid-time-bound",
+          message: resolved.refusal,
+          severity: "deny",
+          remedy: missingBoundRemedy(parsed, environment, budget),
+        })
+      } else {
+        effective = resolved
+      }
+    }
+
+    if (effective !== undefined) {
+      // ── the ceiling, and the budget beneath it ────────────────────────────
+      //
+      // BOTH are pushed when both are exceeded, and they are not the same claim.
+      // The ceiling is policy no caller may pass; the budget is the operator's
+      // statement of what they will pay. A window can be under one and over the
+      // other, and a reader needs to know which.
+      //
+      // NEITHER IS REWRITTEN. The time budget used to carry a `rewrite()` branch
+      // that was unreachable — the reason is pushed as a DENY, and DENY wins — so
+      // no over-budget window has ever been narrowed and executed here. Narrowing
+      // one silently would be the exact substitution the ceiling exists to forbid:
+      // the hunt would report a smaller period than it was asked about, and a
+      // miss would read as "no evidence" rather than "we searched less".
+      const ceiling = effectiveMaxSeconds(budget)
+      if (effective.widthSeconds > MAX_SEARCH_WINDOW_SECONDS) {
+        reasons.push({
+          code: "window-exceeds-hard-limit",
+          message:
+            `the window spans ${effective.widthSeconds}s, past the hard limit of ` +
+            `${MAX_SEARCH_WINDOW_SECONDS}s (7 days)`,
+          severity: "deny",
+          remedy:
+            `ask for at most ${MAX_SEARCH_WINDOW_SECONDS}s. This limit is not a budget and no ` +
+            `budget, caller or configuration may raise it; the window is not shortened for you, ` +
+            `because silently searching less than asked is a miss that looks like a negative`,
+        })
+      }
+
+      if (effective.widthSeconds > budget.maxLookbackSeconds) {
+        reasons.push({
+          code: "time-range-exceeds-budget",
+          message:
+            `the window spans ${effective.widthSeconds}s, past the budget of ` +
+            `${budget.maxLookbackSeconds}s (${ceiling}s with the hard limit applied)`,
+          severity: "deny",
+          remedy: `reduce the window to at most ${budget.maxLookbackSeconds}s, or raise the budget deliberately`,
+        })
+      }
+
+      // ── and the estate's own domain ───────────────────────────────────────
+      if (estateDomain !== undefined) {
+        if (isRefusal(estateDomain)) {
+          reasons.push({
+            code: "window-outside-estate",
+            message:
+              `the configured estate domain is not a readable interval (${estateDomain.refusal}), ` +
+              `so no window can be shown to lie inside it`,
+            severity: "deny",
+            remedy: "correct `estateWindow` in the environment profile",
+          })
+        } else if (!windowContains(estateDomain, effective)) {
+          reasons.push({
+            code: "window-outside-estate",
+            message:
+              `the window ${effective.earliest}..${effective.latest} is not inside the estate's ` +
+              `domain ${estateDomain.earliest}..${estateDomain.latest}`,
+            severity: "deny",
+            remedy:
+              `anchor the window inside the domain. A window outside it searches a period this ` +
+              `estate does not occupy, which returns no rows for a reason that has nothing to ` +
+              `do with the hunt`,
+          })
+        }
+      }
     }
 
     // ── result volume ───────────────────────────────────────────────────────
@@ -235,13 +406,6 @@ function rewrite(
 ): string {
   let out = spl
 
-  if (reasons.some((reason) => reason.code === "time-range-exceeds-budget")) {
-    out = out.replace(
-      /earliest\s*=\s*"?-\d+[smhdw]/,
-      `earliest=-${budget.maxLookbackSeconds}s`,
-    )
-  }
-
   if (reasons.some((reason) => reason.severity === "rewrite" && reason.code === "expensive-command")) {
     out = out.replace(/\|\s*transaction\b[^|]*/i, "| stats count by host_name user_name")
   }
@@ -253,15 +417,69 @@ function rewrite(
   return out
 }
 
-// ── minimal extraction (same discipline as the fake provider) ───────────────
+/**
+ * The estate's configured domain, as an interval — or `undefined` when none is
+ * configured, or a refusal when the configured one is not a readable interval.
+ *
+ * Absent means "the present is the wall clock" and nothing is checked, which is
+ * the honest reading for an estate being searched as it is lived in. A domain that
+ * is PRESENT but unreadable is the opposite case and is not treated as absent:
+ * silently ignoring a typo in configuration would search a different period than
+ * the one recorded, which is the failure this whole contract exists to remove.
+ */
+function estateDomainOf(
+  environment: SplunkEnvironmentProfile,
+): SearchWindow | WindowRefusal | undefined {
+  const configured = environment.estateWindow
+  if (configured === undefined) return undefined
+  return trySearchWindow(configured.earliest, configured.latest)
+}
 
 /**
- * Re-exported, not defined here. It used to be defined here AND in
- * `fake-splunk-provider.ts`, as two byte-identical regexes with two separate
- * `scale` tables; it now comes from `search-window.ts` so the two callers cannot
- * drift apart about what the same query's time term means.
+ * What to tell a caller whose query names no usable bound.
+ *
+ * Two cases, because they are two problems. `invalid` means the query DID name a
+ * bound and it cannot be trusted, so telling its author to "add a bound" would
+ * send them to fix something that is not wrong. The other case gets a concrete
+ * example, anchored to this estate and clamped to the ceiling, because a remedy
+ * that says "bound the search" and no more invites the reader to reach for
+ * `earliest=-30d` — which is over the ceiling and would be refused again.
  */
-export { extractLookbackSeconds }
+function missingBoundRemedy(
+  parsed: ParsedWindow,
+  environment: SplunkEnvironmentProfile,
+  budget: QueryBudget,
+): string {
+  if (parsed.kind === "invalid") {
+    return (
+      "correct the bound rather than adding one: the query names a time term that cannot be " +
+      "resolved, so the interval it would run over is not knowable from the text"
+    )
+  }
+
+  const widest = effectiveMaxSeconds(budget)
+  const example = windowFromLookback(widest, environment, budget)
+  if (isRefusal(example)) {
+    return `bound the search over at most ${widest}s, rendered as an absolute epoch pair`
+  }
+  return (
+    `bound the search, e.g. \`${renderWindow(example)}\` — the widest allowed window, ` +
+    `anchored to this estate's own present`
+  )
+}
+
+// ── minimal extraction (same discipline as the fake provider) ───────────────
+/**
+ * `extractLookbackSeconds` used to be defined here AND in
+ * `fake-splunk-provider.ts`, as two byte-identical regexes with two separate
+ * `scale` tables. It now comes from `search-window.ts`, so the two callers cannot
+ * drift apart about what the same query's time term means.
+ *
+ * The guard itself no longer calls it — the time block above reads `parseWindow`
+ * directly, because it needs the difference between "did not say" and "said
+ * something contradictory", which a reach-only reader flattens away.
+ */
+export { extractLookbackSeconds } from "./search-window.ts"
 
 function extractTerm(spl: string, key: string): string | undefined {
   const pattern = new RegExp(

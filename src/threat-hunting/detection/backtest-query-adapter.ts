@@ -51,6 +51,12 @@ import type { DetectionIR } from "./detection-ir.ts"
 import type { DetectionQueryPlan } from "./detection-query-plan.ts"
 import type { BacktestWindow } from "./backtest-window.ts"
 import { termsOutsideQuotes } from "../planning/spl-text.ts"
+import {
+  isRefusal,
+  renderWindow,
+  trySearchWindow,
+  type SearchWindow,
+} from "../planning/search-window.ts"
 
 /** Why a plan could not be turned into a runnable backtest. */
 export interface BacktestQueryRefusal {
@@ -206,13 +212,33 @@ export const backtestQueryAdapter = {
       }
     }
 
-    const lookbackSeconds = plan.time.lookbackSeconds ?? windowLookbackSeconds(window)
-    if (lookbackSeconds === undefined || lookbackSeconds <= 0) {
+    // TW-01: the WINDOW is the bound, and it is resolved to two instants before
+    // any SPL exists. `plan.time.lookbackSeconds` used to be consulted first and
+    // won when present — a reach taken from the plan, anchored to whatever the
+    // server's clock said at execution time. The plan's time statement is still
+    // checked, but as a CONSISTENCY question rather than as the bound: when it
+    // names a lookback that disagrees with the interval the disjointness proof
+    // covered, one of the two is wrong and this refuses rather than picking.
+    const resolved = trySearchWindow(window.earliest, window.latest)
+    if (isRefusal(resolved)) {
       return {
         code: "no-time-bound",
         detail:
           plan.time.refusalReason ??
-          "the plan derives no time bound and the window is not a usable interval, so the guard would refuse this query as unbounded",
+          `the backtest window is not a usable interval (${resolved.refusal}), so the guard would refuse this query as unbounded`,
+      }
+    }
+    const lookbackSeconds = resolved.widthSeconds
+    if (
+      plan.time.lookbackSeconds !== undefined &&
+      plan.time.lookbackSeconds !== lookbackSeconds
+    ) {
+      return {
+        code: "no-time-bound",
+        detail:
+          `the plan states a ${plan.time.lookbackSeconds}s bound but the proven backtest window ` +
+          `spans ${lookbackSeconds}s; a backtest that runs over an interval other than the one its ` +
+          `disjointness proof covered establishes nothing, so neither is used`,
       }
     }
 
@@ -220,7 +246,7 @@ export const backtestQueryAdapter = {
     // The IR is authoritative about TEXT. `sourceSpl` is the rule verbatim, so
     // nothing here re-derives a clause: the only operation is the removal of the
     // time terms, which the window replaces.
-    let spl = rebindWindow(ir.sourceSpl, lookbackSeconds)
+    let spl = rebindWindow(ir.sourceSpl, resolved)
     spl = boundRawStage(spl, plan)
 
     // ── the estate's names, from the plan ───────────────────────────────────
@@ -254,10 +280,11 @@ export const backtestQueryAdapter = {
       id: `${ir.id}-backtest`,
       intentId: `${ir.id}-backtest-intent`,
       spl,
+      window: resolved,
       appliedGuidelines: [],
       usesDataModel: false,
       rationale: [
-        `re-bounded to the proven backtest window ${window.earliest}..${window.latest} (${lookbackSeconds}s back from now)`,
+        `re-bounded to the proven backtest window [${resolved.earliest} , ${resolved.latest}) as an absolute epoch pair, so the executed interval is the interval the disjointness proof covered`,
         ...applied.map(
           (substitution) =>
             `the estate calls \`${substitution.from}\` \`${substitution.to}\`; ${substitution.occurrences} occurrence(s) in the rule text were rewritten`,
@@ -278,6 +305,7 @@ export const backtestQueryAdapter = {
       indexes: plan.datasource.index === undefined ? [] : [plan.datasource.index],
       ...(plan.datasource.sourcetype === undefined ? {} : { sourcetypes: [plan.datasource.sourcetype] }),
       timeRangeSeconds: lookbackSeconds,
+      window: resolved,
       // PHYSICAL names only, already translated by the plan. This is the one
       // place the group-by trap is live: an intent carrying `host` here would
       // make the optimizer emit `stats count by host` on an estate that only
@@ -299,25 +327,33 @@ export const backtestQueryAdapter = {
  * that mangles quoted values and separates a parenthesis from the term it
  * groups, producing a query that is not the rule.
  *
- * WHY THE WINDOW IS A LOOKBACK, NOT ABSOLUTE BOUNDS
+ * THE ABSOLUTE PAIR, AND WHY THE OLD FORM WAS A REAL DEFECT (D7)
  *
- * `QueryGuard` accepts a relative `earliest=-<n><unit>` and nothing else: an
- * absolute ISO bound is invisible to `extractLookbackSeconds`, which reports the
- * query as having no time bound at all and DENIES it. Emitting absolute bounds
- * would make every backtest unrunnable, and the tempting "fix" is to loosen the
- * guard — which would weaken the one bound protecting the whole pipeline. So the
- * window is expressed in the vocabulary the guard speaks, and the absolute
- * interval is recorded on the result instead, where a reviewer reads it.
+ * This emitted `earliest=-<width>s` and nothing else, on the reasoning that the
+ * guard accepted only a relative form. The reasoning was wrong twice over.
+ *
+ * It was wrong about the guard: an absolute EPOCH bound was always accepted —
+ * what `extractLookbackSeconds` cannot read is ISO 8601, which Splunk itself
+ * rejects as a time term. And it was wrong about the arithmetic: with no
+ * `latest`, the executed interval is `[anchor - width, anchor)`, which is NOT
+ * the `[earliest, latest)` this function was handed. A backtest of 30 days
+ * ending last March therefore searched the last 30 days ending NOW, and every
+ * report said it had searched March. The window was "recorded on the result"
+ * and never executed, which is exactly the divergence TW-01 exists to prevent.
+ *
+ * Now both bounds are rendered from the resolved window, so the interval that
+ * runs and the interval the disjointness proof covered are the same two
+ * instants by construction.
  *
  * The rule's own hunt-time bound is REMOVED rather than narrowed: keeping it
  * would re-contaminate the very window the disjointness proof established.
  */
-function rebindWindow(sourceSpl: string, lookbackSeconds: number): string {
+function rebindWindow(sourceSpl: string, window: SearchWindow): string {
   const source = sourceSpl.replace(/^\s*search\s+/, "")
   const kept = termsOutsideQuotes(source)
     .filter((term) => !/^(earliest|latest)=/.test(term))
     .join(" ")
-  return `search earliest=-${lookbackSeconds}s ${kept}`.trim()
+  return `search ${renderWindow(window)} ${kept}`.trim()
 }
 
 /**

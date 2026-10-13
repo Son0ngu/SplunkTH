@@ -35,7 +35,7 @@
  * adapter that trusts one has moved the boundary rather than enforced it.
  */
 
-import type { QueryBudget } from "../types/query.ts"
+import type { QueryBudget, SearchWindow } from "../types/query.ts"
 import type {
   ExistingDetection,
   FieldProfile,
@@ -47,10 +47,21 @@ import type {
   EvidenceSearchResult,
   GuardedSearch,
   SearchEstimate,
+  SearchOutcome,
   SearchResultMeta,
   SplunkProvider,
 } from "./splunk-provider.ts"
 import { live } from "../types/provenance.ts"
+import {
+  MAX_SEARCH_WINDOW_SECONDS,
+  estateWindowFromExtent,
+  isRefusal,
+  normaliseInstant,
+  trySearchWindow,
+  windowFromLookback,
+  windowsIntersect,
+  type CostBound,
+} from "../planning/search-window.ts"
 import {
   HuntCancelledError,
   McpTransportError,
@@ -96,6 +107,27 @@ export interface SplunkMCPProviderOptions {
   maxProfiledFields?: number
   /** Cap on sample values retained per field (§9: "bounded sample values"). */
   maxSampleValues?: number
+  /**
+   * TW-01: the time DOMAIN this estate occupies.
+   *
+   * Deliberately NO default. A default would have to be either "now, going back
+   * N days" — which is what made every live discovery query search 2026 against
+   * an estate ending in 2016 — or an invented epoch, which is worse. Naming the
+   * domain is the operator's statement about their own data, and the same
+   * argument that makes `discoveryIndexes` required applies here: an unstated
+   * scope is a scope someone else chose.
+   *
+   * It is NOT executable and is never sent to Splunk: it is the range every
+   * resolved `SearchWindow` must fall inside (enforced by `QueryGuard`), and the
+   * anchor a relative discovery lookback resolves against. BOTSv1's domain is
+   * the one that motivates it — 29 days in August 2016.
+   *
+   * Half-open: `latest` is EXCLUSIVE. `list_indexes` reports the timestamp of
+   * the last event, which is INCLUSIVE, so a domain derived from it needs +1s —
+   * `estateWindowFromExtent` does that, and taking the reported instant directly
+   * would exclude the final second of the estate.
+   */
+  estateWindow?: { earliest: string; latest: string }
   /** Clock injection, so `verifiedAt` is deterministic under test. */
   now?: () => Date
 }
@@ -140,6 +172,7 @@ export class SplunkMCPProvider implements SplunkProvider {
   #maxFields: number
   #maxSamples: number
   #now: () => Date
+  #estateWindow: { earliest: string; latest: string } | undefined
 
   /**
    * §13/§14: execution metadata from the most recent searches, so the caller
@@ -165,6 +198,7 @@ export class SplunkMCPProvider implements SplunkProvider {
     this.#maxFields = options.maxProfiledFields ?? DEFAULT_MAX_FIELDS
     this.#maxSamples = options.maxSampleValues ?? DEFAULT_MAX_SAMPLES
     this.#now = options.now ?? (() => new Date())
+    this.#estateWindow = options.estateWindow
     this.sourceId = `splunk-mcp:${options.transport.serverId}`
   }
 
@@ -187,18 +221,36 @@ export class SplunkMCPProvider implements SplunkProvider {
     // estate cannot widen discovery. Intersecting rather than filtering by
     // request order also means the operator's list is the authority.
     const allowed = new Set(this.#discoveryIndexes)
-    return raw
+    const indexes = raw
       .filter((index) => allowed.has(index.name))
-      .map((index) => ({
-        name: index.name,
-        // §7: `eventCount` is `undefined` at the transport when the backend does
-        // not report one. `LiveIndex.eventCount` is required, so an unreported
-        // count becomes 0 AND the discovery window is still recorded, letting a
-        // reader tell "no events" from "no count". §13's "represent unknown cost
-        // as unknown" applied to a count.
-        eventCount: index.eventCount ?? 0,
-        overSeconds: this.#discoveryLookbackSeconds,
-      }))
+      .map((index) => {
+        const entry: LiveIndex = {
+          name: index.name,
+          // §7: `eventCount` is `undefined` at the transport when the backend does
+          // not report one. `LiveIndex.eventCount` is required, so an unreported
+          // count becomes 0 AND the discovery window is still recorded, letting a
+          // reader tell "no events" from "no count". §13's "represent unknown cost
+          // as unknown" applied to a count.
+          eventCount: index.eventCount ?? 0,
+          overSeconds: this.#discoveryLookbackSeconds,
+        }
+        // TW-01: the extent `listIndexes` ALREADY REPORTED is kept instead of
+        // being dropped on the floor. It was parsed (`parseIndexList` reads
+        // `Oldest:`/`Latest:`) and then discarded here, which is why nothing in
+        // this repository could tell where an estate's data begins or ends
+        // without running a search — and why the absence of data in a window
+        // clipped to the wrong decade was indistinguishable from an empty index.
+        // Absent stays ABSENT: `main` and `summary` report `Oldest:  → Latest:`,
+        // and that is the status `extent-unknown`, never a zero.
+        const earliest = index.earliest === undefined ? undefined : normaliseInstant(index.earliest)
+        const latest = index.latest === undefined ? undefined : normaliseInstant(index.latest)
+        if (earliest !== undefined) entry.earliest = earliest
+        if (latest !== undefined) entry.latest = latest
+        return entry
+      })
+
+    this.#assertEstateWindowIntersects(indexes)
+    return indexes
   }
 
   // ── §8: discover sourcetypes ──────────────────────────────────────────────
@@ -225,8 +277,13 @@ export class SplunkMCPProvider implements SplunkProvider {
       return this.#dedupeSourcetypes(perIndex.flat())
     }
 
+    // Resolved ONCE, outside the map: `lastSeen` reads this window's start, and a
+    // per-entry resolve would let two sourcetypes of the same search report
+    // different window starts — a difference of milliseconds that nothing would
+    // ever explain.
+    const window = this.#discoveryWindow()
     const raw = await this.#call("discoverSourcetypes", () =>
-      this.#transport.listSourcetypes(scope, this.#discoveryLookbackSeconds),
+      this.#transport.listSourcetypes(scope, window),
     )
 
     const mapped: LiveSourcetype[] = raw.slice(0, this.#maxSourcetypes).map((entry) => ({
@@ -238,8 +295,11 @@ export class SplunkMCPProvider implements SplunkProvider {
       // `LiveSourcetype.lastSeen` is required. When the backend does not report
       // it, the honest value is the START of the window we searched — we know
       // it appeared at least that recently, and claiming `now` would assert
-      // more than the search established.
-      lastSeen: entry.lastSeen ?? this.#windowStart(),
+      // more than the search established. TW-01: the start of THAT WINDOW, not
+      // "now minus a lookback" — the two are the same number only when the
+      // estate's present is wall-clock now, which is the assumption that made
+      // this field wrong against a historical estate without anything saying so.
+      lastSeen: entry.lastSeen ?? window.earliest,
     }))
     return this.#dedupeSourcetypes(mapped)
   }
@@ -277,9 +337,14 @@ export class SplunkMCPProvider implements SplunkProvider {
     index: string,
     fields: readonly string[] = [],
   ): Promise<readonly (FieldCoverageDetail & { raw: RawFieldProfile })[]> {
-    const overSeconds = this.#discoveryLookbackSeconds
+    // ONE window for the whole slice, resolved before the transport is asked for
+    // anything. The denominator and every numerator are measured over this
+    // interval, which is what makes `presentCount / population` a ratio of two
+    // measurements of the same thing rather than of two different windows.
+    const window = this.#discoveryWindow()
+    const overSeconds = window.widthSeconds
     const raw = await this.#call("profileFields", () =>
-      this.#transport.profileFields(index, sourcetype, overSeconds, fields),
+      this.#transport.profileFields(index, sourcetype, window, fields),
     )
 
     return raw.slice(0, this.#maxFields).map((entry) => {
@@ -325,7 +390,7 @@ export class SplunkMCPProvider implements SplunkProvider {
   // ── §11: aggregate search ─────────────────────────────────────────────────
 
   async runAggregateSearch(search: GuardedSearch): Promise<AggregateSearchResult> {
-    const bounds = boundsFromBudget(search.budget)
+    const bounds = boundsFromBudget(search.budget, search.window)
     // §4: the ONLY way to reach the transport. `boundedQuery` throws on DENY, so
     // an unguarded search cannot be executed even if a caller constructs a
     // `GuardedSearch` by hand.
@@ -340,7 +405,7 @@ export class SplunkMCPProvider implements SplunkProvider {
       rows.reduce((sum, row) => sum + numeric(row["count"]), 0)
 
     return {
-      meta: this.#meta(raw.meta, search.spl, rows.length, totalEvents),
+      meta: this.#meta(raw.meta, search, rows.length, totalEvents),
       columns: raw.columns !== undefined ? [...raw.columns] : columnsOf(rows),
       rows: rows.map((row) => normalizeRow(row)),
     }
@@ -362,7 +427,7 @@ export class SplunkMCPProvider implements SplunkProvider {
       })
     }
 
-    const bounds = boundsFromBudget(budget)
+    const bounds = boundsFromBudget(budget, search.window)
     const query = boundedQuery(search.spl, bounds, search.decision, intentIdOf(search.spl))
     const raw = await this.#runQuery(query)
 
@@ -372,7 +437,7 @@ export class SplunkMCPProvider implements SplunkProvider {
     const totalEvents = raw.meta.totalEvents ?? events.length
 
     return {
-      meta: this.#meta(raw.meta, search.spl, events.length, totalEvents),
+      meta: this.#meta(raw.meta, search, events.length, totalEvents),
       events: events.map((event) => normalizeEvent(event)),
     }
   }
@@ -431,16 +496,124 @@ export class SplunkMCPProvider implements SplunkProvider {
     }
   }
 
+  /**
+   * The window discovery and profiling run over (TW-01).
+   *
+   * `#discoveryLookbackSeconds` was a REACH with no anchor, and `listSourcetypes`
+   * turned it into `earliest=-<n>s latest=now` — where `now` is the SERVER's
+   * wall clock. Against BOTSv1 that searched 2026 for an estate that ends in
+   * 2016, returned nothing, and the `[]` was reported as "this index has no
+   * sourcetypes". Anchoring at `estateWindow.latest` is what fixes it, and it is
+   * the ONLY fix available: two instants leave nothing for a clock to decide.
+   *
+   * WITH NO `estateWindow` CONFIGURED THE ANCHOR IS WALL-CLOCK NOW, and that is
+   * stated here rather than discovered later. For an estate being searched as it
+   * is lived in, now is correct and this is a complete answer. For a historical
+   * estate it is wrong, and the symptom is discovery returning nothing — which
+   * is why `estateWindow` exists and why it has no default. Deriving the anchor
+   * from `list_indexes` instead (the extent is right there, and TW-01 keeps it)
+   * is a NAMED SEAM, deliberately not taken: the extent says when an index holds
+   * data in aggregate, not which sourcetypes exist inside a chosen hour, so an
+   * auto-anchor would look smarter than it is. Configuring the domain is the
+   * honest answer until that is resolved.
+   *
+   * The cost bound is the ceiling alone — discovery is metadata, runs no hunt,
+   * and holds no budget. It still cannot ask for more than 7 days.
+   */
+  #discoveryWindow(): SearchWindow {
+    const resolved = windowFromLookback(
+      this.#discoveryLookbackSeconds,
+      { estateWindow: this.#estateWindow },
+      DISCOVERY_COST_BOUND,
+    )
+    if (isRefusal(resolved)) {
+      throw new McpTransportError("discoverSourcetypes", {
+        category: "rejected",
+        recoverable: false,
+        message:
+          `cannot resolve a discovery window over the configured estate: ${resolved.refusal}. ` +
+          `Check the estateWindow bounds.`,
+      })
+    }
+    return resolved
+  }
+
+  /**
+   * TW-03: refuse a configured estate window that no discovered index intersects.
+   *
+   * VALIDATION, NOT SUBSTITUTION. The configured domain is authoritative — this
+   * never changes it, and a successful check never claims the search saw all the
+   * data. It refuses only the one case that is unambiguously a misconfiguration:
+   * the operator says the estate is August 2016, every index that reports an
+   * extent says 2026, and neither statement can be reconciled. Proceeding there
+   * would run searches that return nothing for a reason no downstream reader
+   * could name.
+   *
+   * THREE THINGS IT DELIBERATELY DOES NOT DO. It does not refuse when NO index
+   * reports an extent — that is `extent-unknown`, and refusing an estate because
+   * its metadata is thin is exactly the "blindness read as emptiness" failure.
+   * It does not refuse on PARTIAL overlap: an overlap check says only "these
+   * intervals intersect", never "the search will see all the data", and treating
+   * the stronger claim as established is the error §10 forbids. And it does not
+   * refuse when ONE index disagrees while another agrees — a stale or
+   * low-traffic index inside a correct domain is ordinary, not a defect.
+   */
+  #assertEstateWindowIntersects(indexes: readonly LiveIndex[]): void {
+    const configured = this.#estateWindow
+    if (configured === undefined) return
+    const domain = trySearchWindow(configured.earliest, configured.latest)
+    if (isRefusal(domain)) {
+      throw new McpTransportError("discoverIndexes", {
+        category: "rejected",
+        recoverable: false,
+        message: `the configured estateWindow is not a usable interval: ${domain.refusal}`,
+      })
+    }
+
+    const withExtent = indexes.filter(
+      (index) => index.earliest !== undefined && index.latest !== undefined,
+    )
+    if (withExtent.length === 0) return
+
+    const overlaps = withExtent.some((index) => {
+      // The extent's `latest` is the timestamp of the LAST EVENT, so it is
+      // inclusive where our interval is exclusive — the same +1s correction the
+      // domain needs, applied here so that an index whose final second is the
+      // domain's first is not read as disjoint.
+      const extent = estateWindowFromExtent(index.earliest!, index.latest!)
+      return !isRefusal(extent) && windowsIntersect(domain, extent)
+    })
+    if (overlaps) return
+
+    const observed = withExtent
+      .map((index) => `${index.name}: [${index.earliest} , ${index.latest}]`)
+      .join("; ")
+    throw new McpTransportError("discoverIndexes", {
+      category: "rejected",
+      recoverable: false,
+      message:
+        `the configured estateWindow [${configured.earliest} , ${configured.latest}) ` +
+        `does not intersect any discovered index (${observed}); ` +
+        `searches over it could not return data, so neither window is used`,
+    })
+  }
+
   #meta(
     raw: ExecutionMeta,
-    executedSpl: string,
+    search: GuardedSearch,
     returnedRows: number,
     totalEvents: number,
   ): SearchResultMeta {
     const meta: SearchResultMeta = {
       totalEvents,
       returnedRows,
-      executedSpl,
+      executedSpl: search.spl,
+      // TW-01: the window that RAN, recorded beside the SPL that ran. A reader
+      // compares this with the window the request stated; before this field
+      // there was nothing to compare, which is how a backtest could search one
+      // period and report another.
+      window: search.window,
+      outcome: outcomeOf(raw.status),
     }
     // §13: only attach what the backend actually reported. `scannedBytes`
     // stays absent when unknown rather than being estimated from row counts.
@@ -462,11 +635,41 @@ export class SplunkMCPProvider implements SplunkProvider {
     }
     return [...byKey.values()].slice(0, this.#maxSourcetypes)
   }
+}
 
-  #windowStart(): string {
-    return new Date(
-      this.#now().getTime() - this.#discoveryLookbackSeconds * 1000,
-    ).toISOString()
+/**
+ * The cost bound discovery resolves under: the ceiling, and nothing else.
+ *
+ * Discovery is metadata, it runs no hunt, and it is not the transport's budget
+ * holder — so there is no `maxLookbackSeconds` for the operator to have set. The
+ * hard limit still applies, because it applies to every window this repository
+ * runs.
+ */
+const DISCOVERY_COST_BOUND: CostBound = { maxLookbackSeconds: MAX_SEARCH_WINDOW_SECONDS }
+
+/**
+ * The transport's status, carried up into the provider's outcome vocabulary.
+ *
+ * ONE-TO-ONE, with no case folded into another. `no-data` stays `no-data` —
+ * never `complete`, and never `insufficient-environment`: an estate that holds
+ * the field but recorded no event carrying it inside this window has answered
+ * the question, and "this window saw nothing" is a different statement from
+ * "this estate cannot answer that". Only a caller holding knowledge the provider
+ * does not (which fields the concept actually requires, and whether the estate
+ * offers them at all) can say the second, which is why
+ * `insufficient-environment` is caller-recorded.
+ */
+function outcomeOf(status: ExecutionMeta["status"]): SearchOutcome {
+  switch (status) {
+    case "complete":
+    case "no-data":
+    case "partial":
+    case "search-failed":
+      return status
+    default:
+      // Absent or unrecognized. NOT `complete` — that was defect D8, where a
+      // status nobody set read as success.
+      return "unknown"
   }
 }
 
@@ -530,7 +733,12 @@ export function parseExecutionMeta(value: unknown): ExecutionMeta {
   if (typeof raw["status"] === "string") {
     const status = raw["status"]
     meta.status =
-      status === "success" || status === "partial" || status === "failed" ? status : "unknown"
+      status === "complete" ||
+      status === "no-data" ||
+      status === "partial" ||
+      status === "search-failed"
+        ? status
+        : "unknown"
   } else {
     meta.status = "unknown"
   }

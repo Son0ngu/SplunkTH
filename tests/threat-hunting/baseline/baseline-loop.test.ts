@@ -43,6 +43,7 @@ import { FakeSplunkProvider } from "../../../src/threat-hunting/splunk/fake-splu
 import {
   SYNTHETIC_FIELDS,
   SYNTHETIC_INDEXES,
+  SYNTHETIC_ESTATE_WINDOW,
   SYNTHETIC_NOW,
   SYNTHETIC_SOURCETYPES,
 } from "../../../src/threat-hunting/splunk/synthetic-environment.ts"
@@ -53,6 +54,16 @@ const DAY = 24 * 60 * 60
 
 function syntheticEnvironment(): SplunkEnvironmentProfile {
   return {
+    // TW-01: the estate's own time DOMAIN, which the production profile builders
+    // copy off the provider (`estateWindowField`). Without it the profiler anchors
+    // its window to the wall clock, which for this synthetic estate lands a month
+    // past its last event — so the fake answers `no-data` honestly, the ranker
+    // returns no outliers, and every assertion below fails for a reason that has
+    // nothing to do with the loop under test.
+    estateWindow: {
+      earliest: SYNTHETIC_ESTATE_WINDOW.earliest,
+      latest: SYNTHETIC_ESTATE_WINDOW.latest,
+    },
     indexes: SYNTHETIC_INDEXES.map((index) => ({
       name: index.name,
       eventCount: index.eventCount,

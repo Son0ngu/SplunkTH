@@ -404,6 +404,38 @@ anticipate, both discovered while implementing it:
   the same interval as a lookback. The tempting alternative, loosening the guard
   to accept absolute bounds, would weaken the bound protecting the whole
   pipeline; it was refused.
+
+  > **AMENDED by TW-01 — the ruling above is superseded, and the reason matters.**
+  >
+  > It was sound as written and it is no longer affordable. The refusal above
+  > assumed the two representations were interchangeable: a lookback of *w* seconds
+  > and a closed absolute pair describe the same interval. They do not, because
+  > Splunk resolves a relative modifier against **its own** `now`, not against the
+  > estate's. `rebindWindow` emitted `earliest=-<w>s` **alone**, so a backtest
+  > proposed over `[earliest, latest)` executed over `[now − w, now)` — a
+  > *different period*, drifting with the clock, while the recorded window
+  > described the one that was asked for. On BOTSv1 (2016 data, a 2026 clock) the
+  > two are about ten years apart, and the difference shows up as an empty search.
+  >
+  > So the guard now accepts **closed absolute pairs**, and the argument for it is
+  > narrower than "absolute is fine": an *open* absolute bound — `earliest="0"`
+  > with no `latest` — is exactly the unbounded reach the original ruling was
+  > protecting against, and it is still DENIED. A *closed* pair is strictly **more**
+  > information than a lookback. There is also no alternative: Splunk's relative
+  > modifiers are always anchored to Splunk's `now`, so a window in a past estate
+  > requires two absolute instants. The relative-pair alternative
+  > (`earliest=-3701d latest=-3700d`) was rejected because its offsets must be
+  > recomputed against the wall clock on every run, so the executed SPL would
+  > differ day to day — and a moving window makes counts irreproducible
+  > (`LIVE-01-LIVE-READINESS.md`).
+  >
+  > Every generated search is now rendered as an **absolute epoch pair** from one
+  > resolved `SearchWindow`, `now` is read in exactly one function and never
+  > written into SPL, and the guard checks that the text and the typed window are
+  > **equal** rather than re-deriving a relative form. The bound is not weaker; it
+  > is now enforceable, which it was not when the executed interval could not be
+  > stated. See [docs/threat-hunting/QUERY-PIPELINE.md](threat-hunting/QUERY-PIPELINE.md),
+  > *The time contract, and the 7-day ceiling*.
 - **`BacktestResult.evaluable`** distinguishes "this rule was not tested" from
   "this rule did not fire". A refused or failed search reports `firings: 0` with
   `evaluable: false`, because "the rule did not fire in the backtest" is the most

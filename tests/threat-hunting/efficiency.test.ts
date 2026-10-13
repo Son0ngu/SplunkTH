@@ -40,6 +40,7 @@ import { TelemetryMapper } from "../../src/threat-hunting/planning/telemetry-map
 import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
 import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
 import { guardedSearch } from "../../src/threat-hunting/splunk/splunk-provider.ts"
+import { searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
 import { derived, live } from "../../src/threat-hunting/types/provenance.ts"
 import type { QueryBudget, QueryIntent, SPLCandidate } from "../../src/threat-hunting/types/query.ts"
 import type {
@@ -66,6 +67,19 @@ const BUDGET: QueryBudget = {
 
 const DAY = 24 * 60 * 60
 
+/**
+ * TW-01: a window for the hand-built fixtures in this file.
+ *
+ * `SPLCandidate.window` is REQUIRED now, and the FakeSplunkProvider reads it to
+ * decide whether a search has any data at all — `#within` intersects it with the
+ * synthetic estate (2026-08-02..2026-09-01). So this is not a placeholder: the
+ * reducer cases (G) return rows only because the window lies inside that month.
+ * It is seven days — the hard ceiling — and its `latest` is exactly the estate's
+ * present, because both are facts the fixtures must state rather than inherit
+ * from the machine's clock.
+ */
+const WINDOW = searchWindow("2026-08-25T00:00:00.000Z", "2026-09-01T00:00:00.000Z")
+
 function intent(overrides: Partial<QueryIntent> = {}): QueryIntent {
   return {
     id: "intent-test",
@@ -88,6 +102,9 @@ function candidate(spl: string, overrides: Partial<SPLCandidate> = {}): SPLCandi
     id: "candidate-test",
     intentId: "intent-test",
     spl,
+    // Required since TW-01. The guard reads `intent.window`, not this, on these
+    // fixtures — but the type will not let a candidate be built without one.
+    window: WINDOW,
     appliedGuidelines: [],
     usesDataModel: false,
     rationale: ["test fixture"],
@@ -463,15 +480,16 @@ describe("§26 G — the reducer bounds what reaches the model", () => {
     const splunk = new FakeSplunkProvider()
     const raw = await splunk.runAggregateSearch(
       guardedSearch(
-        "search index=endpoint sourcetype=acme:process earliest=-30d | stats count by host_name, user_name",
+        "search index=endpoint sourcetype=acme:process earliest=-7d | stats count by host_name, user_name",
         tight,
         allow(),
+        WINDOW,
       ),
     )
     const reduced = new ResultReducer().reduceAggregate(raw, tight, {
       queryId: "q",
       hypothesisId: "h",
-      lookbackSeconds: 30 * DAY,
+      lookbackSeconds: 7 * DAY,
     })
 
     assert.ok(
@@ -491,15 +509,16 @@ describe("§26 G — the reducer bounds what reaches the model", () => {
     const splunk = new FakeSplunkProvider()
     const raw = await splunk.runAggregateSearch(
       guardedSearch(
-        "search index=endpoint sourcetype=acme:process earliest=-30d | stats count by host_name, user_name",
+        "search index=endpoint sourcetype=acme:process earliest=-7d | stats count by host_name, user_name",
         tight,
         allow(),
+        WINDOW,
       ),
     )
     const reduced = new ResultReducer().reduceAggregate(raw, tight, {
       queryId: "q",
       hypothesisId: "h",
-      lookbackSeconds: 30 * DAY,
+      lookbackSeconds: 7 * DAY,
     })
 
     assert.ok(
@@ -521,15 +540,16 @@ describe("§26 G — the reducer bounds what reaches the model", () => {
     const splunk = new FakeSplunkProvider()
     const raw = await splunk.runEvidenceSearch(
       guardedSearch(
-        "search index=endpoint sourcetype=acme:process earliest=-30d | fields process_command_line | head 10",
+        "search index=endpoint sourcetype=acme:process earliest=-7d | fields process_command_line | head 10",
         BUDGET,
         allow(),
+        WINDOW,
       ),
     )
     const reduced = new ResultReducer().reduceEvidence(raw, BUDGET, {
       queryId: "q",
       hypothesisId: "h",
-      lookbackSeconds: 30 * DAY,
+      lookbackSeconds: 7 * DAY,
     })
     assert.ok(reduced.representativeSamples.length <= BUDGET.maxEvidenceSamples)
     // The reducer's samples are what the model sees; the raw events are not.

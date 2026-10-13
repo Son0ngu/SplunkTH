@@ -43,7 +43,7 @@
  * cannot name one.
  */
 
-import type { GuardDecision, QueryBudget } from "../../types/query.ts"
+import type { GuardDecision, QueryBudget, SearchWindow } from "../../types/query.ts"
 
 /**
  * The bounds a live query may run under (§5).
@@ -63,8 +63,24 @@ export interface QueryBounds {
    */
   allowAllIndexes: boolean
   /** Absolute lookback ceiling in seconds. */
+  /**
+   * TW-01: the INTERVAL this query runs over — two instants, not a reach.
+   *
+   * `maxLookbackSeconds` above says how much history the harness will pay to
+   * look at; this says WHICH history, which is a different question and the one
+   * that was unanswered before TW-01. It travels as epoch seconds in the job
+   * parameters, so a reader of the ledger can compare the recorded window with
+   * the executed one and find them equal.
+   */
+  window: SearchWindow
+  /**
+   * Kept as the budget's stated reach. The window above is authoritative for
+   * what runs; this is what the operator said they would pay, and a reader who
+   * wants to know whether a search was expensive needs both.
+   */
   maxLookbackSeconds: number
 }
+
 
 /**
  * A query that has been through the guard AND had its bounds derived from the
@@ -84,6 +100,14 @@ export interface BoundedQuery {
   /** SPL after any guard rewrite. This is what executes. */
   readonly spl: string
   readonly bounds: QueryBounds
+  /**
+   * TW-01: the interval this query runs over, resolved before the query was
+   * minted. It is the SAME value `bounds.window` carries, and it is reachable
+   * here so the transport can send it as job parameters without reaching into
+   * `bounds` — and so a reader of the ledger sees the window and the SPL's own
+   * time terms described by one object.
+   */
+  readonly window: SearchWindow
   /** The guard's verdict, retained for the ledger (§14). */
   readonly guardStatus: "ALLOW" | "REWRITE_REQUIRED"
   /** The intent this came from, for execution metadata correlation (§13). */
@@ -110,6 +134,11 @@ export class UnguardedQueryError extends Error {
  * `"ALLOW"` with no evaluation behind it and the claim was an aspiration. Taking
  * the decision makes it a fact: a DENY throws here rather than being expressible,
  * and there is no spelling of this call that skips the guard.
+ *
+ * TW-01: the window rides in on `bounds` rather than as a fifth parameter,
+ * because `QueryBounds.window` is required — so there is no spelling of this
+ * call that omits the interval either. The returned query copies it to its own
+ * field so the transport reads the interval without descending into `bounds`.
  */
 export function boundedQuery(
   spl: string,
@@ -126,18 +155,20 @@ export function boundedQuery(
   if (spl.trim().length === 0) {
     throw new UnguardedQueryError(`refusing to construct an executable query with empty SPL (intent ${intentId})`)
   }
-  return { spl, bounds, guardStatus: decision.status, intentId }
+  return { spl, bounds, window: bounds.window, guardStatus: decision.status, intentId }
 }
 
 /** Bounds derived from the harness budget. The one place the mapping lives. */
-export function boundsFromBudget(budget: QueryBudget): QueryBounds {
+export function boundsFromBudget(budget: QueryBudget, window: SearchWindow): QueryBounds {
   return {
     maxRows: budget.maxResultRows,
     maxEvents: Math.min(budget.maxRawEvents, budget.maxEvidenceSamples),
     allowAllIndexes: budget.allowAllIndexes,
+    window,
     maxLookbackSeconds: budget.maxLookbackSeconds,
   }
 }
+
 
 /**
  * One row of a bounded query result, as the transport reports it.
@@ -181,8 +212,29 @@ export interface ExecutionMeta {
   scannedBytes?: number
   /** Wall time the backend reported. */
   elapsedMs?: number
-  /** Backend search status, normalized. `"unknown"` when not reported. */
-  status?: "success" | "partial" | "failed" | "unknown"
+  /**
+   * What the backend says happened (TW-01, defect D8).
+   *
+   * FIVE OUTCOMES, AND `complete` NAMED SEPARATELY FROM `no-data` IS THE WHOLE
+   * POINT. This used to be the literal `"success"` at the one place that set it,
+   * so a search that ran and matched nothing, a search whose response was never
+   * a search result, and a search that genuinely returned rows all arrived
+   * downstream as the same word — and §28's rule that blindness is not emptiness
+   * had nothing to read. `"success"` is deliberately NOT a member: it was the
+   * value that meant "we did not check".
+   *
+   *   - `complete`  — ran over this window and returned rows.
+   *   - `no-data`   — ran over this window and matched nothing.
+   *   - `partial`   — ran, results truncated or incomplete.
+   *   - `search-failed` — never completed. Never reported as `no-data`.
+   *   - `unknown`   — the transport cannot say. NOT a synonym for success.
+   *
+   * The transport only ever produces the last four from evidence; `search-failed`
+   * is what a caller records when it catches a failed call, which is why it must
+   * be nameable here even though a transport failure is a throw rather than a
+   * return value.
+   */
+  status?: "complete" | "no-data" | "partial" | "search-failed" | "unknown"
   /** Backend warnings. Never event content. */
   warnings?: readonly string[]
 }
@@ -206,8 +258,16 @@ export interface SplunkMCPTransport {
   /** §7: indexes that exist. */
   listIndexes(): Promise<readonly RawIndex[]>
 
-  /** §8: sourcetypes present within an EXPLICIT index scope and time window. */
-  listSourcetypes(index: string, overSeconds: number): Promise<readonly RawSourcetype[]>
+  /**
+   * §8: sourcetypes present within an EXPLICIT index scope and time window.
+   *
+   * TW-01: the second parameter is a resolved `SearchWindow`, not a reach in
+   * seconds. A reach has to be anchored somewhere, and the only anchor a number
+   * can supply is wall-clock present — which is how this call came to search
+   * 2026 for a 2016 estate and report `[]`. Two instants leave nothing to
+   * anchor, so the ambiguity is not expressible at this boundary.
+   */
+  listSourcetypes(index: string, window: SearchWindow): Promise<readonly RawSourcetype[]>
 
   /**
    * §9: field metadata for one sourcetype, from a cheap aggregation rather than
@@ -219,7 +279,7 @@ export interface SplunkMCPTransport {
   profileFields(
     index: string,
     sourcetype: string,
-    overSeconds: number,
+    window: SearchWindow,
     fields: readonly string[],
   ): Promise<readonly RawFieldProfile[]>
 

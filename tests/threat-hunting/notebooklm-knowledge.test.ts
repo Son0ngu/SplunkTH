@@ -39,6 +39,7 @@ import { TRANSIENT_STATUSES } from "../../src/threat-hunting/knowledge/notebookl
 import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
 import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
 import type { KnowledgeOperation } from "../../src/threat-hunting/knowledge/notebooklm/transport.ts"
+import { searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 import { derived } from "../../src/threat-hunting/types/provenance.ts"
 
@@ -678,6 +679,10 @@ describe("§19 — a narrative recommendation cannot reach the execution path", 
         id: "cand-adversarial",
         intentId: "intent-x",
         spl: "index=* earliest=-90d | transaction host maxspan=1h | stats count by user_name",
+        // TW-01 makes `window` REQUIRED. The intent below states no window, so
+        // the guard reads the SPL's own `earliest=-90d` (the foreign-SPL path)
+        // and refuses it for the 90-day reach regardless of this value.
+        window: searchWindow("2026-08-25T00:00:00.000Z", "2026-09-01T00:00:00.000Z"),
         usesDataModel: false,
         appliedGuidelines: [],
         rationale: ["derived from a knowledge document"],

@@ -53,6 +53,7 @@ import {
 import { BacktestEngine } from "../../src/threat-hunting/detection/backtest-engine.ts"
 import { buildProposal, ProposalRefusedError, type AdmissibleValidation } from "../../src/threat-hunting/detection/detection-proposal.ts"
 import { MIN_GROUPBY_COVERAGE } from "../../src/threat-hunting/planning/telemetry-mapper.ts"
+import { renderWindow, searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
 import { ReconciliationEngine } from "../../src/threat-hunting/reconciliation/engine.ts"
 import { knowledge } from "../../src/threat-hunting/types/provenance.ts"
 import type { DetectionCandidate } from "../../src/threat-hunting/types/detection.ts"
@@ -72,6 +73,30 @@ const SCENARIO: ThreatInput = {
   ].join(" "),
 }
 
+/**
+ * A backtest window for the execution fixtures, and its resolved `SearchWindow`.
+ *
+ * SEVEN DAYS, not fourteen. TW-01 makes the seven-day interval a HARD CEILING
+ * enforced by `QueryGuard` as a DENY, and the backtest adapter now carries the
+ * resolved window onto both the candidate AND the intent, so the guard sees it.
+ * The fixtures used to name fourteen-day windows (`2025-01-01..2025-01-15`);
+ * under the ceiling those are refused outright, which would make every
+ * "the backtest executed its search" assertion vacuous. The window is anchored
+ * to fixed literals so the fixture is deterministic, and `latest` is exactly
+ * `earliest + 7d` so the interval is legal rather than merely small.
+ */
+const BACKTEST_WINDOW = backtestWindow("2025-01-01T00:00:00.000Z", "2025-01-08T00:00:00.000Z", true)
+
+/**
+ * A window for the hand-built `SPLCandidate` fixtures in the guard comparisons.
+ *
+ * `SPLCandidate.window` is REQUIRED since TW-01. These fixtures feed
+ * `intentFor`, which states no `window`, so the guard reads the SPL's own bound
+ * (the foreign-SPL path) and this value is never consulted — it exists because
+ * the type will not let a candidate be built without one.
+ */
+const GUARD_WINDOW = searchWindow("2025-01-01T00:00:00.000Z", "2025-01-08T00:00:00.000Z")
+
 function orchestrator(): HuntOrchestrator {
   return new HuntOrchestrator({
     knowledge: new FakeKnowledgeProvider(),
@@ -81,8 +106,7 @@ function orchestrator(): HuntOrchestrator {
 }
 
 /** Drive the real hunt so the candidate under test is one the builder emits. */
-async function realHunt(): Promise<{ hunt: HuntOrchestrator; candidate: DetectionCandidate }> {
-  const hunt = orchestrator()
+async function realHunt(): Promise<{ hunt: HuntOrchestrator; candidate: DetectionCandidate }> {  const hunt = orchestrator()
   const result = await hunt.run(SCENARIO)
   assert.ok(result.detection !== undefined, "the fixture hunt must produce a candidate")
   return { hunt, candidate: result.detection }
@@ -257,7 +281,7 @@ describe("DET-01 §2 — the parser produces inert, faithful data", () => {
     ]) {
       const spl = `search index=endpoint earliest=-7d | ${command.name} host_name`
       const decision = guard.evaluate(
-        { id: "c", intentId: "i", spl, appliedGuidelines: [], usesDataModel: false, rationale: [] },
+        { id: "c", intentId: "i", spl, window: GUARD_WINDOW, appliedGuidelines: [], usesDataModel: false, rationale: [] },
         intentFor(spl),
         DEFAULT_QUERY_BUDGET,
         ENVIRONMENT,
@@ -585,7 +609,7 @@ describe("DET-01 §3 — the validator refuses what cannot be analysed", () => {
 
     for (const spl of cases) {
       const decision = guard.evaluate(
-        { id: "c", intentId: "i", spl, appliedGuidelines: [], usesDataModel: false, rationale: [] },
+        { id: "c", intentId: "i", spl, window: GUARD_WINDOW, appliedGuidelines: [], usesDataModel: false, rationale: [] },
         intentFor(spl),
         DEFAULT_QUERY_BUDGET,
         ENVIRONMENT,
@@ -737,7 +761,7 @@ describe("DET-01 §4 — a backtest may not score the rule on its own answer she
   })
 
   it("cannot be minted without the proof", () => {
-    const window = backtestWindow("2025-01-01T00:00:00.000Z", "2025-01-15T00:00:00.000Z", true)
+    const window = BACKTEST_WINDOW
     assert.deepEqual(Object.keys(window).sort(), ["disjointnessProven", "earliest", "latest"])
     // The literal is the proof: a value carrying `false` is not a
     // `BacktestWindow`, so an unproven window cannot be passed onward and the
@@ -840,7 +864,7 @@ const RECONCILED_ESTATE = new ReconciliationEngine().reconcile({
 // ── 4. BacktestEngine contract ──────────────────────────────────────────────
 
 describe("DET-01 §5 — the backtest executes only searches the orchestrator guarded", () => {
-  const window = backtestWindow("2025-01-01T00:00:00.000Z", "2025-01-15T00:00:00.000Z", true)
+  const window = BACKTEST_WINDOW
 
   it("routes its search through HuntOrchestrator.execute and records the guard status", async () => {
     const { hunt, candidate } = await realHunt()
@@ -868,22 +892,26 @@ describe("DET-01 §5 — the backtest executes only searches the orchestrator gu
     const { hunt, candidate } = await realHunt()
     const splunk = new FakeSplunkProvider()
     const engine = new BacktestEngine({ hunt, splunk, queryBudget: DEFAULT_QUERY_BUDGET, environment: ENVIRONMENT })
-    const distinct = backtestWindow("2024-03-01T00:00:00.000Z", "2024-03-15T00:00:00.000Z", true)
+    // A 7-day window — the hard ceiling, and the proven interval this backtest
+    // runs over. It is re-rendered as an ABSOLUTE EPOCH PAIR (see the assertion
+    // below), which is what TW-01 makes every executed query carry.
+    const distinct = backtestWindow("2024-03-01T00:00:00.000Z", "2024-03-08T00:00:00.000Z", true)
     const ir = parseDetection(candidate)
 
     const result = await engine.run(ir, distinct, planFor(ir, distinct))
 
     assert.ok(splunk.executedSearches.length > 0)
-    // A 31-day window, expressed as the lookback the guard's vocabulary accepts.
-    // The absolute interval travels on the RESULT, where a reviewer reads it.
-    const expectedLookback = Math.round(
-      (Date.parse(distinct.latest) - Date.parse(distinct.earliest)) / 1000,
-    )
+    // The executed search names the proven window as the absolute epoch pair the
+    // adapter renders. It used to assert `earliest=-<width>s` — a relative form
+    // the guard no longer accepts, because `-<width>s` with no `latest` resolves
+    // to `[now-width, now)`, an interval that drifts with the clock and is NOT
+    // the window the disjointness proof covered (D7). Asserting the absolute
+    // pair asserts the interval that actually ran.
+    const provenPair = renderWindow(searchWindow(distinct.earliest, distinct.latest))
     for (const search of splunk.executedSearches) {
-      assert.match(
-        search.spl,
-        new RegExp(`earliest=-${expectedLookback}s\\b`),
-        `the executed search must carry the proven window as a lookback: ${search.spl}`,
+      assert.ok(
+        search.spl.includes(provenPair),
+        `the executed search must carry the proven window as an absolute epoch pair (${provenPair}): ${search.spl}`,
       )
       assert.ok(
         !search.spl.includes(candidate.spl),
@@ -1268,7 +1296,7 @@ describe("DET-01 Phase C — the compiler holds no budget and mints no SPL", () 
     // own estimate, and the guard says so.
     const ir = parseDetection(syntheticCandidate("search index=endpoint | fields host_name"))
     const plan = planFor(ir)
-    const window = backtestWindow("2025-01-01T00:00:00.000Z", "2025-01-15T00:00:00.000Z", true)
+    const window = BACKTEST_WINDOW
     const bounded = planFor(ir, window)
     const adapted = backtestQueryAdapter(bounded, ir, window)
     assert.ok(adapted !== undefined, "a plan against a reconciled estate must adapt")
@@ -1328,7 +1356,7 @@ describe("DET-01 Phase C — the compiler holds no budget and mints no SPL", () 
 describe("DET-01 Phase C — the adapter is a substitution seam, not a second SPL generator", () => {
   it("keeps the rule's own text and changes only the time bound and the names", () => {
     const ir = parseDetection(syntheticCandidate("search index=endpoint process_name=\"pwsh\" | fields host_name"))
-    const window = backtestWindow("2025-01-01T00:00:00.000Z", "2025-01-15T00:00:00.000Z", true)
+    const window = BACKTEST_WINDOW
     const plan = planFor(ir, window)
     const adapted = backtestQueryAdapter(plan, ir, window)
 
@@ -1384,7 +1412,7 @@ describe("DET-01 Phase C — the adapter is a substitution seam, not a second SP
     const ir = parseDetection(
       syntheticCandidate('search index=endpoint process_name="pwsh" process_command_line="*IEX*" | fields host_name'),
     )
-    const window = backtestWindow("2025-01-01T00:00:00.000Z", "2025-01-15T00:00:00.000Z", true)
+    const window = BACKTEST_WINDOW
     const plan = new DetectionCompiler().compile({
       ir,
       reconciled: renamed,
@@ -1409,7 +1437,7 @@ describe("DET-01 Phase C — the adapter is a substitution seam, not a second SP
 
   it("refuses rather than guessing when the plan cannot be expressed", () => {
     const ir = parseDetection(syntheticCandidate("search index=nowhere | fields host_name"))
-    const window = backtestWindow("2025-01-01T00:00:00.000Z", "2025-01-15T00:00:00.000Z", true)
+    const window = BACKTEST_WINDOW
     const plan = planFor(ir, window)
 
     assert.equal(plan.datasource.expressible, false)
@@ -1451,7 +1479,7 @@ describe("DET-01 Phase C — the adapter is a substitution seam, not a second SP
         'search index=endpoint process_command_line="*IEX*" | fields process_command_line | search process_name="process_command_line"',
       ),
     )
-    const window = backtestWindow("2025-01-01T00:00:00.000Z", "2025-01-15T00:00:00.000Z", true)
+    const window = BACKTEST_WINDOW
     const plan = new DetectionCompiler().compile({
       ir,
       reconciled: renamed,

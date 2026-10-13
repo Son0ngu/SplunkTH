@@ -115,7 +115,7 @@ export interface BaselineOutlier extends EntityProfile {
 /**
  * How the run ended.
  *
- * Four members, and the two that look similar are the ones worth keeping apart:
+ * Five members, and the ones that look similar are the ones worth keeping apart:
  *
  *   `no-data`                  — the search ran and the estate had nothing to
  *                                say. A genuine negative.
@@ -124,12 +124,24 @@ export interface BaselineOutlier extends EntityProfile {
  *   `refused`                  — the guard denied the query, so nothing ran.
  *                                Distinct from both: the estate was never asked.
  *   `profiled`                 — the search ran and returned rows.
+ *   `unverified`               — TW-01: the search returned nothing AND the
+ *                                transport could not account for the run. It is
+ *                                the one case where "no rows" may not be read as
+ *                                "no data", and it needed its own member because
+ *                                every other one asserts something we do not
+ *                                know: `no-data` asserts the window was searched,
+ *                                `refused` asserts nobody asked, and
+ *                                `insufficient-environment` asserts the estate
+ *                                lacked something. Folding this into any of them
+ *                                would be a confident statement built from an
+ *                                unreadable response.
  */
 export type BaselineStatus =
   | "profiled"
   | "no-data"
   | "refused"
   | "insufficient-environment"
+  | "unverified"
 
 /** The result of one baseline run. */
 export interface BaselineRun {

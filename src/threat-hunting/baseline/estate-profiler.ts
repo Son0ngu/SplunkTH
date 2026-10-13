@@ -221,7 +221,7 @@ export class EstateProfiler {
     // ── execute ─────────────────────────────────────────────────────────────
     let result: AggregateSearchResult
     try {
-      result = await this.#provider.runAggregateSearch(guardedSearch(spl, budget, decision))
+      result = await this.#provider.runAggregateSearch(guardedSearch(spl, budget, decision, candidate.window))
     } catch (error) {
       // Blindness, NOT emptiness. A provider that cannot be reached is not an
       // estate with nothing in it, and collapsing the two would turn an outage
@@ -272,11 +272,20 @@ export class EstateProfiler {
       totals.set(entityName, (totals.get(entityName) ?? 0) + Number(row["count"] ?? 0))
     }
 
+    // TW-01/TW-05: what the TRANSPORT says the run did decides what an empty row
+    // set means. This profiler used to derive the status from the row count
+    // alone, so a run the transport reported as `partial`, or could not account
+    // for at all, produced `no-data` — which the doc for that status defines as
+    // "the search ran and the estate had nothing to say". An unreadable response
+    // is not the estate being quiet.
+    const outcome = result.meta.outcome
+    const accountedFor = outcome === "complete" || outcome === "no-data"
     if (result.rows.length === 0) {
       warnings.push({
         code: "no-rows",
-        message:
-          "the profile search returned no rows. This is a genuine negative for the searched window and scope, not a reduction artefact.",
+        message: accountedFor
+          ? "the profile search returned no rows. This is a genuine negative for the searched window and scope, not a reduction artefact."
+          : `the profile search returned no rows AND reported \`${outcome}\` rather than completing, so this is not the estate being quiet — the run could not be accounted for.`,
       })
     }
     if (result.meta.returnedRows > result.rows.length) {
@@ -290,7 +299,14 @@ export class EstateProfiler {
     warnings.push(...ranking.warnings)
 
     const outliers = stampFields(ranking.outliers, request.entityField, request.valueField)
-    const status: BaselineStatus = result.rows.length === 0 ? "no-data" : "profiled"
+    const status: BaselineStatus =
+      result.rows.length > 0
+        ? "profiled"
+        : outcome === "insufficient-environment"
+          ? "insufficient-environment"
+          : accountedFor
+            ? "no-data"
+            : "unverified"
 
     return {
       id: runId,
@@ -461,6 +477,13 @@ function reasonFor(
     return (
       `no ${request.sourcetype} events matched the window, so there is no repertoire to compare. ` +
       "This is a result about the window and the scope, not about the estate."
+    )
+  }
+  if (status === "unverified") {
+    return (
+      `the run returned no rows and did not report completing, so nothing is claimed about ` +
+      `\`${request.sourcetype}\` in this window. "The estate is quiet here" and "we could not account ` +
+      `for the run" are opposite findings, and only the first one is a baseline.`
     )
   }
   if (entities < 2) {

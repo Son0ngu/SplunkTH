@@ -33,6 +33,7 @@ import {
 } from "./actions.ts"
 import { isAllowed } from "./allowed-actions.ts"
 import type { AllowedActionInput } from "./allowed-actions.ts"
+import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
 
 /** §10: why an action was refused. Machine-readable so the ledger can group. */
 export type ViolationCode =
@@ -72,8 +73,26 @@ export type ValidationResult =
  * controller. What this catches is a planner asking for `-9999999999s` or a
  * million samples — a request that is not a policy violation but is evidence
  * that the payload is wrong.
+ *
+ * TW-01: THE CEILING IS NOW `MAX_SEARCH_WINDOW_SECONDS`, and it was 400 days.
+ *
+ * That was a real inconsistency rather than a loose sanity bound: 400 days is
+ * 57× the hard limit, so this validator ADMITTED requests the guard would then
+ * DENY. A planner's action would pass validation, be executed as far as the
+ * guard, and fail there — and the two components' disagreement about what is
+ * requestable is exactly the sort of gap that gets resolved later by weakening
+ * whichever one complains first. Naming the same constant in both places is what
+ * closes it: a request wider than the ceiling is now refused where actions are
+ * validated, with a message that says the ceiling rather than a number nobody
+ * could have derived.
+ *
+ * It stays a SANITY bound in kind — a planner that asks for 400 days is still
+ * telling us its payload is wrong, not merely asking for something illegal — and
+ * it is deliberately still not the budget: `min(QueryBudget.maxLookbackSeconds,
+ * MAX_SEARCH_WINDOW_SECONDS)` remains the effective bound at execution, so an
+ * operator who spends less still spends less.
  */
-export const MAX_REQUESTED_TIME_RANGE_SECONDS = 400 * 24 * 60 * 60
+export const MAX_REQUESTED_TIME_RANGE_SECONDS = MAX_SEARCH_WINDOW_SECONDS
 export const MIN_REQUESTED_TIME_RANGE_SECONDS = 60
 export const MAX_REQUESTED_SAMPLES = 10_000
 
@@ -443,7 +462,8 @@ function validateTimeRange(value: unknown, violations: Violation[]): void {
       field: "desiredTimeRangeSeconds",
       message:
         `requested ${value}s, above the ${MAX_REQUESTED_TIME_RANGE_SECONDS}s sanity ceiling. The effective bound is ` +
-        `min(QueryBudget.maxLookbackSeconds, planningBoundSeconds) regardless (§11).`,
+        `min(QueryBudget.maxLookbackSeconds, MAX_SEARCH_WINDOW_SECONDS) regardless (§11), and no caller, budget or ` +
+        `configuration may raise it.`,
     })
   }
 }

@@ -38,6 +38,7 @@
 import type { RegisteredTool } from "../types/tools.ts"
 import type { KnowledgeProvider } from "../threat-hunting/knowledge/knowledge-provider.ts"
 import type { SplunkProvider } from "../threat-hunting/splunk/splunk-provider.ts"
+import { estateWindowField } from "../threat-hunting/planning/search-window.ts"
 import type {
   FieldProfile,
   SplunkEnvironmentProfile,
@@ -115,6 +116,12 @@ async function profileEnvironment(
     sourcetypes,
     fields,
     dataModels,
+    // TW-01: the provider's declared domain, so a tool-invoked search resolves
+    // its window against this estate's present rather than the wall clock. The
+    // offline provider declares the synthetic estate's domain; a provider that
+    // declares none leaves the field ABSENT, which means "the present is the
+    // wall clock" — a different statement from an empty domain.
+    ...estateWindowField(splunk),
     guidelines,
     // Reconciliation is a hunt-time record (§10) and a tool surface has no hunt
     // to attach it to. Empty is the honest value; it is not "no conflicts found".

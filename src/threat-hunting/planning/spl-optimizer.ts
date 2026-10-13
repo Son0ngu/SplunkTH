@@ -33,8 +33,27 @@
  */
 
 import type { TelemetryMapping, SplunkEnvironmentProfile, SearchGuideline } from "../types/telemetry.ts"
-import type { QueryIntent, SPLCandidate } from "../types/query.ts"
+import type { QueryIntent, SPLCandidate, SearchWindow } from "../types/query.ts"
 import type { ReconciledEnvironment } from "../reconciliation/types.ts"
+import {
+  MAX_SEARCH_WINDOW_SECONDS,
+  isRefusal,
+  renderWindow,
+  windowForIntent,
+  type CostBound,
+} from "./search-window.ts"
+
+/**
+ * The bound a GENERATED window is clamped to: the ceiling, alone.
+ *
+ * The optimizer holds no `QueryBudget` — the budget belongs to whoever executes
+ * — so it cannot apply the operator's cost limit here. That is deliberate rather
+ * than convenient: the ceiling is a POLICY (no window may exceed 7 days, whatever
+ * anyone asked) and the budget is a COST instruction, and the guard is where an
+ * over-budget window is refused. Clamping to the ceiling here means the pipeline
+ * never even states a window the hard limit forbids.
+ */
+const CEILING_ONLY: CostBound = { maxLookbackSeconds: MAX_SEARCH_WINDOW_SECONDS }
 
 /** §14: concepts for which a `tstats`-capable data model may be considered. */
 const TSTATS_ELIGIBLE_CONCEPTS: readonly string[] = [
@@ -94,15 +113,36 @@ export class SplOptimizer {
       )
     }
 
-    // ── time bound ──────────────────────────────────────────────────────────
-    const lookback = intent.timeRangeSeconds
-    if (lookback === undefined) {
+    // ── time bound, RESOLVED TO TWO INSTANTS (TW-01) ────────────────────────
+    //
+    // This used to read `intent.timeRangeSeconds` and write `earliest=-<n>s`,
+    // which is a REACH with no anchor: Splunk resolves a relative term against
+    // its own clock, so the interval that ran was [now-n, now) and nothing in
+    // the record said which two instants those were. Against BOTSv1 that is the
+    // whole failure — `now` is 2026, the estate ends in 2016, and every search
+    // returned nothing while reporting success.
+    //
+    // The window is resolved HERE, once, against the environment, and it is
+    // carried on the candidate. Everything downstream — the guard's consistency
+    // check, the executed SPL, the recorded metadata, the transport's job
+    // parameters — reads that one value, so they cannot disagree.
+    //
+    // The bound is the CEILING, not a budget: the optimizer holds no budget, and
+    // the budget's own limit is the guard's to enforce as a DENY. Clamping here
+    // is generation, not rewrite — the repository's 30-day default is its stated
+    // intent about how much history is worth hunting, and this is where that
+    // intent becomes a window the pipeline can actually run.
+    const window = windowForIntent(intent, environment, CEILING_ONLY)
+    if (isRefusal(window)) {
       throw new Error(
-        `refusing to optimize intent ${intent.id}: no time bound. §16 denies an unbounded search, and the optimizer will not invent one.`,
+        `refusing to optimize intent ${intent.id}: its time bound cannot be resolved (${window.refusal}). ` +
+          `§16 denies an unbounded search, and the optimizer will not invent a window.`,
       )
     }
     rationale.push(
-      `time range bounded to ${lookback}s because the intent states it; the optimizer never widens a range to improve recall`,
+      `window resolved to [${window.earliest} , ${window.latest}) — ${window.widthSeconds}s, ` +
+        `identical on both ends so the executed interval equals the one recorded; ` +
+        `the optimizer never widens a range to improve recall`,
     )
     if (guideline("bound-time-range") !== undefined) applied.push(guideline("bound-time-range")!.id)
 
@@ -132,8 +172,8 @@ export class SplOptimizer {
     }
 
     const spl = dataModelDecision.useDataModel
-      ? this.#tstatsSpl(intent, mapping, dataModelDecision.modelName as string, lookback)
-      : this.#searchSpl(intent, mapping, lookback, groupBy, requiredFields)
+      ? this.#tstatsSpl(intent, mapping, dataModelDecision.modelName as string, window)
+      : this.#searchSpl(intent, mapping, window, groupBy, requiredFields)
 
     if (groupBy.length > 0) {
       rationale.push(
@@ -157,6 +197,7 @@ export class SplOptimizer {
       intentId: intent.id,
       spl,
       appliedGuidelines: applied,
+      window,
       usesDataModel: dataModelDecision.useDataModel,
       ...(dataModelDecision.useDataModel && dataModelDecision.modelName !== undefined
         ? { dataModel: dataModelDecision.modelName }
@@ -170,7 +211,7 @@ export class SplOptimizer {
   #searchSpl(
     intent: QueryIntent,
     mapping: TelemetryMapping,
-    lookback: number,
+    window: SearchWindow,
     groupBy: readonly string[],
     requiredFields: readonly string[],
   ): string {
@@ -184,7 +225,7 @@ export class SplOptimizer {
     // silently returned nothing and read as a negative finding.
     for (const clause of entityClauses(intent.entities)) terms.push(clause)
 
-    terms.push(`earliest=-${lookback}s`)
+    terms.push(renderWindow(window))
     const head = `search ${terms.join(" ")}`
 
     if (intent.stage === "EVIDENCE" || intent.stage === "VALIDATION") {
@@ -202,7 +243,7 @@ export class SplOptimizer {
     intent: QueryIntent,
     mapping: TelemetryMapping,
     model: string,
-    lookback: number,
+    window: SearchWindow,
   ): string {
     // `tstats` reads only accelerated fields, so the projection is explicit and
     // every field came from the model's own list (checked before we get here).
@@ -213,7 +254,7 @@ export class SplOptimizer {
       `index=${mapping.index}`,
       `nodata=t`,
       `summariesonly=t`,
-      `earliest=-${lookback}s`,
+      renderWindow(window),
     ]
     if (where !== undefined && where.length > 0) terms.push(`(${where})`)
     const head = `| tstats count from datamodel=${model} where ${terms.join(" ")}`

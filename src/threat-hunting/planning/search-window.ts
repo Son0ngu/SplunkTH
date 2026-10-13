@@ -227,6 +227,35 @@ export function estateAnchor(profile: {
   return latest === undefined ? undefined : normaliseInstant(latest)
 }
 
+/**
+ * The estate domain a PROFILE should carry, given the provider that read it.
+ *
+ * The provider is the component that saw the index extents, so it is the one
+ * that states the domain — and this helper exists because THREE places build a
+ * `SplunkEnvironmentProfile` (the orchestrator, the hunt controller, and the CLI
+ * tool wiring) and each one deciding separately whether to keep the field is
+ * exactly how it gets dropped. The failure is invisible when it happens: a
+ * profile with no domain resolves every window against the wall clock, which is
+ * a search of a period the estate may not occupy, and the result reads as a
+ * quiet estate rather than as a mis-anchored one. That is the defect TW-01
+ * removes, and it would have returned through the profile builder.
+ *
+ * Returns `{}` — the field ABSENT rather than empty — when the provider declares
+ * no domain. Absent means "the present is the wall clock", which is the honest
+ * reading for an estate being searched as it is lived in; an empty object would
+ * be a domain with no bounds.
+ *
+ * Returned as a spreadable partial rather than a value so each site writes
+ * `...estateWindowField(provider)` in one line and cannot forget the guard.
+ */
+export function estateWindowField(provider: {
+  estateWindow?: { readonly earliest: string; readonly latest: string }
+}): { estateWindow?: { earliest: string; latest: string } } {
+  const declared = provider.estateWindow
+  if (declared === undefined) return {}
+  return { estateWindow: { earliest: declared.earliest, latest: declared.latest } }
+}
+
 // ── reading time out of SPL ─────────────────────────────────────────────────
 
 type TimeValue =
@@ -489,8 +518,23 @@ export function resolveWindow(
 export function windowFromLookback(
   requestedSeconds: number,
   estate: { estateWindow?: { readonly earliest: string; readonly latest: string } },
-  budget: QueryBudget,
+  budget: CostBound,
 ): SearchWindow | WindowRefusal {
+  // A reach that is not a positive period is REFUSED rather than floored.
+  // `clampLookbackSeconds` floors at one second, which is the right answer for a
+  // request that is merely tiny — but applying it to zero or a negative reach
+  // would manufacture a one-second search that runs, matches nothing, and reads
+  // as "the rule is quiet". That is the reassuring outcome this module refuses
+  // everywhere else, and the direction of the error is what makes it worth a
+  // branch rather than a comment.
+  if (!Number.isFinite(requestedSeconds) || requestedSeconds <= 0) {
+    return {
+      refusal:
+        `a lookback of ${requestedSeconds}s is not a period, so no window can be built from it; ` +
+        `the alternate reading — a one-second search — runs, matches nothing, and reports the ` +
+        `estate as quiet`,
+    }
+  }
   const anchor = estateAnchor(estate) ?? nowInstant()
   const latestSeconds = epochSecondsOf(anchor)
   if (latestSeconds === undefined) {
@@ -498,6 +542,42 @@ export function windowFromLookback(
   }
   const lookback = clampLookbackSeconds(requestedSeconds, budget)
   return trySearchWindow(isoOf(latestSeconds - lookback), isoOf(latestSeconds))
+}
+
+/**
+ * THE GENERATION-TIME ENTRY POINT: an intent plus an estate becomes a window.
+ *
+ * This is the one function every site that BUILDS a query calls, and it exists
+ * so the four separate decisions it encodes are made once:
+ *
+ *   1. `intent.window` WINS when the caller stated an interval outright. A
+ *      caller who named two instants meant those two instants.
+ *   2. Otherwise the intent's `timeRangeSeconds` is a REACH, and a reach needs
+ *      an anchor — `windowFromLookback` supplies the estate's, falling back to
+ *      the wall clock only when no domain is configured.
+ *   3. `clampLookbackSeconds` reduces a reach wider than the ceiling BEFORE a
+ *      `SearchWindow` exists. This is generation, not rewrite: the repository's
+ *      30-day defaults are its stated intent about how much history is worth
+ *      hunting, and clamping here means the pipeline never states a window it
+ *      cannot run — so those constants stay exactly as they are.
+ *   4. A failure is a REFUSAL, returned rather than thrown, so each caller
+ *      reports it in its own vocabulary (`estate-profiler` has a `refused`
+ *      status; the hunt controller has an action outcome).
+ */
+export function windowForIntent(
+  intent: { readonly window?: SearchWindow; readonly timeRangeSeconds?: number },
+  estate: { estateWindow?: { readonly earliest: string; readonly latest: string } },
+  budget: CostBound,
+): SearchWindow | WindowRefusal {
+  if (intent.window !== undefined) return intent.window
+  // An intent that states NO reach and no window is one nobody bounded. §16
+  // refuses it, and the refusal is stated here rather than manufactured as some
+  // default number of days — a default would be the pipeline choosing a period
+  // on the operator's behalf and then reporting it as though they had.
+  if (intent.timeRangeSeconds === undefined) {
+    return { refusal: "the intent states neither a window nor a lookback, so it is unbounded" }
+  }
+  return windowFromLookback(intent.timeRangeSeconds, estate, budget)
 }
 
 /**
@@ -533,8 +613,19 @@ export function extractLookbackSeconds(spl: string): number | undefined {
  * A smaller `maxLookbackSeconds` still binds — the operator may spend less than
  * the ceiling allows, and this is the function that says so in one place rather
  * than at each call site.
+ *
+ * STRUCTURALLY TYPED, and the reason is worth stating: a caller that needs to
+ * clamp a GENERATED window is not always holding a `QueryBudget`. The MCP
+ * provider composes its own discovery queries and holds no budget at all — the
+ * budget lives in the transport, which is the component that executes. Requiring
+ * a whole `QueryBudget` there would mean fabricating row caps and a raw-evidence
+ * flag that nothing reads, and a fabricated budget is exactly the kind of value
+ * that later gets read. `QueryBudget` satisfies this shape, so every existing
+ * caller is unchanged.
  */
-export function effectiveMaxSeconds(budget: QueryBudget): number {
+export type CostBound = { readonly maxLookbackSeconds: number }
+
+export function effectiveMaxSeconds(budget: CostBound): number {
   return Math.min(MAX_SEARCH_WINDOW_SECONDS, budget.maxLookbackSeconds)
 }
 
@@ -549,8 +640,12 @@ export function effectiveMaxSeconds(budget: QueryBudget): number {
  * Floors at 1 second rather than 0: a zero-width window matches nothing by
  * construction, so silently producing one would turn "you asked for too much"
  * into "there is no data here".
+ *
+ * A reach at or below zero does NOT reach this function — `windowFromLookback`
+ * refuses it first, because one second is as empty as zero and is harder to
+ * notice.
  */
-export function clampLookbackSeconds(requested: number, budget: QueryBudget): number {
+export function clampLookbackSeconds(requested: number, budget: CostBound): number {
   const ceiling = effectiveMaxSeconds(budget)
   if (!Number.isFinite(requested)) return ceiling
   return Math.max(1, Math.min(Math.floor(requested), ceiling))
@@ -575,6 +670,29 @@ export function renderWindow(window: SearchWindow): string {
 }
 
 // ── relations between windows ───────────────────────────────────────────────
+
+/**
+ * Whether two windows are the SAME interval.
+ *
+ * Compared on instants rather than on the strings, so a `+0000` spelling and a
+ * `Z` spelling of one moment are equal — the two arrive from different places
+ * (`list_indexes` emits the first, `isoOf` the second) and a comparison that
+ * called them different would report a consistency failure that is not one.
+ *
+ * This is the check the guard makes between the window an intent states and the
+ * window its SPL renders. Equality is the whole point of rendering an absolute
+ * pair: a relative form would have to be re-resolved and hoped to land on the
+ * same second, while two epoch integers either match or do not.
+ */
+export function sameWindow(a: SearchWindow, b: SearchWindow): boolean {
+  const aFrom = epochSecondsOf(a.earliest)
+  const aTo = epochSecondsOf(a.latest)
+  const bFrom = epochSecondsOf(b.earliest)
+  const bTo = epochSecondsOf(b.latest)
+  if (aFrom === undefined || aTo === undefined) return false
+  if (bFrom === undefined || bTo === undefined) return false
+  return aFrom === bFrom && aTo === bTo
+}
 
 /** Whether `inner` lies entirely within `outer`. Half-open on both ends. */
 export function windowContains(outer: SearchWindow, inner: SearchWindow): boolean {

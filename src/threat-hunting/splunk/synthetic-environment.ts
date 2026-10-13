@@ -35,6 +35,32 @@ export const SYNTHETIC_SOURCE_ID = "SPLUNK-DOCS" as const
 export const SYNTHETIC_LIVE_ID = "fake-splunk" as const
 export const SYNTHETIC_NOW = "2026-09-01T00:00:00.000Z" as const
 
+/**
+ * TW-01: the time DOMAIN the synthetic estate occupies, which is also its
+ * PRESENT — the instant "now" means here.
+ *
+ * This is not decoration. The live BOTSv1 estate ends in August 2016, and the
+ * defect TW-01 removes is a window anchored to wall-clock now being sent there.
+ * The fake has exactly the same shape of problem one level down: its events sit
+ * on 2026-08-28 while the wall clock runs on, so a window resolved against the
+ * real clock drifts out of the synthetic estate a few days after this file was
+ * written — and every offline test would then be asserting against a search that
+ * returned nothing for the honest reason that it was pointed at an empty period.
+ *
+ * Declaring the domain gives the fake its own clock, so the offline path
+ * resolves, anchors and checks a window by the same rules as the live one
+ * instead of by a clock nobody modelled.
+ *
+ * IT IS EXACTLY 30 DAYS ENDING AT `SYNTHETIC_NOW`, because that is what
+ * `discoverIndexes` already reports (`overSeconds: 30 days`) and what the
+ * synthetic event counts are stated over. Widening or narrowing it here would
+ * silently restate the estate's retention.
+ */
+export const SYNTHETIC_ESTATE_WINDOW = {
+  earliest: "2026-08-02T00:00:00.000Z",
+  latest: SYNTHETIC_NOW,
+} as const
+
 /** Indexes the synthetic enterprise has, per the knowledge plane. */
 export const SYNTHETIC_INDEXES = [
   {

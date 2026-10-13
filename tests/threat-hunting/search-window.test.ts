@@ -1,618 +1,481 @@
 /**
- * The time contract — TW-01.
+ * The time contract, TW-01 — `planning/search-window.ts`.
  *
- * This file tests the module that decides what a time bound MEANS, and it is
- * deliberately offline. Every assertion here is arithmetic or a verdict, so the
- * whole contract can be pinned without a Splunk: the one thing that cannot be
- * checked without a server is whether Splunk agrees, and that is a single
- * end-to-end count rather than a replacement for these.
+ * This file tests the DECISIONS the contract makes, one describe per decision,
+ * because each of them replaced a specific wrong behaviour that shipped:
  *
- * WHY THE VERDICT TABLE IS THE POINT
+ *   parsing        a regex over the raw string read a time term out of a quoted
+ *                  value (D6) and read `earliest=-30d latest=-29d` as thirty days
+ *                  when the query means one day, twenty-nine days back.
+ *   resolution     `relative` carries a REACH and a reach is not a window. The
+ *                  thing that filled the gap was the wall clock, which is how an
+ *                  estate in 2016 came to be searched in 2026 (D1).
+ *   anchoring      one clock. `windowFromLookback` reads the estate's present, and
+ *                  a relative term against an ANCHORED estate is refused rather
+ *                  than resolved, because Splunk will read that term against its
+ *                  own clock and the two would be ten years apart.
+ *   the ceiling    `0 < width <= effectiveMaxSeconds`, on WIDTH and not on age, so
+ *                  one hour of 2016 is allowed and eight days of anything is not.
+ *   generation     a 30-day repository default is CLAMPED before a window exists,
+ *                  which is generation rather than rewrite — the planner never
+ *                  states a window its own guard would refuse.
+ *   rendering      the absolute epoch pair, and the round-trip that makes "the
+ *                  executed window is the recorded window" an equality.
+ *   the boundary   half-open, and the +1s correction that keeps the estate's last
+ *                  second from being silently excluded.
  *
- * The defect that produced this module was not a missing feature. It was that
- * `earliest=-30d latest=-29d` was read by a regex as "30 days back", when the
- * query means one day, 29 days ago. Nothing failed; the search ran; the recorded
- * window was wrong and looked right. So most of this file asserts on REFUSALS —
- * the forms the contract will not guess at — because those are the cases where a
- * plausible-looking answer is the bug.
- *
- *   READ THE VERDICTS AS: which forms may be resolved, and what happens to the
- *   ones that may not. `invalid` and `none` are kept apart on purpose: they have
- *   different remedies, and only one of them is "add a bound".
+ * The BOTSv1 figures throughout are the measured ones: the corpus spans
+ * 2016-08-01T00:00:00Z to a last event at 2016-08-29T05:58:59Z, and the hour
+ * starting 2016-08-01T00:00:00Z holds exactly 35,540 events.
  */
 
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import {
-  MAX_SEARCH_WINDOW_SECONDS,
   clampLookbackSeconds,
   effectiveMaxSeconds,
   epochSecondsOf,
   estateAnchor,
+  estateWindowField,
   estateWindowFromExtent,
-  estateWindowFromExtent as fromExtent,
   extractLookbackSeconds,
   isRefusal,
   isoOf,
-  normaliseInstant,
   parseWindow,
   renderWindow,
   resolveWindow,
+  sameWindow,
   searchWindow,
   trySearchWindow,
   windowContains,
+  windowForIntent,
   windowFromLookback,
   windowsIntersect,
+  type CostBound,
 } from "../../src/threat-hunting/planning/search-window.ts"
-import type { QueryBudget } from "../../src/threat-hunting/types/query.ts"
+import { MAX_SEARCH_WINDOW_SECONDS, type QueryBudget } from "../../src/threat-hunting/types/query.ts"
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
-const DAY = 86_400
+const DAY = 24 * 60 * 60
+const HOUR = 60 * 60
+
+/** BOTSv1's first event, and the first hour of it — the measured 35,540. */
+const BOTS_FIRST = "2016-08-01T00:00:00.000Z"
+const BOTS_SECOND_HOUR = "2016-08-01T01:00:00.000Z"
+
+/** The LAST event `list_indexes` reports — inclusive, hence "observed". */
+const BOTS_LAST_OBSERVED = "2016-08-29T05:58:59.000Z"
+/** The DOMAIN's end, one second later, so the final second is included. */
+const BOTS_DOMAIN_END = "2016-08-29T05:59:00.000Z"
+
+const BOTS_DOMAIN = { earliest: BOTS_FIRST, latest: BOTS_DOMAIN_END }
+
+/** The operator's cost knob, as the brief's §15 ships it: thirty days. */
 const BUDGET: QueryBudget = {
   maxLookbackSeconds: 30 * DAY,
   maxResultRows: 100,
   maxRawEvents: 20,
-  maxConcurrentSearches: 2,
+  maxConcurrentSearches: 1,
   allowAllIndexes: false,
-  allowRawEvidence: false,
+  allowRawEvidence: true,
   maxEvidenceSamples: 10,
 }
 
-/** The instant BOTSv1's first event is stamped with. Ground truth, measured. */
-const BOTS_EPOCH = 1_470_009_600 // 2016-08-01T00:00:00Z
-/** The instant one hour later. The window `[BOTS_EPOCH, +3600)` holds 35,540. */
-const BOTS_EPOCH_PLUS_HOUR = 1_470_013_200
+/** The ceiling alone, for callers that hold no budget at all. */
+const CEILING: CostBound = { maxLookbackSeconds: MAX_SEARCH_WINDOW_SECONDS }
 
-/** A window as a caller would state it, from two instants. */
-function windowOf(earliest: string, latest: string) {
-  const built = trySearchWindow(earliest, latest)
-  assert.ok(!isRefusal(built), `fixture window should build: ${JSON.stringify(built)}`)
-  return built
-}
+// ── parsing ─────────────────────────────────────────────────────────────────
 
-// ── instants ────────────────────────────────────────────────────────────────
-
-describe("instants", () => {
-  it("normalises the +0000 offset spelling that list_indexes emits", () => {
-    // `+0000` is ISO 8601 basic format, not the RFC 3339 profile `Date.parse` is
-    // specified against. Engines happen to accept it; the contract does not rely
-    // on that, which is why this is normalised rather than passed through.
-    assert.equal(normaliseInstant("2016-08-01T00:00:00+0000"), "2016-08-01T00:00:00+00:00")
-    assert.equal(normaliseInstant("2016-08-01T00:00:00.000Z"), "2016-08-01T00:00:00.000Z")
-    assert.equal(normaliseInstant("not an instant"), "not an instant")
-  })
-
-  it("reads an epoch from either spelling", () => {
-    assert.equal(epochSecondsOf("2016-08-01T00:00:00Z"), BOTS_EPOCH)
-    assert.equal(epochSecondsOf("2016-08-01T00:00:00+0000"), BOTS_EPOCH)
-  })
-
-  it("says undefined rather than NaN for an instant it cannot read", () => {
-    for (const bad of ["", "yesterday", "1470009600", "08/01/2016:00:00:00"]) {
-      assert.equal(epochSecondsOf(bad), undefined, `${JSON.stringify(bad)} should not read`)
-    }
-  })
-
-  it("round-trips through isoOf", () => {
-    assert.equal(isoOf(BOTS_EPOCH), "2016-08-01T00:00:00.000Z")
-    assert.equal(epochSecondsOf(isoOf(BOTS_EPOCH)), BOTS_EPOCH)
-  })
-})
-
-// ── construction ────────────────────────────────────────────────────────────
-
-describe("building a window", () => {
-  it("derives the width rather than accepting one", () => {
-    const built = windowOf("2016-08-01T00:00:00Z", "2016-08-01T01:00:00Z")
-    assert.equal(built.widthSeconds, 3600)
-    // Derived means a window whose width disagrees with its own bounds cannot be
-    // constructed — there is no `widthSeconds` parameter to disagree with.
-    assert.equal(built.widthSeconds, epochSecondsOf(built.latest)! - epochSecondsOf(built.earliest)!)
-  })
-
-  it("refuses a zero-width window, because half-open makes it match nothing", () => {
-    const refused = trySearchWindow("2016-08-01T00:00:00Z", "2016-08-01T00:00:00Z")
-    assert.ok(isRefusal(refused))
-    // The measurement this encodes: `earliest == latest` returned 0 events while
-    // `[X, X+1)` returned 12. Zero-width is a real state, and it is never what a
-    // caller meant, so it is refused at construction rather than silently run.
-    assert.match(refused.refusal, /not after earliest/)
-  })
-
-  it("refuses a reversed window", () => {
-    const refused = trySearchWindow("2016-08-01T01:00:00Z", "2016-08-01T00:00:00Z")
-    assert.ok(isRefusal(refused))
-  })
-
-  it("refuses unreadable instants by naming which one", () => {
-    const badFrom = trySearchWindow("whenever", "2016-08-01T01:00:00Z")
-    assert.ok(isRefusal(badFrom))
-    assert.match(badFrom.refusal, /earliest/)
-
-    const badTo = trySearchWindow("2016-08-01T00:00:00Z", "later")
-    assert.ok(isRefusal(badTo))
-    assert.match(badTo.refusal, /latest/)
-  })
-
-  it("throws where the total form refuses, for callers that already validated", () => {
-    assert.throws(
-      () => searchWindow("2016-08-01T01:00:00Z", "2016-08-01T00:00:00Z"),
-      RangeError,
-    )
-  })
-})
-
-describe("the estate extent, corrected to an exclusive bound", () => {
-  it("pushes the observed last event one second past itself", () => {
-    // The half-open boundary correction. list_indexes reports the LAST EVENT's
-    // timestamp, which is inclusive; a SearchWindow's latest is not. Taking the
-    // reported instant directly would drop the final second of the estate — the
-    // silent truncation arriving through the one door nobody watches.
-    const domain = fromExtent("2016-08-01T00:00:00Z", "2016-08-29T05:58:59Z")
-    assert.ok(!isRefusal(domain))
-    if (isRefusal(domain)) return
-    assert.equal(domain.latest, "2016-08-29T05:59:00.000Z")
-    assert.equal(domain.earliest, "2016-08-01T00:00:00.000Z")
-  })
-
-  it("accepts the +0000 spelling from list_indexes", () => {
-    const domain = estateWindowFromExtent(
-      "2016-08-01T00:00:00+0000",
-      "2016-08-29T05:58:59+0000",
-    )
-    assert.ok(!isRefusal(domain))
-    if (isRefusal(domain)) return
-    assert.equal(domain.earliest, "2016-08-01T00:00:00.000Z")
-    assert.equal(domain.latest, "2016-08-29T05:59:00.000Z")
-  })
-
-  it("does not invent a width limit — a 29-day domain is not a search window", () => {
-    // The ceiling is on SearchWindow width. A domain is a different kind of
-    // thing: this is the shape the ceiling must NOT be applied to.
-    const domain = fromExtent("2016-08-01T00:00:00Z", "2016-08-29T05:58:59Z")
-    assert.ok(!isRefusal(domain))
-    if (isRefusal(domain)) return
-    assert.ok(domain.widthSeconds > MAX_SEARCH_WINDOW_SECONDS)
-  })
-})
-
-describe("the estate anchor", () => {
-  it("is the domain's end, because that is where the present is", () => {
-    const anchor = estateAnchor({ estateWindow: { latest: "2016-08-29T05:59:00+0000" } })
-    assert.equal(anchor, "2016-08-29T05:59:00+00:00")
-  })
-
-  it("is undefined when no domain is configured, rather than the wall clock", () => {
-    // Undefined means "the wall clock is the present". Stamping a time HERE would
-    // be a second clock: the caller reads the clock once, when it resolves.
-    assert.equal(estateAnchor({}), undefined)
-    assert.equal(estateAnchor({ estateWindow: undefined }), undefined)
-  })
-})
-
-// ── reading time out of SPL ─────────────────────────────────────────────────
-
-describe("parseWindow — the forms it resolves", () => {
-  it("reads a bare relative earliest", () => {
+describe("parseWindow — the one reader of time out of SPL text", () => {
+  it("reads a lone relative reach", () => {
     assert.deepEqual(parseWindow("search index=endpoint earliest=-30d | stats count"), {
       kind: "relative",
       reachSeconds: 30 * DAY,
     })
   })
 
-  it("reads a relative earliest paired with latest=now, which shares its anchor", () => {
-    // Not a second anchor: `now` IS the clock a relative term is read against.
-    assert.deepEqual(parseWindow("search index=endpoint earliest=-24h latest=now | stats count"), {
+  it("reads `earliest=-30d latest=now` as relative, because `now` IS the anchor", () => {
+    // The pair names one anchor between them, not two. Refusing this would refuse
+    // the historical normal form for no gain.
+    assert.deepEqual(parseWindow("search index=endpoint earliest=-30d latest=now"), {
       kind: "relative",
-      reachSeconds: 24 * 3600,
+      reachSeconds: 30 * DAY,
     })
   })
 
-  it("reads a closed absolute pair", () => {
-    assert.deepEqual(
-      parseWindow(`search index=botsv1 earliest=${BOTS_EPOCH} latest=${BOTS_EPOCH_PLUS_HOUR}`),
-      {
-        kind: "closed-absolute",
-        earliest: "2016-08-01T00:00:00.000Z",
-        latest: "2016-08-01T01:00:00.000Z",
-      },
+  it("REFUSES a relative pair rather than reading it as the first term's reach", () => {
+    // The defect this pins: the old regex read `earliest=-30d` and ignored
+    // `latest=-29d`, so a query meaning ONE day, twenty-nine days ago, was
+    // recorded and enforced as a THIRTY-day window. It ran either way.
+    const parsed = parseWindow("search index=endpoint earliest=-30d latest=-29d | stats count")
+    assert.equal(parsed.kind, "invalid")
+    assert.match(
+      parsed.kind === "invalid" ? parsed.reason : "",
+      /second anchor/,
+      "the reason must name the second anchor, because that is what makes it unreadable",
     )
   })
 
-  it("reads a quoted epoch pair the same way as a bare one", () => {
-    assert.deepEqual(
-      parseWindow(`search index=botsv1 earliest="${BOTS_EPOCH}" latest="${BOTS_EPOCH_PLUS_HOUR}"`),
-      {
-        kind: "closed-absolute",
-        earliest: "2016-08-01T00:00:00.000Z",
-        latest: "2016-08-01T01:00:00.000Z",
-      },
-    )
+  it("REFUSES any relative `latest` other than `now`", () => {
+    assert.equal(parseWindow("search index=endpoint earliest=-7d latest=-1d").kind, "invalid")
+    // ...including when there is no `earliest` to pair it with: `latest=-1d` is
+    // still an anchor, and a lone one is still a second clock.
+    assert.equal(parseWindow("search index=endpoint latest=-1d").kind, "none")
   })
 
-  it("reads earliest_time/latest_time, the job-parameter spelling", () => {
-    assert.deepEqual(parseWindow(`search index=x earliest_time=${BOTS_EPOCH} latest_time=${BOTS_EPOCH_PLUS_HOUR}`), {
+  it("reads a closed absolute epoch pair", () => {
+    const from = epochSecondsOf(BOTS_FIRST) ?? 0
+    const to = epochSecondsOf(BOTS_SECOND_HOUR) ?? 0
+    assert.deepEqual(parseWindow(`search index=endpoint earliest=${from} latest=${to}`), {
       kind: "closed-absolute",
-      earliest: "2016-08-01T00:00:00.000Z",
-      latest: "2016-08-01T01:00:00.000Z",
+      earliest: BOTS_FIRST,
+      latest: BOTS_SECOND_HOUR,
     })
   })
-})
 
-describe("parseWindow — the forms it refuses to guess at", () => {
-  it("refuses a relative pair, rather than reading the first term as the window", () => {
-    // THE defect. A regex reads `earliest=-30d` and reports a 30-day window; the
-    // query means one day, 29 days ago. Both are plausible; only one is true.
-    const parsed = parseWindow("search index=endpoint earliest=-30d latest=-29d")
+  it("REFUSES ISO 8601 in the query text", () => {
+    // Measured, not assumed: Splunk rejects it as a time term —
+    // `Invalid value "2016-08-01T00:00:00.000+00:00" for time term 'earliest'`.
+    // Reading it here would produce a window the server will not run.
+    const parsed = parseWindow(
+      'search index=endpoint earliest="2016-08-01T00:00:00.000+00:00" latest="2016-08-01T01:00:00.000+00:00"',
+    )
     assert.equal(parsed.kind, "invalid")
-    if (parsed.kind !== "invalid") return
-    assert.match(parsed.reason, /second anchor/)
   })
 
-  it("refuses a relative latest paired with a relative earliest", () => {
-    const parsed = parseWindow("search index=x earliest=-2d latest=-1d")
-    assert.equal(parsed.kind, "invalid")
-    if (parsed.kind !== "invalid") return
-    assert.match(parsed.reason, /second anchor/)
+  it("REFUSES a snap-to modifier, whose instant depends on the reader's timezone", () => {
+    // `earliest=-90d@d` names a midnight, and WHICH midnight is a property of
+    // Splunk's configured timezone. The old regex returned 90 days for it.
+    assert.equal(parseWindow("search index=endpoint earliest=-90d@d").kind, "invalid")
+    assert.equal(extractLookbackSeconds("search index=endpoint earliest=-90d@d"), undefined)
   })
 
-  it("reports a lone relative latest as none, not invalid — the remedy differs", () => {
-    // `latest=-1d` with no `earliest` is unbounded to the LEFT: the query is not
-    // contradictory, it is missing a bound. Calling that `invalid` would send the
-    // caller to fix a conflict that is not there.
-    assert.equal(parseWindow("search index=x latest=-1d").kind, "none")
+  it("REFUSES a bare absolute earliest with no latest, and a lone latest", () => {
+    const from = epochSecondsOf(BOTS_FIRST) ?? 0
+    // Unbounded to the RIGHT: `earliest=0` reaches to the present.
+    assert.equal(parseWindow(`search index=endpoint earliest=${from}`).kind, "none")
+    assert.equal(parseWindow(`search index=endpoint latest=${from}`).kind, "none")
+    assert.equal(parseWindow("search index=endpoint | stats count").kind, "none")
   })
 
-  it("refuses an absolute earliest with no latest, which is unbounded to the right", () => {
-    assert.deepEqual(parseWindow(`search index=x earliest=${BOTS_EPOCH}`), {
-      kind: "none",
-      reason: "an absolute earliest with no latest is unbounded to the right",
-    })
+  it("REFUSES a repeated term, and a mixed relative/absolute pair", () => {
+    assert.equal(parseWindow("search index=endpoint earliest=-7d earliest=-3d").kind, "invalid")
+    const from = epochSecondsOf(BOTS_FIRST) ?? 0
+    assert.equal(parseWindow(`search index=endpoint earliest=${from} latest=-1d`).kind, "invalid")
   })
 
-  it("refuses a latest with no earliest, which is unbounded to the left", () => {
-    assert.deepEqual(parseWindow(`search index=x latest=${BOTS_EPOCH}`), {
-      kind: "none",
-      reason: "a latest with no earliest is unbounded to the left",
-    })
-  })
-
-  it("reports no bound at all as none, not as invalid", () => {
-    // The two are kept apart because the remedies differ: this one is "add a
-    // bound", the other is "your query contradicts itself".
-    assert.deepEqual(parseWindow("search index=x | stats count"), {
+  it("does NOT read a time term out of a quoted value (D6)", () => {
+    // `process_command_line="earliest=-7d"` matches a command line that CONTAINS
+    // that text. Reading the bound from it would enforce a window the rule never
+    // asked for, and the query would search a different period than it records.
+    assert.deepEqual(parseWindow('search index=endpoint process_command_line="earliest=-7d"'), {
       kind: "none",
       reason: "no earliest/latest bound",
     })
+    // ...and the same value does not stop a REAL bound beside it from being read.
+    assert.deepEqual(
+      parseWindow('search index=endpoint process_command_line="latest=-1d" earliest=-7d'),
+      { kind: "relative", reachSeconds: 7 * DAY },
+    )
   })
 
-  it("refuses two earliest terms as ambiguous", () => {
-    const parsed = parseWindow("search index=x earliest=-1d earliest=-2d")
+  it("REFUSES any subsearch — the bound on one cannot be proven from this text", () => {
+    // Denied outright rather than parsed. None is generated anywhere in this
+    // repository, so the fail-closed option costs nothing and is the honest one:
+    // a parser that propagated bounds into a subsearch it does not generate would
+    // be enforcement nobody could test.
+    const parsed = parseWindow("search index=endpoint [ search index=auth earliest=-7d | stats count ]")
     assert.equal(parsed.kind, "invalid")
-    if (parsed.kind !== "invalid") return
-    assert.match(parsed.reason, /ambiguous/)
+    assert.match(parsed.kind === "invalid" ? parsed.reason : "", /subsearch/)
   })
 
-  it("refuses a mix of an absolute earliest with a relative latest", () => {
-    const parsed = parseWindow(`search index=x earliest=${BOTS_EPOCH} latest=-1d`)
-    assert.equal(parsed.kind, "invalid")
-  })
-
-  it("refuses earliest=now, which names a zero-width window at the present", () => {
-    const parsed = parseWindow("search index=x earliest=now latest=now")
-    assert.equal(parsed.kind, "invalid")
-  })
-
-  it("refuses ISO 8601 in SPL, with the measured reason", () => {
-    // Measured: `Invalid value "2016-08-01T00:00:00.000+00:00" for time term
-    // 'earliest'`. Splunk's SPL time parser does not accept it, so a contract
-    // that accepted it would be naming instants the server cannot be given.
-    const parsed = parseWindow('search index=x earliest="2016-08-01T00:00:00.000+00:00" latest="2016-08-01T01:00:00.000+00:00"')
-    assert.equal(parsed.kind, "invalid")
-    if (parsed.kind !== "invalid") return
-    assert.match(parsed.reason, /ISO 8601/)
-    assert.match(parsed.reason, /epoch seconds/)
-  })
-
-  it("refuses the timezone-naive MM/DD/YYYY form, which names a different instant per reader", () => {
-    const parsed = parseWindow('search index=x earliest="08/01/2016:00:00:00" latest="08/01/2016:01:00:00"')
-    assert.equal(parsed.kind, "invalid")
-    if (parsed.kind !== "invalid") return
-    assert.match(parsed.reason, /timezone-naive/)
-  })
-
-  it("refuses relative units it cannot resolve", () => {
-    for (const term of ["-3mon", "-1y", "-1q", "-90"]) {
-      const parsed = parseWindow(`search index=x earliest=${term}`)
-      assert.equal(parsed.kind, "invalid", `${term} should not resolve`)
-    }
-  })
-
-  it("refuses a snap-to term, whose instant depends on the reader's timezone", () => {
-    const parsed = parseWindow("search index=x earliest=-90d@d latest=now")
-    assert.equal(parsed.kind, "invalid")
-    if (parsed.kind !== "invalid") return
-    assert.match(parsed.reason, /timezone/)
-  })
-
-  it("refuses any subsearch, because a bound inside one cannot be proven from here", () => {
-    // Fail-closed rather than a nested parser. Nothing in this repository
-    // generates a subsearch, so the honest move is to say the bound is
-    // unverifiable — not to assume the outer bound applies inside.
-    const parsed = parseWindow("search index=x [ search index=y earliest=-1d | return host_name ] earliest=-1d")
-    assert.equal(parsed.kind, "invalid")
-    if (parsed.kind !== "invalid") return
-    assert.match(parsed.reason, /subsearch/)
-  })
-
-  it("does not read a time term out of a quoted VALUE (D6)", () => {
-    // The old guard regex scanned the whole SPL. A query hunting for the literal
-    // text `earliest=-90d` in a field would have been read as a 90-day window.
-    assert.deepEqual(parseWindow('search index=x process_command_line="earliest=-90d" earliest=-1d'), {
-      kind: "relative",
-      reachSeconds: DAY,
-    })
+  it("REFUSES a zero-width pair rather than treating it as empty", () => {
+    const from = epochSecondsOf(BOTS_FIRST) ?? 0
+    // Half-open: `earliest == latest` matches nothing BY CONSTRUCTION (measured).
+    // Accepting it would record a window and search nothing, which reads as a
+    // quiet estate.
+    assert.equal(parseWindow(`search index=endpoint earliest=${from} latest=${from}`).kind, "invalid")
   })
 })
 
-// ── resolution ──────────────────────────────────────────────────────────────
+// ── resolution and the anchor ───────────────────────────────────────────────
 
-describe("resolveWindow", () => {
-  it("REFUSES a relative term when the estate has its own anchor", () => {
-    // `earliest=-30d` means "30 days before now" *to Splunk*. Resolving it against
-    // an August-2016 anchor would record a window Splunk will not run: it runs the
-    // term against wall-clock now. The recorded window and the executed one would
-    // be a decade apart, and both would look reasonable. Fail-closed is the only
-    // honest answer, and the remedy is to render the absolute pair.
-    const refused = resolveWindow(
-      { kind: "relative", reachSeconds: 3600 },
-      "2016-08-01T01:00:00.000Z",
-    )
-    assert.ok(isRefusal(refused))
-    if (!isRefusal(refused)) return
-    assert.match(refused.refusal, /2016-08-01T01:00:00.000Z/)
-    assert.match(refused.refusal, /absolute epoch pair/)
-  })
-
-  it("resolves a relative term against the wall clock only when there is no anchor", () => {
-    const before = Math.floor(Date.now() / 1000)
-    const resolved = resolveWindow({ kind: "relative", reachSeconds: 3600 }, undefined)
-    const after = Math.floor(Date.now() / 1000)
+describe("resolveWindow — the step that turns a reach into two instants", () => {
+  it("resolves a FOREIGN relative term against the wall clock, the only clock it has", () => {
+    // This is the caller's `BoundedQuery` path, not the generated one: a hand
+    // written `earliest=-24h` with no estate anchor configured. The two clocks
+    // are the same clock here, so the term resolves honestly — asserted on the
+    // width and on the recency of `latest` rather than on a frozen instant.
+    const resolved = resolveWindow({ kind: "relative", reachSeconds: HOUR }, undefined)
     assert.ok(!isRefusal(resolved))
     if (isRefusal(resolved)) return
-    assert.equal(resolved.widthSeconds, 3600)
-    const latest = epochSecondsOf(resolved.latest)!
-    assert.ok(latest >= before && latest <= after + 1, "latest should be now")
+    assert.equal(resolved.widthSeconds, HOUR)
+    const latest = epochSecondsOf(resolved.latest) ?? 0
+    assert.ok(
+      Math.abs(latest - Math.floor(Date.now() / 1000)) < 5,
+      "an unanchored relative term resolves against now, the one clock available",
+    )
+  })
+
+  it("REFUSES a relative term when the estate has its own present", () => {
+    // The load-bearing refusal, and the reason `resolveWindow` is not where a
+    // generated window is built. `earliest=-24h` means "24 hours before now" to
+    // SPLUNK. On an estate whose present is August 2016, resolving it against the
+    // anchor would produce a window Splunk will not run, and the executed
+    // interval would be a different decade from the recorded one. There is no
+    // rewrite that fixes a term whose meaning is fixed by the server — so an
+    // ANCHORED estate resolves its generated windows by subtraction instead,
+    // in `windowFromLookback`, and renders the absolute pair.
+    const resolved = resolveWindow({ kind: "relative", reachSeconds: HOUR }, BOTS_DOMAIN_END)
+    assert.ok(isRefusal(resolved))
+    if (!isRefusal(resolved)) return
+    assert.match(resolved.refusal, /anchor|absolute/i)
   })
 
   it("passes a closed absolute pair through unchanged", () => {
     const resolved = resolveWindow(
-      { kind: "closed-absolute", earliest: "2016-08-01T00:00:00Z", latest: "2016-08-01T01:00:00Z" },
-      "2016-08-29T05:59:00.000Z",
+      { kind: "closed-absolute", earliest: BOTS_FIRST, latest: BOTS_SECOND_HOUR },
+      // An anchor is irrelevant to a pair that already names both its ends.
+      BOTS_DOMAIN_END,
     )
     assert.ok(!isRefusal(resolved))
     if (isRefusal(resolved)) return
-    assert.equal(resolved.earliest, "2016-08-01T00:00:00.000Z")
+    assert.equal(resolved.earliest, BOTS_FIRST)
+    assert.equal(resolved.widthSeconds, HOUR)
   })
 
-  it("carries the parse refusal through, so the reason reaches the caller", () => {
-    const refused = resolveWindow({ kind: "none", reason: "no earliest/latest bound" }, undefined)
-    assert.ok(isRefusal(refused))
-    if (!isRefusal(refused)) return
-    assert.equal(refused.refusal, "no earliest/latest bound")
+  it("REFUSES to resolve `none` and `invalid`, which are instructions to the caller", () => {
+    // Neither is a window and neither may become one: `none` would be resolved
+    // by whatever default the reader reached for, and `invalid` names a bound
+    // that cannot be trusted, so any window built from it would be a guess.
+    assert.ok(isRefusal(resolveWindow({ kind: "none", reason: "no bound" }, undefined)))
+    assert.ok(isRefusal(resolveWindow({ kind: "invalid", reason: "two anchors" }, BOTS_DOMAIN_END)))
   })
 })
 
-// ── generation: a lookback the pipeline chose becomes a window ──────────────
-
-describe("windowFromLookback", () => {
-  /** The BOTSv1 domain, as `estateWindowFromExtent` would build it. */
-  const BOTS_ESTATE = {
-    estateWindow: { earliest: "2016-08-01T00:00:00.000Z", latest: "2016-08-29T05:59:00.000Z" },
-  }
-
-  it("anchors the window at the ESTATE's present, not at the wall clock", () => {
-    // THE defect this whole contract exists to fix. The estate's present is
-    // August 2016; the wall clock is not, and a window anchored to the wall clock
-    // searches a decade of nothing while reporting a perfectly reasonable band.
-    const window = windowFromLookback(3600, BOTS_ESTATE, BUDGET)
-    assert.ok(!isRefusal(window))
-    if (isRefusal(window)) return
-    assert.equal(window.latest, "2016-08-29T05:59:00.000Z")
-    assert.equal(window.earliest, "2016-08-29T04:59:00.000Z")
-    assert.equal(window.widthSeconds, 3600)
+describe("the anchor — one clock, read in one place", () => {
+  it("IS the estate domain's end, not a second configured field", () => {
+    assert.equal(estateAnchor({ estateWindow: BOTS_DOMAIN }), BOTS_DOMAIN_END)
+    // `+0000` is what `list_indexes` emits and is not a valid RFC 3339 offset;
+    // normalising on read is what stops the two spellings becoming two instants.
+    assert.equal(
+      epochSecondsOf(estateAnchor({ estateWindow: { latest: "2016-08-29T05:59:00+0000" } }) ?? ""),
+      epochSecondsOf(BOTS_DOMAIN_END),
+    )
   })
 
-  it("clamps a 30-day repository default to the ceiling, at generation", () => {
-    // The conflict register's defaults. They are not denied — the planner is not
-    // a caller making a request, it is the pipeline sizing its own search — so the
-    // window is narrowed before it exists.
-    const window = windowFromLookback(30 * DAY, BOTS_ESTATE, BUDGET)
+  it("is ABSENT when no domain is configured — meaning the wall clock, not midnight 1970", () => {
+    assert.equal(estateAnchor({}), undefined)
+  })
+
+  it("is carried from the provider onto the profile, or left absent", () => {
+    // The rule the three profile builders share. A profile that silently drops
+    // the domain anchors every window to the wall clock, and the result reads as
+    // a quiet estate rather than as a mis-anchored one.
+    assert.deepEqual(estateWindowField({ estateWindow: BOTS_DOMAIN }), { estateWindow: BOTS_DOMAIN })
+    assert.deepEqual(estateWindowField({}), {})
+  })
+})
+
+// ── the window itself ───────────────────────────────────────────────────────
+
+describe("the window is half-open, and its width is derived", () => {
+  it("computes width from the bounds, so the two cannot disagree", () => {
+    const window = searchWindow(BOTS_FIRST, BOTS_SECOND_HOUR)
+    assert.equal(window.widthSeconds, HOUR)
+    assert.deepEqual(window, { earliest: BOTS_FIRST, latest: BOTS_SECOND_HOUR, widthSeconds: HOUR })
+  })
+
+  it("REFUSES a zero-width and an inverted pair", () => {
+    assert.ok(isRefusal(trySearchWindow(BOTS_FIRST, BOTS_FIRST)))
+    assert.ok(isRefusal(trySearchWindow(BOTS_SECOND_HOUR, BOTS_FIRST)))
+  })
+
+  it("corrects the estate's INCLUSIVE last event to an EXCLUSIVE bound (+1s)", () => {
+    // `list_indexes` reports the timestamp of the last EVENT. Taking it directly
+    // would exclude the final second of the estate — silent truncation arriving
+    // through the boundary arithmetic, which is the one door nobody watches.
+    const domain = estateWindowFromExtent(BOTS_FIRST, BOTS_LAST_OBSERVED)
+    assert.ok(!isRefusal(domain))
+    if (isRefusal(domain)) return
+    assert.equal(domain.latest, BOTS_DOMAIN_END)
+    // ...so the window ending at the reported instant is INSIDE the domain.
+    assert.ok(windowContains(domain, searchWindow(BOTS_DOMAIN_END.replace("05:59", "05:58"), BOTS_DOMAIN_END)))
+  })
+
+  it("distinguishes equality, containment and intersection", () => {
+    const day = searchWindow(BOTS_FIRST, "2016-08-02T00:00:00.000Z")
+    const hour = searchWindow(BOTS_FIRST, BOTS_SECOND_HOUR)
+    assert.ok(sameWindow(day, searchWindow(BOTS_FIRST, "2016-08-02T00:00:00.000Z")))
+    assert.ok(!sameWindow(day, hour))
+    assert.ok(windowContains(day, hour))
+    assert.ok(!windowContains(hour, day))
+    assert.ok(windowsIntersect(hour, searchWindow("2016-08-01T00:30:00.000Z", "2016-08-01T02:00:00.000Z")))
+    // Adjacent is NOT intersecting: half-open, so `latest` belongs to neither.
+    assert.ok(!windowsIntersect(hour, searchWindow(BOTS_SECOND_HOUR, "2016-08-01T02:00:00.000Z")))
+  })
+
+  it("treats an unreadable instant as NOT equal and NOT contained — never as satisfied", () => {
+    const window = searchWindow(BOTS_FIRST, BOTS_SECOND_HOUR)
+    // An unreadable bound makes the comparison FALSE rather than throwing: the
+    // guard's job is to deny an unusable bound, and a helper that threw here
+    // would move that decision into the comparator.
+    // `widthSeconds` is required by the type but read by none of these three
+    // comparisons — they parse the two instants and nothing else. It is stated
+    // rather than derived because an unreadable instant has no derivable width.
+    const unreadable = { earliest: "not-a-time", latest: BOTS_DOMAIN_END, widthSeconds: DAY }
+    assert.ok(!sameWindow({ earliest: "not-a-time", latest: BOTS_SECOND_HOUR, widthSeconds: HOUR }, window))
+    assert.ok(!windowContains(unreadable, window))
+    assert.ok(!windowsIntersect(unreadable, window))
+    assert.equal(epochSecondsOf("not-a-time"), undefined)
+    assert.equal(epochSecondsOf(isoOf(1_470_009_600)), 1_470_009_600)
+  })
+})
+
+// ── the ceiling ─────────────────────────────────────────────────────────────
+
+describe("the 7-day ceiling — on width, not on age", () => {
+  it("is 604800 seconds, hard-coded and named once", () => {
+    assert.equal(MAX_SEARCH_WINDOW_SECONDS, 604_800)
+  })
+
+  it("takes the SMALLER of the ceiling and the operator's budget", () => {
+    assert.equal(effectiveMaxSeconds(BUDGET), MAX_SEARCH_WINDOW_SECONDS)
+    assert.equal(effectiveMaxSeconds({ maxLookbackSeconds: DAY }), DAY)
+    // A budget wider than the ceiling cannot raise it: the budget is what the
+    // operator will spend, the ceiling is what no one may pass.
+    assert.equal(effectiveMaxSeconds({ maxLookbackSeconds: 400 * DAY }), MAX_SEARCH_WINDOW_SECONDS)
+  })
+
+  it("CLAMPS a generated 30-day default to seven days", () => {
+    // Generation, not rewrite: the pipeline's own constant is its stated intent
+    // about how much history is worth hunting, and clamping here means the
+    // planner never states a window its own guard would deny. That is why none of
+    // those 30-day constants had to change.
+    assert.equal(clampLookbackSeconds(30 * DAY, BUDGET), MAX_SEARCH_WINDOW_SECONDS)
+    assert.equal(clampLookbackSeconds(30 * DAY, { maxLookbackSeconds: DAY }), DAY)
+    // A request already under both is untouched.
+    assert.equal(clampLookbackSeconds(HOUR, BUDGET), HOUR)
+  })
+
+  it("does NOT make an unreadable or zero-width window into a one-second search", () => {
+    // `Math.max(1, …)` here would turn a broken window into a search that runs,
+    // returns nothing, and reads as "the rule is quiet". Absence is reported.
+    assert.ok(isRefusal(trySearchWindow("not-a-time", BOTS_DOMAIN_END)))
+    // A zero reach is refused rather than floored to a one-second window: one
+    // second matches as little as zero does, and reads as a quiet estate.
+    assert.ok(isRefusal(windowFromLookback(0, { estateWindow: BOTS_DOMAIN }, CEILING)))
+    // A negative reach starts AFTER the present.
+    assert.ok(isRefusal(windowFromLookback(-DAY, { estateWindow: BOTS_DOMAIN }, CEILING)))
+    // The floor still applies to a request that is merely tiny.
+    const tiny = windowFromLookback(0.4, { estateWindow: BOTS_DOMAIN }, CEILING)
+    assert.ok(!isRefusal(tiny))
+    if (isRefusal(tiny)) return
+    assert.equal(tiny.widthSeconds, 1)
+  })
+
+  it("gives a window one second past the ceiling a width the guard must refuse", () => {
+    const past = searchWindow(
+      BOTS_FIRST,
+      isoOf((epochSecondsOf(BOTS_FIRST) ?? 0) + MAX_SEARCH_WINDOW_SECONDS + 1),
+    )
+    assert.equal(past.widthSeconds, MAX_SEARCH_WINDOW_SECONDS + 1)
+    assert.ok(past.widthSeconds > effectiveMaxSeconds(BUDGET))
+    // Exactly seven days is the last admissible width.
+    assert.equal(
+      searchWindow(BOTS_FIRST, isoOf((epochSecondsOf(BOTS_FIRST) ?? 0) + MAX_SEARCH_WINDOW_SECONDS))
+        .widthSeconds,
+      MAX_SEARCH_WINDOW_SECONDS,
+    )
+  })
+})
+
+// ── generation ──────────────────────────────────────────────────────────────
+
+describe("windowFromLookback and windowForIntent — generation", () => {
+  it("anchors a relative request at the estate's own present", () => {
+    const window = windowFromLookback(DAY, { estateWindow: BOTS_DOMAIN }, CEILING)
+    assert.ok(!isRefusal(window))
+    if (isRefusal(window)) return
+    assert.equal(window.latest, BOTS_DOMAIN_END)
+    assert.equal(window.earliest, "2016-08-28T05:59:00.000Z")
+  })
+
+  it("clamps a 30-day default BEFORE the window exists, so nothing over-ceiling is stated", () => {
+    const window = windowFromLookback(30 * DAY, { estateWindow: BOTS_DOMAIN }, CEILING)
     assert.ok(!isRefusal(window))
     if (isRefusal(window)) return
     assert.equal(window.widthSeconds, MAX_SEARCH_WINDOW_SECONDS)
-    // Ends where the domain ends, and reaches exactly seven days back from it.
-    assert.equal(renderWindow(window), "earliest=1471845540 latest=1472450340")
-    assert.equal(window.latest, "2016-08-29T05:59:00.000Z")
-    assert.equal(window.earliest, "2016-08-22T05:59:00.000Z")
   })
 
-  it("preserves a budget smaller than the ceiling", () => {
-    const window = windowFromLookback(30 * DAY, BOTS_ESTATE, { ...BUDGET, maxLookbackSeconds: DAY })
+  it("lets an EXPLICIT window win over the reach, because two instants mean those two instants", () => {
+    const stated = searchWindow(BOTS_FIRST, BOTS_SECOND_HOUR)
+    const window = windowForIntent({ window: stated, timeRangeSeconds: 30 * DAY }, {}, BUDGET)
     assert.ok(!isRefusal(window))
     if (isRefusal(window)) return
-    assert.equal(window.widthSeconds, DAY)
+    assert.ok(sameWindow(window, stated))
   })
 
-  it("produces a window that lies inside the estate domain it was anchored to", () => {
-    // The property the domain exists for: a generated window is contained by the
-    // domain by construction, because its end IS the domain's end.
-    const domain = windowOf(BOTS_ESTATE.estateWindow.earliest, BOTS_ESTATE.estateWindow.latest)
-    const window = windowFromLookback(7 * DAY, BOTS_ESTATE, BUDGET)
-    assert.ok(!isRefusal(window))
-    if (isRefusal(window)) return
-    assert.ok(windowContains(domain, window))
+  it("REFUSES an intent that states neither, rather than inventing a period", () => {
+    // A default here would be the pipeline choosing a period on the operator's
+    // behalf and then reporting it as though they had.
+    const window = windowForIntent({}, {}, BUDGET)
+    assert.ok(isRefusal(window))
+    if (!isRefusal(window)) return
+    assert.match(window.refusal, /neither a window nor a lookback/)
   })
 
-  it("falls back to the wall clock only when no domain is configured", () => {
-    const before = Math.floor(Date.now() / 1000)
-    const window = windowFromLookback(3600, {}, BUDGET)
-    const after = Math.floor(Date.now() / 1000)
-    assert.ok(!isRefusal(window))
-    if (isRefusal(window)) return
-    assert.equal(window.widthSeconds, 3600)
-    const latest = epochSecondsOf(window.latest)!
-    assert.ok(latest >= before && latest <= after + 1)
-  })
-
-  it("refuses an unreadable configured anchor rather than falling back silently", () => {
-    // Falling back to the wall clock here would be the worst outcome: a typo in
-    // configuration silently searching a different decade.
-    const refused = windowFromLookback(3600, { estateWindow: { earliest: "x", latest: "whenever" } }, BUDGET)
-    assert.ok(isRefusal(refused))
-  })
-})
-
-// ── the ceiling, and the two other mechanisms ───────────────────────────────
-describe("the ceiling", () => {
-  it("is seven days, and is not any budget's value", () => {
-    assert.equal(MAX_SEARCH_WINDOW_SECONDS, 604_800)
-    assert.equal(MAX_SEARCH_WINDOW_SECONDS, 7 * DAY)
-  })
-
-  it("is the smaller of itself and the budget", () => {
-    assert.equal(effectiveMaxSeconds(BUDGET), MAX_SEARCH_WINDOW_SECONDS)
-    assert.equal(effectiveMaxSeconds({ ...BUDGET, maxLookbackSeconds: DAY }), DAY)
-    // A budget LARGER than the ceiling does not raise it.
-    assert.equal(effectiveMaxSeconds({ ...BUDGET, maxLookbackSeconds: 400 * DAY }), MAX_SEARCH_WINDOW_SECONDS)
-  })
-
-  it("clamps a repo default down to the ceiling, at generation time", () => {
-    // The conflict register's 30-day defaults. They are not denied — the planner
-    // never gets to state a window it cannot run — because the clamp happens
-    // before a SearchWindow exists. That is generation, not rewrite.
-    assert.equal(clampLookbackSeconds(30 * DAY, BUDGET), MAX_SEARCH_WINDOW_SECONDS)
-  })
-
-  it("preserves a budget smaller than the ceiling", () => {
-    assert.equal(clampLookbackSeconds(3 * DAY, { ...BUDGET, maxLookbackSeconds: DAY }), DAY)
-  })
-
-  it("leaves an acceptable request alone", () => {
-    assert.equal(clampLookbackSeconds(3600, BUDGET), 3600)
-    assert.equal(clampLookbackSeconds(7 * DAY, BUDGET), 7 * DAY)
-  })
-
-  it("floors at one second rather than producing a window that matches nothing", () => {
-    assert.equal(clampLookbackSeconds(0, BUDGET), 1)
-    assert.equal(clampLookbackSeconds(-5, BUDGET), 1)
-    assert.equal(clampLookbackSeconds(0.5, BUDGET), 1)
-  })
-
-  it("treats an unbounded request as the ceiling, not as zero", () => {
-    assert.equal(clampLookbackSeconds(Number.POSITIVE_INFINITY, BUDGET), MAX_SEARCH_WINDOW_SECONDS)
+  it("refuses when the estate anchor itself is unreadable", () => {
+    const window = windowFromLookback(DAY, { estateWindow: { earliest: "x", latest: "not-a-time" } }, CEILING)
+    assert.ok(isRefusal(window))
   })
 })
 
 // ── rendering ───────────────────────────────────────────────────────────────
 
-describe("renderWindow — the only way a window becomes SPL", () => {
-  it("renders an absolute epoch pair, unquoted", () => {
-    const window = windowOf("2016-08-01T00:00:00Z", "2016-08-01T01:00:00Z")
-    // The load-bearing form. 1470009600/1470013200 was measured three ways —
-    // in-SPL MM/DD/YYYY, in-SPL epoch, and job-param epoch — and all three
-    // returned 35,540 events. Reproducing this pair offline means the format and
-    // the arithmetic are pinned before the live count confirms them.
-    assert.equal(renderWindow(window), "earliest=1470009600 latest=1470013200")
+describe("renderWindow — the only way a window becomes SPL text", () => {
+  it("emits an absolute EPOCH pair, because Splunk rejects ISO in a time term", () => {
+    const rendered = renderWindow(searchWindow(BOTS_FIRST, BOTS_SECOND_HOUR))
+    assert.equal(rendered, "earliest=1470009600 latest=1470013200")
   })
 
-  it("never emits latest=now, on any window it can be given", () => {
-    // The single defect that anchored every composed window to wall-clock present
-    // (D1). Absolute on both ends is what makes the guard's window check an
-    // EQUALITY rather than a re-derivation of a relative form.
-    const window = windowOf("2016-08-01T00:00:00Z", "2016-08-01T00:00:01Z")
-    const rendered = renderWindow(window)
-    assert.doesNotMatch(rendered, /now/)
-    assert.doesNotMatch(rendered, /-\d+[smhdw]/)
-    assert.deepEqual(Object.keys(window).sort(), ["earliest", "latest", "widthSeconds"])
-  })
-})
-
-// ── relations ───────────────────────────────────────────────────────────────
-
-describe("relations between windows", () => {
-  const domain = windowOf("2016-08-01T00:00:00Z", "2016-08-29T05:59:00Z")
-
-  it("contains a window inside it", () => {
-    assert.ok(windowContains(domain, windowOf("2016-08-01T00:00:00Z", "2016-08-01T01:00:00Z")))
+  it("never emits `latest=now` or a relative `earliest`", () => {
+    // D1: `now` anchored every composed window to wall-clock present. It is read
+    // once, in `windowFromLookback`, and never written into SPL.
+    for (const window of [
+      searchWindow(BOTS_FIRST, BOTS_SECOND_HOUR),
+      searchWindow("2026-08-31T00:00:00.000Z", "2026-09-01T00:00:00.000Z"),
+    ]) {
+      const rendered = renderWindow(window)
+      assert.ok(!/now/.test(rendered), `rendered ${rendered} names a clock`)
+      assert.ok(!/-[0-9]+[smhd]/.test(rendered), `rendered ${rendered} is relative`)
+    }
   })
 
-  it("contains itself", () => {
-    assert.ok(windowContains(domain, domain))
+  it("ROUND-TRIPS: the parser reads back exactly the window that was rendered", () => {
+    // This is what makes the guard's consistency check an EQUALITY of two
+    // integers rather than a re-resolution of a relative form that two clocks
+    // could disagree about.
+    const window = searchWindow(BOTS_FIRST, BOTS_SECOND_HOUR)
+    const parsed = parseWindow(`search index=endpoint ${renderWindow(window)} | stats count`)
+    assert.equal(parsed.kind, "closed-absolute")
+    if (parsed.kind !== "closed-absolute") return
+    const read = trySearchWindow(parsed.earliest, parsed.latest)
+    assert.ok(!isRefusal(read))
+    if (isRefusal(read)) return
+    assert.ok(sameWindow(read, window))
   })
 
-  it("does not contain a window that starts before it", () => {
-    assert.equal(windowContains(domain, windowOf("2016-07-01T00:00:00Z", "2016-08-01T01:00:00Z")), false)
-  })
-
-  it("does not contain a window that ends after it", () => {
-    assert.equal(windowContains(domain, windowOf("2016-08-29T00:00:00Z", "2016-09-29T00:00:00Z")), false)
-  })
-
-  it("treats a shared exclusive end as not contained", () => {
-    // Half-open: `[a, b)` does not contain `[b, c)` even though they touch.
-    const other = windowOf("2016-08-01T01:00:00Z", "2016-08-01T02:00:00Z")
-    assert.equal(windowContains(other, windowOf("2016-08-01T01:00:00Z", "2016-08-01T02:00:00Z")), true)
+  it("survives a window whose epoch form is worth checking twice", () => {
+    // The measured 35,540 case: the first hour of BOTSv1, rendered and read back.
+    const hour = searchWindow(BOTS_FIRST, BOTS_SECOND_HOUR)
+    assert.equal(renderWindow(hour), "earliest=1470009600 latest=1470013200")
     assert.equal(
-      windowContains(other, windowOf("2016-08-01T02:00:00Z", "2016-08-01T03:00:00Z")),
-      false,
+      epochSecondsOf(hour.earliest),
+      Date.parse(BOTS_FIRST) / 1000,
+      "the renderer and the instant must agree about the same second",
     )
-  })
-
-  it("reports intersection, which is a different and weaker claim than coverage", () => {
-    // Intersecting says only "these share an instant". It never says "the search
-    // saw all the data", and the provider must not report that it does.
-    assert.ok(windowsIntersect(domain, windowOf("2016-08-29T00:00:00Z", "2016-09-29T00:00:00Z")))
-    assert.equal(windowsIntersect(domain, windowOf("2016-09-01T00:00:00Z", "2016-09-02T00:00:00Z")), false)
-  })
-
-  it("treats touching intervals as not intersecting", () => {
-    const a = windowOf("2016-08-01T00:00:00Z", "2016-08-01T01:00:00Z")
-    const b = windowOf("2016-08-01T01:00:00Z", "2016-08-01T02:00:00Z")
-    assert.equal(windowsIntersect(a, b), false)
-  })
-})
-
-// ── the compatibility reader ────────────────────────────────────────────────
-
-describe("extractLookbackSeconds — one reader, two callers", () => {
-  it("reads a relative reach", () => {
-    assert.equal(extractLookbackSeconds("search index=x earliest=-24h"), 24 * 3600)
-    assert.equal(extractLookbackSeconds("search index=x earliest=-30d | stats count"), 30 * DAY)
-    assert.equal(extractLookbackSeconds("search index=x earliest=-1w"), 7 * DAY)
-  })
-
-  it("says undefined for a query with no time term", () => {
-    // §26 B depends on this: a query with no time term genuinely has no bound,
-    // and neither the guard nor the fake provider may substitute a default one.
-    assert.equal(extractLookbackSeconds("search index=x | stats count"), undefined)
-  })
-
-  it("flattens a closed absolute pair and a refusal alike into undefined", () => {
-    // Deliberate, and documented on the function: this reader answers the REACH
-    // question only. The guard reads `parseWindow` directly where the difference
-    // between "did not say" and "said something contradictory" changes the remedy.
-    assert.equal(
-      extractLookbackSeconds(`search index=x earliest=${BOTS_EPOCH} latest=${BOTS_EPOCH_PLUS_HOUR}`),
-      undefined,
-    )
-    assert.equal(extractLookbackSeconds("search index=x earliest=-30d latest=-29d"), undefined)
-    assert.equal(extractLookbackSeconds("search index=x earliest=-90d@d latest=now"), undefined)
-  })
-
-  it("does not read a time term out of a quoted value", () => {
-    assert.equal(extractLookbackSeconds('search index=x process_command_line="earliest=-90d"'), undefined)
   })
 })

@@ -19,14 +19,29 @@ that matters most — **what has not been verified**.
 | Driven through the real hunt loop | **Yes** — 29 tests, no network |
 | **Concrete transport implemented** (LIVE-01 Phase D) | **Yes** — see §11 |
 | **Transport tested over an injected `fetch`** | **Yes** — 100 tests, no network |
-| **Verified against a live Splunk server** | **NO — not attempted, no credentials** |
+| **Verified against a live Splunk server** | **PARTLY — the search path, against BOTSv1.** `discoverIndexes`, `discoverSourcetypes` and `runAggregateSearch`, plus the whole time contract, run green via `scripts/live-splunk-smoke.ts` (§11). `profileFields`, `estimateSearch`, `runEvidenceSearch` and `lookupDetection` are **not** yet verified live |
 
-**There is no live verification in this work, and none is claimed.** No MCP
-server binary, SDK, `.mcp.json`, or `SPLUNK_*` configuration exists in this
-repository or on this machine. §24's smoke test was therefore *skipped*, not
-passed. Every response in every test is scripted or served by an injected
-`fetch`; the tests show the adapter is **correct against a described MCP
-server**, not that a real Splunk server behaves as described.
+**The search path is now live-verified; the rest is not, and the distinction is
+kept.** `scripts/live-splunk-smoke.ts` is opt-in (it prints `SKIPPED` and exits 0
+when `SPLUNK_MCP_ENDPOINT` is unset, because a lab that is not running is not a
+test failure) and it passed every check against a live BOTSv1 estate: the extent
+survives `list_indexes` → `discoverIndexes`, `discoverSourcetypes("botsv1")`
+returns 15 sourcetypes with counts, a seven-day window returns rows and **reports
+the window it was asked for**, and the ground-truth hour returns **exactly
+35,540**. Running it is what found defects D9 and D10, neither of which the
+offline suite could see. Everything below that is *not* in that list is still
+described rather than observed.
+
+**What is live-verified is the search path and nothing more, and the rest is still
+described rather than observed.** No MCP server binary, SDK, `.mcp.json` or
+`SPLUNK_*` configuration lives in this repository: the lab is a separate box,
+reached over an SSH tunnel, and the Splunk credential belongs to the MCP server —
+this client is told an endpoint and nothing else, which is the whole point of the
+split. Every response in every *test* is scripted or served by an injected
+`fetch`, so the tests show the adapter is **correct against a described MCP
+server**; `scripts/live-splunk-smoke.ts` is what observed a real one, and it
+covers discovery, aggregates and the time contract only. §24's smoke test remains
+skipped by default.
 
 The last two rows were added by LIVE-01 Phase D. They change what "described"
 means — see §11 — but they do not move the last row, which is the one that
@@ -62,8 +77,8 @@ operation**, never after the MCP tool:
 export interface SplunkMCPTransport {
   readonly serverId: string
   listIndexes(): Promise<readonly RawIndex[]>
-  listSourcetypes(index: string, overSeconds: number): Promise<readonly RawSourcetype[]>
-  profileFields(index, sourcetype, overSeconds, fields): Promise<readonly RawFieldProfile[]>
+  listSourcetypes(index: string, window: SearchWindow): Promise<readonly RawSourcetype[]>
+  profileFields(index, sourcetype, window, fields): Promise<readonly RawFieldProfile[]>
   runBoundedQuery(query: BoundedQuery, signal?: AbortSignal): Promise<unknown>
   ping(signal?: AbortSignal): Promise<void>
 }
@@ -77,7 +92,7 @@ its subject. Not undocumented, not guarded at runtime — absent from the type.
 | `SplunkProvider` method (§7–§12) | How the adapter serves it |
 |---|---|
 | `discoverIndexes()` | `listIndexes()`, filtered through the configured `discoveryIndexes` allowlist |
-| `discoverSourcetypes()` | `listSourcetypes(index, overSeconds)` per allowed index, deduped |
+| `discoverSourcetypes()` | `listSourcetypes(index, window)` per allowed index, deduped |
 | `profileFields(index, sourcetype)` | `profileFields(...)`; coverage computed from a real denominator |
 | `runAggregateSearch(GuardedSearch)` | compiled SPL → `runBoundedQuery(BoundedQuery)` |
 | `runEvidenceSearch(GuardedSearch)` | same, only under `allowRawEvidence` + the event cap |
@@ -85,6 +100,58 @@ its subject. Not undocumented, not guarded at runtime — absent from the type.
 The public `SplunkProvider` interface was **not widened** to mirror MCP. Where
 the adapter needs more than the interface exposes — the coverage denominator —
 it adds a *separate* `profileFieldCoverage()` rather than changing the contract.
+
+### The time a search runs over, and where it is stated
+
+TW-01 replaced the `overSeconds: number` in these signatures with a resolved
+`SearchWindow`. The number could not be checked: it became `earliest=-<n>s
+latest=now` in the SPL, which Splunk resolves against **its own** clock, so a
+provider pointed at an estate whose data is not adjacent to wall-clock now searched
+an empty period and returned zero rows for a reason that had nothing to do with the
+question. Every composed query now renders an **absolute epoch pair** from one
+resolved window — `renderWindow(window)` — and `latest=now` no longer appears in any
+generated SPL.
+
+Three measured facts govern this, all established against a live server and all
+recorded in [QUERY-PIPELINE.md](QUERY-PIPELINE.md), *The time contract*:
+
+- **An in-SPL time term WINS over the `search_splunk` job parameter.** A query
+  carrying `earliest=… latest=…` returned 35 540 rows with and without a conflicting
+  `earliest_time: "-24h"` job parameter — identical both times.
+- **Job parameters accept epoch, and only epoch.** ISO and `MM/DD/YYYY:HH:MM:SS`
+  are rejected there. So `#search` sends epoch, and it does so **for the case where
+  the SPL carries no bound at all** — a foreign caller's `BoundedQuery`. That is a
+  real case, and it is not the fix; the in-SPL term is, and saying otherwise would
+  leave a future reader believing the transport is what bounds a search.
+- **The `Time:` line the server echoes is the job parameter, not the executed
+  window.** It printed `-24h → now` while the query was genuinely scanning August
+  2016. It is never treated as evidence of what ran.
+- **`output_fields` MUST NOT BE SENT, and this one cost a defect (D9).** The
+  handler turns it into Splunk's `f=` parameter, and `f=` returns result objects
+  with **no keys at all** as soon as it names a field the row does not have. The
+  transport used to send a fixed four-field list, while every composed query
+  projects a single column — so every field-reading search returned the right row
+  *count* and no row *content*, and `discoverSourcetypes` read that as an empty
+  index. Measured by holding the query fixed and varying only the list: omitted →
+  15 rows printed; `["sourcetype"]` → 15 rows printed; `["sourcetype","host"]` →
+  15 rows, all empty; `["host"]` → 15 rows, all empty. A repaired list would have
+  to guess each query's projection from its SPL, and a guess that fails this way
+  fails *silently*, so the argument is not sent at all.
+- **The server abandons a search job after 60 seconds** (`search.js`: 60 polls at
+  1 s) and no client setting moves that wall. A seven-day raw-event aggregate over
+  BOTSv1's 33,413,777 events does not finish inside it — measured twice. So a
+  seven-day *width* is legal while a seven-day *raw scan* is not affordable on
+  this estate, and the ceiling bounds only the former. The failure is loud:
+  `search-failed`, recorded by the caller and never read as `no-data`. This is also
+  why the transport's 30 s default timeout is worth watching — it is *below* the
+  server's own limit, so it replaces the server's explanation with a client-side
+  one.
+
+Consequently `meta.status` is no longer hard-coded `"success"` — that made
+`search-failed` unrepresentable at this layer. `SearchResultMeta.outcome` carries
+`complete`, `no-data`, `partial`, `search-failed`, `insufficient-environment` or
+`unknown`, and a caller that catches a throw records the outcome instead of letting
+an empty row set read as an estate with no events.
 
 ---
 
@@ -98,12 +165,14 @@ There are two chained type-level proofs, neither of which a caller can forge by
 accident:
 
 1. **`GuardedSearch`** (in `splunk-provider.ts`) has one constructor,
-   `guardedSearch(spl, budget, guardStatus)`. `runAggregateSearch` and
+   `guardedSearch(spl, budget, guardStatus, window)`. `runAggregateSearch` and
    `runEvidenceSearch` accept nothing else.
 2. **`BoundedQuery`** (in `mcp/transport.ts`) likewise. Its sole constructor
-   `boundedQuery(spl, bounds, guardStatus, intentId)` throws on `DENY` *and* on
+   `boundedQuery(spl, bounds, decision, intentId)` throws on `DENY` *and* on
    empty SPL, and it is the only way to produce the type `runBoundedQuery`
-   accepts.
+   accepts. `bounds.window` is the resolved `SearchWindow`, so the interval the
+   query runs over travels with the proof rather than being re-derived from the
+   text at the wire.
 
 Both throw on `DENY`, so **a query the guard refused cannot be carried to the
 wire** — `"DENY"` is not a member of either `guardStatus` union, and the

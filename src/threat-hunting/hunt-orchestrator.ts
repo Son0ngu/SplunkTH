@@ -81,6 +81,7 @@ import { canonicalizeResources } from "../permissions/path-safety.ts"
 import { transition } from "./types/hypothesis.ts"
 import { derived, live } from "./types/provenance.ts"
 import { DEFAULT_HUNT_LOOKBACK_SECONDS } from "./planning/query-planner.ts"
+import { estateWindowField } from "./planning/search-window.ts"
 
 export interface HuntOrchestratorOptions {
   knowledge: KnowledgeProvider
@@ -845,8 +846,13 @@ export class HuntOrchestrator {
       )
     }
     const spl = decision.rewrittenSpl ?? candidate.spl
-    void intent
-    return guardedSearch(spl, this.#budget, decision)
+    // TW-01: THE WINDOW COMES FROM THE CANDIDATE. `void intent` used to sit
+    // here — the intent was passed in and discarded, and no value said WHEN the
+    // query looks. The optimizer resolved that interval before it wrote the SPL
+    // and carried it on the candidate, so this reads the same value the SPL's
+    // own time terms were rendered from. Nothing re-resolves it: two resolutions
+    // of one intent are two chances to disagree.
+    return guardedSearch(spl, this.#budget, decision, candidate.window)
   }
 
   // ── internals ───────────────────────────────────────────────────────────
@@ -1152,6 +1158,11 @@ export class HuntOrchestrator {
         sourcetypes,
         fields,
         dataModels: knowledge.dataModels,
+        // TW-01: the provider's declared domain travels onto the profile, so the
+        // optimizer anchors this estate's windows to ITS present rather than to
+        // the wall clock. Dropping the field here is what made a 2016 estate be
+        // searched at 2026 and report the emptiness as a quiet estate.
+        ...estateWindowField(this.#splunk),
         guidelines: knowledge.guidelines,
         // Disagreements are computed by the mapper, which is where the three-check
         // verification lives; the profile's own list is populated from the same
@@ -1358,6 +1369,7 @@ export class HuntOrchestrator {
       stage: intent.stage,
       intent,
       generatedSPL: candidate.spl,
+      window: candidate.window,
       guardDecision: decision,
       // §14: the record is appended BEFORE the search runs, so its status at
       // this moment is `pending`, not `ok`. Recording `ok` here would mean a

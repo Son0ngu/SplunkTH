@@ -532,6 +532,126 @@ someone makes it reachable they have to mean it.
 
 ---
 
+## TW-01 — A search must have a time, and seven days is the most of it
+
+> **DELIVERED (offline-tested).** The contract is in
+> [threat-hunting/QUERY-PIPELINE.md](threat-hunting/QUERY-PIPELINE.md), *The time
+> contract, and the 7-day ceiling*; the superseded ruling it amends is in
+> [DETECTION-ARCHITECTURE.md](DETECTION-ARCHITECTURE.md). The entry is kept as the
+> record of what was wrong and why the obvious diagnosis was the wrong one.
+
+**Goal:** every search states the interval it runs over, in a form that can be
+checked, and no single search spans more than seven days.
+
+### The wrong diagnosis this entry replaces
+
+An earlier report concluded the transport never sends `earliest_time`/`latest_time`,
+so `search_splunk`'s `-24h` default overrode the in-SPL `earliest=`. **That is
+false, and it was disproved by a controlled experiment, not by reading code:** a
+query carrying `earliest="08/01/2016:00:00:00" latest="08/01/2016:01:00:00"`
+returned the same 35 540 rows with and without a conflicting `earliest_time: "-24h"`
+job parameter. **The in-SPL term wins.** What misled the report is that the server
+echoes `Time: -24h → now` regardless of the SPL — that line is the job parameter
+being printed back, not a statement about the window that ran. The old `-30d`
+default returning zero was mundane: `now` is 2026, BOTSv1 is 2016.
+
+### The defects that were real
+
+| # | Defect |
+|---|---|
+| **D1** | `latest=now` anchored every composed window to wall-clock present, so `discoverSourcetypes("botsv1")` returned `[]` live — an estate read as empty because the window sat a decade after its last event |
+| **D2** | No type carried an anchor or an absolute window; `LiveIndex` **discarded** the extent `RawIndex` already had |
+| **D3** | The guard conflated **reach** with **width** and never read `latest=` |
+| **D4** | Blindness was spelled as emptiness: a clipped window and a **failed** search both reported `count 0` |
+| **D5** | The server's echoed `Time:` line was treated as the executed window |
+| **D6** | The guard's time regex scanned the whole SPL, so a time-looking term inside a quoted value was read as the query's bound |
+| **D7** | `rebindWindow` stripped the absolute interval and emitted `earliest=-<width>s` alone, so a backtest proposed over `[earliest, latest)` **executed** over `[anchor − width, anchor)` — a different period, and its own comment conceded the absolute interval was only "recorded on the result". The fake provider ignored the time bound entirely, so the offline demo could not catch it |
+| **D8** | `#search` hard-coded `meta: { status: "success" }`, making `search-failed` unrepresentable and `complete` indistinguishable from `no-data` |
+| **D9** | `#search` sent a **fixed** `output_fields` list — `["count","sourcetype","index","host"]` — for every query. The handler turns that into Splunk's `f=` parameter, and `f=` returns result objects with **no keys at all** as soon as it names a field the row does not have. Every composed query projects one column (`\| table sourcetype`, `\| table count`), so **every** field-reading search returned the right row COUNT and zero row CONTENT. This, not D1's window, is what `discoverSourcetypes("botsv1")` was reporting as `[]` — §28's blindness read as emptiness for the third time, at the transport's own call site |
+| **D10** | `listSourcetypes` composed `\| tstats count … BY sourcetype \| table sourcetype`, **throwing away the count it had just computed**; the provider's `entry.eventCount ?? 0` then reported that absence as a measured zero. Visible only once D9 was fixed, because before it there was no `sourcetype` name to print beside the `0`. Live: `WinEventLog:Security (0)` for a sourcetype holding 380,109 events |
+
+### The conflict register — existing behaviour that violated the contract
+
+Recorded because the review asked for it explicitly, and because **none of it was
+correct under the new ceiling**:
+
+| Where | Was | Now |
+|---|---|---|
+| `autonomy/action-validator.ts` `MAX_REQUESTED_TIME_RANGE_SECONDS` | **400 days** — a validation ceiling **57×** the hard cap, so validation *admitted* requests the guard would refuse | reduced to `MAX_SEARCH_WINDOW_SECONDS`; validation and enforcement agree |
+| `planning/query-guard.ts` rewrite remedy | emitted `earliest=-${budget.maxLookbackSeconds}s`, which with a 30-day budget rewrote **into a window its own ceiling denies** | renders the absolute pair from the resolved window, clamped to `effectiveMaxSeconds(budget)` |
+| `query-planner.ts`, `autonomy/planner.ts`, `autonomy/hunt-controller.ts`, `detection/detection-builder.ts` — 30-day lookback defaults | every default hunt search would be DENIED | **constants unchanged**; the window is clamped at construction, so the planner never states a window its own guard would deny |
+| `splunk/fake-splunk-provider.ts` | the offline analogue ignored the time bound, so it could not diverge visibly from the live rule | declares the synthetic estate's domain and returns nothing for a window outside it — the D7 regression is now catchable offline |
+| `tests/threat-hunting/efficiency.test.ts`, `baseline/estate-profiler.test.ts`, `detection-ir.test.ts` | fixtures hand-built `guardedSearch(…, "ALLOW")` over 30- and 14-day windows | windows shrunk to ≤7 days; the fixtures were constructing searches the guard would now deny |
+| `scripts/review-demo.ts` | backtest fixture window of exactly 30 days | derived from the estate's own domain, two adjacent 7-day weeks |
+
+Deliberately **not** touched: `reconciliation.test.ts`,
+`environment-snapshot.test.ts`, `review-decision.test.ts` and the
+`LiveIndex.overSeconds` figures of 30 days. Those are **estate, retention and
+planning-bound** facts, not search windows. The ceiling is on `SearchWindow` width,
+not on how much history an estate may hold; `planningBoundSeconds = 30 days` stays.
+
+### The live run, and the two defects only it could find
+
+`MCP-ADAPTER.md` §1 said *"Verified against a live Splunk server: **NO**."* That
+is no longer the case for the search path: `scripts/live-splunk-smoke.ts` runs
+against BOTSv1 and passed every check, which is what turned up D9 and D10 — both
+invisible to the offline suite, because a scripted server returns whatever the
+script says and the script never modelled `f=`.
+
+| Check | Live result |
+|---|---|
+| extent survives `list_indexes` → `discoverIndexes` | `2016-08-01T00:00:00+00:00 → 2016-08-29T05:58:59+00:00`, 33,413,777 events |
+| `discoverSourcetypes("botsv1")` | **15**, with counts (`WinEventLog:Security 380109`, `fgt_traffic 379985`, …) |
+| a 7-day window inside the domain | `complete`, 15 rows, 7,171,970 events |
+| the reported window **equals** the requested window | both `earliest=1470009600 latest=1470614400` |
+| the ground-truth hour `2016-08-01T00:00:00Z`–`01:00:00Z` | **35,540 exactly** |
+| an eight-day window | refused by `QueryGuard`, before anything reached the network |
+
+**D9, measured by holding the query fixed and varying only the list:**
+
+| `output_fields` sent | Server said |
+|---|---|
+| omitted | 15 rows, every `sourcetype` printed |
+| `["sourcetype"]` (exactly the projected column) | 15 rows, every `sourcetype` printed |
+| `["sourcetype","host"]` (one the row lacks) | 15 rows, **all fifteen empty** |
+| `["host"]` (only one the row lacks) | 15 rows, **all fifteen empty** |
+| the four-field list the transport sent | 15 rows, **all fifteen empty** |
+
+So `f=` fails on **partial match**, and a single fixed list cannot be correct for
+every query — a hunt's projection varies by rule. The repaired list would have to
+be derived by parsing SPL to guess what columns a search will emit, and a guess
+whose failure mode is a silently empty row set is the exact failure this list of
+defects exists to name. The argument is therefore not sent at all.
+
+**A live constraint carried, not buried.** The MCP server abandons a search job
+after **60 seconds** (`search.js`: 60 polls at 1 s) and no client setting moves
+that wall. A seven-day *raw-event* aggregate over 33,413,777 events does not
+finish inside it — measured twice — so on this lab the ceiling-legal width and the
+affordable width are different numbers and the narrower one wins. This is a
+property of the server, not of the contract: the failure is **loud**
+(`search-failed`, which the caller records) and is never read as `no-data`, which
+is precisely why the outcome type exists. Finding it also showed the transport's
+30 s default timeout is *shorter than the server's own limit*, so it replaced the
+server's explanation with a client-side one; the live script sets it above 60 s so
+the server gets to speak. The default itself is unchanged — nothing in the
+repository constructs the transport outside tests yet, and a faster failure is not
+a bound anyone should see widened without their say.
+
+### What was not built
+
+- **Multi-window / full-estate execution.** A request wider than the ceiling is
+  denied, never split — each fragment would pass the guard while the cumulative
+  cost is what the ceiling exists to prevent. A named seam.
+- **A separate retention or age policy.** The ceiling is on width; forbidding *old*
+  data is a different question and a different field.
+- **Subsearch support.** Denied outright, rather than writing a parser whose bound
+  propagation cannot be proven. Nothing the pipeline generates uses one.
+- **Anchor discovery with no configuration.** Needs the sourcetype-renaming trap
+  (`WinEventLog:Security` and `wineventlog:security` both present, 14 131 490 and
+  87 430 events) resolved first.
+
+---
+
 ## TH7 entry criteria
 
 > **TH7 has since been delivered (TH7A–TH7D, offline-tested).** This was the gate
