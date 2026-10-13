@@ -18,7 +18,7 @@ that matters most — **what has not been verified**.
 | Contract-tested against a scripted transport | **Yes** — 40 tests, no network |
 | Driven through the real hunt loop | **Yes** — 29 tests, no network |
 | **Concrete transport implemented** (LIVE-01 Phase D) | **Yes** — see §11 |
-| **Transport tested over an injected `fetch`** | **Yes** — 100 tests, no network |
+| **Transport tested over an injected `fetch`** | **Yes** — 103 tests, no network |
 | **Verified against a live Splunk server** | **PARTLY — the search path, against BOTSv1.** `discoverIndexes`, `discoverSourcetypes` and `runAggregateSearch`, plus the whole time contract, run green via `scripts/live-splunk-smoke.ts` (§11). `profileFields`, `estimateSearch`, `runEvidenceSearch` and `lookupDetection` are **not** yet verified live |
 
 **The search path is now live-verified; the rest is not, and the distinction is
@@ -412,17 +412,28 @@ trail is worse than no audit trail, because it is trusted.
 
 Stated plainly, because §27 requires it and because the gap is the useful part:
 
-- **No live Splunk server was contacted.** All 169 adapter and transport tests
-  are offline. The §24 smoke test was skipped — no credentials, no
-  configuration, no server.
-- **The MCP wire format is now implemented against the specification, but still
-  not observed in the wild.** LIVE-01 Phase D (§11) removed one layer of
-  description: the *transport* is no longer hypothetical, and the wire client
-  implements the Streamable HTTP shape — handshake, `Mcp-Session-Id`, SSE
-  framing — rather than assuming it. What remains unobserved is the **server's
-  own payloads**: the tool names, the argument shapes, and the prose the tools
-  return. Those are still inferred from §2's inspection, and whether a given
-  server's real responses parse is unknown until one is run.
+- **A live Splunk server HAS now been contacted — for the search path only.**
+  `scripts/live-splunk-smoke.ts` ran against **BOTSv1** on a lab MCP server and
+  passed all six checks (§1): index extent surviving `list_indexes`, sourcetype
+  discovery with counts, a seven-day `tstats` aggregate, a recorded window equal
+  to the requested one, the ground-truth hour at exactly 35,540 events, and an
+  eight-day request refused before anything reached the network. What that does
+  **not** cover is the four remaining provider methods — `profileFields`,
+  `estimateSearch`, `runEvidenceSearch`, `lookupDetection` — and the transport's
+  `ping`, none of which the script calls. So the live run is evidence about three
+  of the seven wire surfaces, not about all of them. §24's smoke test proper was
+  skipped, and the script is a separate opt-in artefact for exactly that reason:
+  a lab that is not running is not a test failure.
+- **The MCP wire format is implemented against the specification, and has now
+  been observed for the search tools — but not for the rest.** LIVE-01 Phase D
+  (§11) removed one layer of description: the *transport* is no longer
+  hypothetical, and the wire client implements the Streamable HTTP shape —
+  handshake, `Mcp-Session-Id`, SSE framing — rather than assuming it. The live
+  BOTSv1 run then confirmed the **server's own payloads** for `search_splunk` and
+  the index/sourcetype listing tools: those real responses parse. What remains
+  inferred from §2's inspection is the payload shape behind the four unexercised
+  methods — and whether a **different** server's responses parse at all, since
+  every prose parser here is written against one handler's output.
 - **The generic-search hazard is contained, not eliminated.** A `BoundedQuery`
   still eventually reaches a generic search tool, because that is the only
   primitive MCP offers. The containment is the type narrowing and the guard, not
@@ -443,7 +454,8 @@ Stated plainly, because §27 requires it and because the gap is the useful part:
 |---|---|---|
 | `splunk-mcp-adapter.test.ts` | 40 | the contract in isolation (§22, §23) |
 | `live-adapter-integration.test.ts` | 29 | the real hunt loop (§14, §15, §17, §18) |
-| `splunk-mcp-http-client.test.ts` | 100 | the wire client and concrete transport, over an injected `fetch` (§11) |
+| `splunk-mcp-http-client.test.ts` | 103 | the wire client and concrete transport, over an injected `fetch` (§11) |
+| `search-slots.test.ts` | 14 | the concurrency ceiling alone, plus three wiring tests in the file above that read the request log (see §11) |
 
 None requires network access or credentials.
 
@@ -455,8 +467,12 @@ npm test
 ```
 
 The TH6A suite stood at **231 tests, 0 failures**, against a pre-TH6A baseline of
-162. LIVE-01 Phase D adds its 100 without touching either, and no existing test
-was weakened to accommodate the adapter.
+162. LIVE-01 Phase D adds its http-client tests without touching either, and no
+existing test was weakened to accommodate the adapter. Those three files now
+stand at **172** (40 + 29 + 103); `search-slots.test.ts` adds 14 more beside them
+for the concurrency ceiling, which is enforced in the transport and not in the
+guard — the guard sees one query and no in-flight state, so it structurally
+cannot count what is running.
 
 ---
 

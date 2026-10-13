@@ -119,8 +119,8 @@ things hold it in place:
 
 ### Test suite
 
-**1025 tests, all offline and deterministic** — no network, no credentials, no
-Splunk and no NotebookLM. The figure was 162 across 21 files when TH5 closed,
+**1100 tests across 236 suites, all offline and deterministic** — no network, no
+credentials, no Splunk and no NotebookLM. The figure was 162 across 21 files when TH5 closed,
 split 106 in the generic harness core and 56 in the threat-hunting
 specialization. The core has not moved since, because no generic test has been
 modified, skipped or weakened; every milestone after TH5 (TH6A–TH6C, TH7, DET-01,
@@ -299,18 +299,35 @@ These are real and deliberate; none is a placeholder pretending to be finished.
    Worth revisiting if the permission layer ever wants to see git invocations as
    structured facts.
 
-6. **Live provider compatibility is UNVERIFIED.** See below.
+6. **Live provider compatibility is PARTLY verified, and the split matters.** The
+   generic harness's own network adapter — DeepSeek, M4 — has still never called
+   the live API, so *that* claim remains unverified (see below). The
+   threat-hunting evidence adapter is a different matter and is now partly
+   live-verified against a real Splunk server; see gap 7.
 
 Threat-hunting specialization — gaps, all deliberate:
 
-7. **No LIVE MCP.** Both adapters are implemented behind the existing provider
+7. **No LIVE MCP — except the Splunk search path, which now has been run live.**
+   Both adapters are implemented behind the existing provider
    interfaces — `SplunkMCPProvider` (TH6A) and `NotebookLMKnowledgeProvider`
-   (TH6B) — and no consumer changed. What has **not** happened is a live
-   connection to either server: no server binary, SDK or configuration exists in
-   this environment, so the smoke tests were skipped rather than passed. Both are
-   **offline-tested, not live-verified**; see `docs/threat-hunting/MCP-ADAPTER.md`
-   and `docs/threat-hunting/NOTEBOOKLM-ADAPTER.md`. The two requirements a real
-   evidence adapter must not lose are documented in
+   (TH6B) — and no consumer changed. The NotebookLM side has still never touched
+   a real backend: no server binary, SDK or configuration exists, so its §24
+   smoke test was skipped rather than passed. The **Splunk** side is no longer in
+   that position. `scripts/live-splunk-smoke.ts` was run against **BOTSv1** on a
+   lab MCP server and passed all six checks — index extent, sourcetype discovery
+   with counts, a seven-day `tstats` aggregate, the recorded window equalling the
+   requested one, the ground-truth hour at exactly **35,540** events, and an
+   eight-day request refused before it reached the network. See
+   `docs/threat-hunting/MCP-ADAPTER.md` §1, which records the status as
+   **PARTLY — the search path, against BOTSv1**.
+
+   That "partly" is load-bearing, and the four methods it excludes are named
+   rather than implied: `profileFields`, `estimateSearch`, `runEvidenceSearch` and
+   `lookupDetection` have scripted and injected-fetch tests only. The transport's
+   `ping` has no verification statement at all. A green search path does not
+   exercise their wire assumptions, so they remain **offline-tested, not
+   live-verified**, and `NotebookLMKnowledgeProvider` remains so in its entirety.
+   The two requirements a real evidence adapter must not lose are documented in
    `docs/threat-hunting/EVIDENCE-PLANE.md`: coverage (not just existence) and
    sample values, since both feed the §10 mismatch detection.
 
@@ -375,7 +392,7 @@ The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 | TH3 — reducer, ledger, analyzer | **complete** | §19–§21 |
 | TH4 — detection builder + overlap analysis | **complete** | §22–§24 |
 | TH5 — synthetic E2E, efficiency tests, docs | **complete** | §25, §26, §30 |
-| TH6A — Splunk MCP evidence adapter | **complete, offline-tested** | §28 |
+| TH6A — Splunk MCP evidence adapter | **complete; search path live-verified against BOTSv1** | §28; [MCP-ADAPTER.md](threat-hunting/MCP-ADAPTER.md) §1 — four methods remain offline-only |
 | TH6B — NotebookLM knowledge adapter | **complete, offline-tested** | §28 |
 | TH6C — knowledge/evidence reconciliation | **complete, offline-tested** | only synthetic planes exist |
 | TH7A — action protocol + controller state machine | **complete, offline-tested** | §2, §6 |
@@ -386,7 +403,9 @@ The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 | PEAK-01 — the hunt program layer (backlog, gap register, metrics, report) | **complete, offline-tested** | [HUNT-PROGRAM.md](threat-hunting/HUNT-PROGRAM.md) |
 | PEAK-02 — baseline / EDA hunting | **complete, offline-tested** | [BASELINE-HUNT.md](threat-hunting/BASELINE-HUNT.md) |
 | LIVE-01 Phase D — the MCP HTTP client | **complete, offline-tested** | [LIVE-01-RUNTIME-DECISION.md](LIVE-01-RUNTIME-DECISION.md) §8 — hand-written over Node built-ins, so the zero-dependency invariant survives |
-| Live verification against either server | **not started — no server available** | §24, §27; LIVE-01 S0–S9 never executed |
+| Live verification against a Splunk server | **PARTLY — the search path, against BOTSv1** | [MCP-ADAPTER.md](threat-hunting/MCP-ADAPTER.md) §1. `scripts/live-splunk-smoke.ts` green on six checks; `profileFields`, `estimateSearch`, `runEvidenceSearch`, `lookupDetection` and transport `ping` not exercised |
+| Live verification against a NotebookLM server | **not started — no server available** | LIVE-02; the §24 smoke test was skipped, not passed |
+| LIVE-01 S0–S9 (the full probe suite) | **never executed** | §24, §27; unschedulable while C1–C3 (deployed server, reachable endpoint, credential) are unmet |
 
 **M4 is deliberately not marked complete.** The adapter is written against the
 public DeepSeek API contract, verified from the official documentation rather

@@ -19,12 +19,37 @@
  *
  * The brief says to prefer Node built-ins and existing facilities, and to add a
  * dependency only if inspection proves it necessary. Inspection says it is not:
- * the observed server uses `StreamableHTTPServerTransport` with a single
- * `app.all('/mcp', ...)` handler and NO injected `sessionIdGenerator`, which
- * means `stateless: true` and therefore no `Mcp-Session-Id` on the response and
- * no session lifecycle to track. What remains is four JSON-RPC method names and
- * a `fetch` call. Vendoring a transport library to send four messages would add
- * a supply-chain edge to save nothing.
+ * the observed server uses `StreamableHTTPServerTransport` behind a single
+ * `app.all('/mcp', ...)` handler, which leaves four JSON-RPC method names and a
+ * `fetch` call. Vendoring a transport library to send four messages would add a
+ * supply-chain edge to save nothing.
+ *
+ * ON SESSION STATE — TWO STATEMENTS THAT LOOK CONTRADICTORY, ABOUT TWO
+ * DIFFERENT ARTEFACTS. The source quoted below is the package **as published**.
+ * The server this client actually talks to is that package **with a local patch
+ * applied**, and the patch is precisely here — which is why the same file can
+ * quote a `sessionIdGenerator` and still assume statelessness.
+ *
+ *   - `@tocharianou/splunk-mcp` 1.0.1 **as published** constructs the transport
+ *     WITH a `sessionIdGenerator`. That selects the SDK's STATEFUL mode, so a
+ *     non-initialization request arriving without `Mcp-Session-Id` is rejected.
+ *     A second defect sits in the same eight lines: `handleRequest(req, res)`
+ *     omits the third `parsedBody` argument while `express.json()` upstream has
+ *     already drained the stream, so **every** POST answers `-32700 Parse error:
+ *     stream is not readable`. The package cannot serve an HTTP client as
+ *     shipped, which is why no client could be written against it unpatched.
+ *   - The **deployment** patches both lines to the SDK's documented stateless
+ *     form (`sessionIdGenerator: undefined`) and asserts the anchors it edits, so
+ *     the server we OBSERVE is genuinely stateless. That is what this client is
+ *     written against. The patch lives in the installer, not in this repo — a
+ *     reinstall that does not carry it silently restores the stateful package,
+ *     and the failure presents as a Parse error rather than as a missing patch.
+ *
+ * Hence a session id is not expected here, and the opportunistic capture below
+ * is kept anyway because it costs nothing and is correct either way: if a
+ * reinstall reverts the server to the published form, an id appears and we echo
+ * it. What would be wrong is DEPENDING on one of the two readings — so state
+ * which artefact a claim is about, and this stops being a contradiction.
  *
  * THE PROTOCOL, AS OBSERVED — NOT AS USUALLY DESCRIBED
  *
@@ -47,11 +72,12 @@
  *     must handle both shapes anyway — a proxy or a version bump could flip it.
  *   - `Mcp-Session-Id` is attached to the response ONLY when the server was
  *     constructed with a session id generator AND the server has been
- *     `connect`ed. This server does pass a generator, so a session id MAY
- *     appear; the spec's client behaviour is to echo it back if it does. So we
- *     capture it opportunistically and send it when present, and never require
- *     it. That is the whole of our session handling, and it is what the observed
- *     implementation supports — no more.
+ *     `connect`ed. The package as published passes one; the patched server we
+ *     run does not (see the note above), so **no session id is expected** here.
+ *     The spec's client behaviour is to echo one back if it appears, so we
+ *     capture it opportunistically, send it when present, and never require it.
+ *     That is the whole of our session handling, and it is correct under both
+ *     forms of the server — which is the point of writing it that way.
  *
  * WHAT IS DELIBERATELY NOT IMPLEMENTED
  *
@@ -65,15 +91,19 @@
  *     `send()` outside a request — the client never needs the stream, so
  *     opening one would add a socket and a lifecycle that no observed behaviour
  *     justifies.
- *   - DELETE /mcp session termination: there is no session to terminate, since
- *     we never create one deliberately.
+ *   - DELETE /mcp session termination: not implemented, because we track no
+ *     session lifecycle. An id is captured opportunistically and echoed when the
+ *     server sends one; nothing here owns a session to end, so a DELETE would be
+ *     a request we could not justify.
  *   - `notifications/cancelled`: not sent. The server has no cancellation
  *     handler; it cannot interrupt `handleSearchSplunk`'s poll loop, and a
  *     notification it ignores would be a lie about what we did. Cancellation is
  *     an AbortSignal on our socket — see `#fetchJsonRpc` — and its real
  *     effect is that we stop waiting and drop the connection.
- *   - Resumability / `Last-Event-ID`: the transport is stateless and replays
- *     nothing.
+ *   - Resumability / `Last-Event-ID`: nothing is replayed. We open no
+ *     server-initiated stream, so there is no event log to resume — and a
+ *     resumption we asked for would be a request the client has no use for even
+ *     if the session turns out to be stateful (see the note above).
  *   - Server-initiated `sampling` / `roots` / `elicitation`: this server declares
  *     no such capability and issues no requests, so there is nothing to answer.
  *
