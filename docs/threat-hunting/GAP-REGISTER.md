@@ -85,6 +85,16 @@ that reached the reducer disagree. `no-rows` is not a gap because the search cou
 speak; this one is a gap because it could not, and filing it as a non-gap would say
 a hunt saw the estate when all it saw was a run it could not account for.
 
+Which of the two codes an empty reduction carries is decided by
+`accountsForEmptyResult(outcome, rowsInHand)`, and **the second argument is
+load-bearing** (TW-08/D13). `no-rows` — the code that means *"we looked and the
+estate was quiet"* — is only reachable when the run accounts for its own emptiness,
+and a `complete` run does that only when a row actually arrived to report the zero.
+A bare `| stats count` over a quiet window returns one `{count: 0}` row under the
+`complete` outcome, which is a genuine negative; the same `complete` with no row at
+all is the transport and the reduction disagreeing. Reading either off the row
+count alone files one as the other.
+
 The pair is also why `BOUNDING_WARNING_CODES` is written out in full rather than
 tested as `code !== "no-rows"`. That map is typed over the warning-code union, so
 adding `negative-unestablished` was a compile error until it was given an answer —

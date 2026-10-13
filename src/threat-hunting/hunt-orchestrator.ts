@@ -64,7 +64,7 @@ import {
   statusForCategory,
 } from "./knowledge/notebooklm/errors.ts"
 import type { SplunkProvider, GuardedSearch, SearchResultMeta, SearchOutcome } from "./splunk/splunk-provider.ts"
-import { establishesNegative } from "./splunk/splunk-provider.ts"
+import { accountsForEmptyResult } from "./splunk/splunk-provider.ts"
 import { guardedSearch } from "./splunk/splunk-provider.ts"
 import { HuntCancelledError, McpTransportError, scrubMessage } from "./splunk/mcp/errors.ts"
 import { ThreatInterpreter } from "./planning/threat-interpreter.ts"
@@ -1434,7 +1434,21 @@ export class HuntOrchestrator {
         // §13: assigned only when reported. An absent `scannedBytes` is unknown
         // cost, which is a different statement from zero cost.
         ...(meta?.scannedBytes !== undefined ? { scannedBytes: meta.scannedBytes } : {}),
-        totalRows: evidence.totalEvents,
+        // TW-08/D13: this was `evidence.totalEvents` — an EVENT count recorded
+        // under a field whose own type documents it as "rows the backend said the
+        // search produced, before any cap" (`types/query.ts:324`). Both quantities
+        // were in hand two lines up and the wrong one was chosen, which is the
+        // same unit confusion this milestone is otherwise about; the difference
+        // here is that the number is only RECORDED, and no branch reads it, so it
+        // misled a reader rather than a decision.
+        //
+        // `returnedRows` is the right quantity but is still not what the type
+        // describes: it is what reached the reduction, after the provider's cap.
+        // The transport's genuine pre-cap count (`ExecutionMeta.totalRows`) is
+        // parsed and then DISCARDED by the provider, and carrying it here needs a
+        // field on `SearchResultMeta` — a named seam, not done quietly. Recording
+        // the right quantity imprecisely beats recording the wrong one exactly.
+        totalRows: evidence.returnedRows,
         backendStatus: backendStatusFor(evidence.outcome),
       },
     })
@@ -1495,9 +1509,23 @@ export class HuntOrchestrator {
    * transport's six-value vocabulary exists to prevent, one layer up; here it
    * reached the artefact a reader treats as the record.
    *
-   * So the outcome is consulted, and it can only ever move the stance AWAY from
-   * refuting — never toward it. An empty result the run did not establish is
-   * `neutral` with a finding that says what actually happened.
+   * TW-08 then found the first fix over-broad, and the reason is a UNIT. TW-07
+   * read `complete` as evidence that a row had come back reporting events, so it
+   * required the outcome to be `no-data` and moved the stance away from refuting
+   * otherwise. But `SearchOutcome` is derived from the transport's `Results: N`
+   * line, and `N` counts ROWS. A bare `| stats count` over a quiet window returns
+   * exactly one row — `{count: 0}` — which Splunk reports as `Results: 1`, so the
+   * run is `complete` while `totalEvents` is zero. That is not a contradiction;
+   * it is the ordinary shape of a completed search that found nothing, and the
+   * old rule stanced it `neutral` with a sentence claiming the query "returned
+   * nothing readable" about a response that had been read perfectly.
+   *
+   * So the question now takes the SHAPE as well as the run
+   * (`accountsForEmptyResult`): a `complete` run accounts for its emptiness when
+   * a row actually arrived. The outcome therefore does not move the stance only
+   * away from refuting — it decides which empty results earn it, and an empty
+   * result the run did not establish is `neutral` with a finding that says what
+   * actually happened.
    */
   #ledgerEntry(
     hypothesis: HuntingHypothesis,
@@ -1507,7 +1535,10 @@ export class HuntOrchestrator {
   ): EvidenceLedgerEntry {
     const benignSuppressed = evidence.warnings.length > 0
     const empty = evidence.totalEvents === 0
-    const negativeEstablished = empty && establishesNegative(evidence.outcome)
+    // The SHAPE is `reduction.inputRows` — the rows that actually reached the
+    // reduction — not `returnedRows`, which the provider reports before the cap.
+    const negativeEstablished =
+      empty && accountsForEmptyResult(evidence.outcome, evidence.reduction.inputRows)
     const stance: EvidenceLedgerEntry["stance"] = !empty
       ? "supporting"
       : negativeEstablished

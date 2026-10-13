@@ -40,7 +40,7 @@ import type {
   EvidenceSearchResult,
   SearchOutcome,
 } from "../splunk/splunk-provider.ts"
-import { establishesNegative } from "../splunk/splunk-provider.ts"
+import { accountsForEmptyResult } from "../splunk/splunk-provider.ts"
 import type { QueryBudget } from "../types/query.ts"
 
 /** Fields that identify WHERE and WHO, in priority order. */
@@ -52,12 +52,18 @@ const NOISY_FIELDS = new Set(["process_command_line", "file_path", "url", "_raw"
 /**
  * Why an empty result establishes nothing, per outcome.
  *
- * The counterpart to `establishesNegative` (which lives beside `SearchOutcome`,
- * because five other call sites in three layers need it): the boolean is for a
- * branch and this is for the sentence a reader sees. Recorded rather than
- * generic — "the search was inconclusive" tells an operator nothing about
- * whether to widen collection, re-read a malformed response, or raise a result
- * cap.
+ * The counterpart to `accountsForEmptyResult` (which lives beside
+ * `SearchOutcome`, because other call sites in three layers need it): the
+ * boolean is for a branch and this is for the sentence a reader sees. Recorded
+ * rather than generic — "the search was inconclusive" tells an operator nothing
+ * about whether to widen collection, re-read a malformed response, or raise a
+ * result cap.
+ *
+ * Every entry here is reached only with ZERO rows in hand, because
+ * `accountsForEmptyResult` accepts `complete` when a summary row arrived. So
+ * `complete`'s reason below is exactly the disagreement TW-07 named, and it is
+ * no longer over-broad: a `complete` run that returned a `{count: 0}` summary
+ * row never gets here.
  */
 const UNESTABLISHED_REASON: Readonly<Record<Exclude<SearchOutcome, "no-data">, string>> = {
   complete:
@@ -72,24 +78,35 @@ const UNESTABLISHED_REASON: Readonly<Record<Exclude<SearchOutcome, "no-data">, s
 }
 
 /**
- * The zero-row warning, chosen by the RUN rather than by the row count.
+ * The empty-result warning, chosen by the RUN and the SHAPE rather than by the
+ * row count alone.
  *
- * `establishing` is the message used when the outcome genuinely earns a
- * negative; the caller supplies it because an aggregate and an evidence search
- * describe their emptiness differently. When the outcome earns nothing, the
+ * `establishing` is the message used when the run genuinely accounts for the
+ * emptiness; the caller supplies it because an aggregate and an evidence search
+ * describe their emptiness differently. When the run accounts for nothing, the
  * message names the outcome's reason instead of asserting an absence.
+ *
+ * `rowsInHand` is passed because the outcome cannot answer alone — see
+ * `accountsForEmptyResult`. A bare `| stats count` over a quiet window returns
+ * one row reporting zero, which `complete` describes truthfully and which is a
+ * genuine negative; the same `complete` with no rows at all is a contradiction.
  */
-function zeroRowWarning(
+function emptyResultWarning(
   outcome: SearchOutcome,
+  rowsInHand: number,
   establishing: string,
   what: string,
 ): ReductionWarning {
-  if (establishesNegative(outcome)) {
+  if (accountsForEmptyResult(outcome, rowsInHand)) {
     return { code: "no-rows", message: establishing }
   }
+  // `no-data` cannot reach here — it accounts for an empty result whatever the
+  // shape — but TypeScript cannot see that through a boolean, so the guard is
+  // what lets the per-outcome table stay exhaustive over its own union.
+  const reason = outcome === "no-data" ? "" : UNESTABLISHED_REASON[outcome]
   return {
     code: "negative-unestablished",
-    message: `${what} returned no rows, but ${UNESTABLISHED_REASON[outcome]}. This is NOT a negative result for the searched window and scope: the run did not establish one.`,
+    message: `${what} matched nothing readable, but ${reason}. This is NOT a negative result for the searched window and scope: the run did not establish one.`,
   }
 }
 
@@ -123,11 +140,18 @@ export class ResultReducer {
     const sampleLimit = Math.min(budget.maxEvidenceSamples, budget.maxResultRows)
     const distributionLimit = this.#maxDistributions ?? Math.max(1, Math.min(6, budget.maxResultRows))
 
-    if (rows.length === 0) {
+    // The gate fires on EITHER question being empty, because they are two
+    // different questions: `totalEvents === 0` is "the estate matched nothing"
+    // and `rows.length === 0` is "nothing reached me". A bare `| stats count`
+    // over a quiet window answers the first with zero and the second with one
+    // summary row — the case that reached this function with NO warning at all
+    // until TW-08, because the gate read only the row count.
+    if (result.meta.totalEvents === 0 || rows.length === 0) {
       warnings.push(
-        zeroRowWarning(
+        emptyResultWarning(
           result.meta.outcome,
-          "the search returned no rows. This is a genuine negative result for the searched window and scope, not a reduction artefact.",
+          rows.length,
+          "the search matched no events over the searched window and scope. This is a genuine negative result, not a reduction artefact.",
           "the search",
         ),
       )
@@ -242,11 +266,16 @@ export class ResultReducer {
     const warnings: ReductionWarning[] = []
     const limit = Math.min(budget.maxRawEvents, budget.maxEvidenceSamples, budget.maxResultRows)
 
-    if (result.events.length === 0) {
+    // Same two questions as the aggregate path, and the same gate — though for
+    // raw events they usually answer together, since a raw event IS a row and
+    // the provider derives `totalEvents` from the event array (`splunk-mcp-provider.ts:437`).
+    // Written as the pair anyway so the two paths cannot drift apart.
+    if (result.meta.totalEvents === 0 || result.events.length === 0) {
       warnings.push(
-        zeroRowWarning(
+        emptyResultWarning(
           result.meta.outcome,
-          "the evidence search returned no events for the narrowed scope. For a CANDIDATE/EVIDENCE stage this is a refuting observation, not an absence of data.",
+          result.events.length,
+          "the evidence search matched no events for the narrowed scope. For a CANDIDATE/EVIDENCE stage this is a refuting observation, not an absence of data.",
           "the evidence search",
         ),
       )

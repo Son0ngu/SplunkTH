@@ -73,7 +73,7 @@ import { QueryGuard } from "../planning/query-guard.ts"
 import { SplOptimizer } from "../planning/spl-optimizer.ts"
 import { MIN_GROUPBY_COVERAGE } from "../planning/telemetry-mapper.ts"
 import type { AggregateSearchResult, SplunkProvider } from "../splunk/splunk-provider.ts"
-import { establishesNegative, guardedSearch } from "../splunk/splunk-provider.ts"
+import { accountsForEmptyResult, guardedSearch } from "../splunk/splunk-provider.ts"
 import {
   rankOutliers,
   stampFields,
@@ -279,20 +279,20 @@ export class EstateProfiler {
     // "the search ran and the estate had nothing to say". An unreadable response
     // is not the estate being quiet.
     //
-    // TW-07 §28 tour: the test is `establishesNegative` from the reducer, not a
-    // local list, and it is narrower than the `complete || no-data` this line
-    // used to hold. `complete` means the transport's own count said the search
-    // returned rows, so zero rows beside it is a disagreement between the
-    // transport and the reduction — the absence is unexplained, which is not the
-    // same as a quiet estate, and it must not be called a genuine negative.
+    // TW-07 §28 tour: the test is `accountsForEmptyResult` from the provider
+    // module, not a local list. TW-08 corrected it: `complete` is derived from
+    // the transport's `Results: N` line, and `N` counts ROWS, so a completed
+    // search whose summary row reports zero events is `complete` and genuinely
+    // empty. Being `complete` therefore does not by itself make zero rows a
+    // disagreement — a row in hand is what does.
     const outcome = result.meta.outcome
-    const accountedFor = establishesNegative(outcome)
-    if (result.rows.length === 0) {
+    const accountedFor = accountsForEmptyResult(outcome, result.rows.length)
+    if (result.meta.totalEvents === 0 || result.rows.length === 0) {
       warnings.push({
         code: accountedFor ? "no-rows" : "negative-unestablished",
         message: accountedFor
-          ? "the profile search returned no rows. This is a genuine negative for the searched window and scope, not a reduction artefact."
-          : `the profile search returned no rows AND reported \`${outcome}\` rather than completing empty, so this is not the estate being quiet — the run could not be accounted for.`,
+          ? "the profile search matched no events over the searched window and scope. This is a genuine negative, not a reduction artefact."
+          : `the profile search matched no events AND reported \`${outcome}\` rather than completing empty, so this is not the estate being quiet — the run could not be accounted for.`,
       })
     }
     if (result.meta.returnedRows > result.rows.length) {

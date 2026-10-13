@@ -1,5 +1,5 @@
 /**
- * TW-07 (§28) — an empty result is not a negative until the RUN says so.
+ * TW-07 / TW-08 (§28) — an empty result is not a negative until the RUN says so.
  *
  * The defect this file pins was one line of reasoning applied in five places:
  * "the result set was empty, so the answer is no." An empty set is produced by
@@ -15,17 +15,26 @@
  * had no outcome field, so the reducer, the analyzer, the evidence ledger, the
  * query ledger and the baseline profiler each decided on `totalEvents === 0`.
  *
- * So these tests are written to fail in a specific way if the field is dropped
- * again: every case constructs the SAME empty reduction and varies only the
- * outcome. A test that varied the row count instead would pass against the old
- * code, which is exactly what the old code did.
+ * TW-08 then found TW-07's fix over-broad, for a reason that is a UNIT. TW-07
+ * required the outcome to be `no-data`, because it read `complete` as "a row
+ * came back reporting events, so zero rows beside it is the transport and the
+ * reduction disagreeing". But `SearchOutcome` is derived from the transport's
+ * `Results: N` line (`classifySearchOutcome`), and `N` counts ROWS. A bare
+ * `| stats count` over a quiet window returns exactly ONE row — `{count: 0}` —
+ * which Splunk reports as `Results: 1`, so the run is `complete` while
+ * `totalEvents` is zero. That is the ordinary shape of a completed search that
+ * found nothing, and the old rule stanced it `neutral` while saying the query
+ * "returned nothing readable" about a response that had been read perfectly.
  *
- * The rule under test has one member, and the interesting cases are the ones
- * that are NOT it — above all `complete`, which sounds like the strongest
- * evidence that a search ran and is deliberately excluded because the transport
- * emits it only for a non-zero count. Zero rows beside `complete` is the
- * transport and the reduction disagreeing about what came back, which is an
- * unexplained absence, not a quiet Monday.
+ * So the rule now takes the SHAPE as well as the run. Two questions, not one:
+ *
+ *   totalEvents === 0      did the estate match anything?
+ *   rowsInHand === 0       did anything reach me?
+ *
+ * The tests below are therefore written over the PAIR. Every case constructs the
+ * same emptiness and varies only the outcome — or holds the outcome fixed and
+ * varies only the shape — so a regression to row-count-only reasoning fails on
+ * the case that differs rather than on a hard-coded expectation.
  */
 
 import assert from "node:assert/strict"
@@ -33,11 +42,13 @@ import { describe, it } from "node:test"
 
 import { ResultReducer } from "../../src/threat-hunting/analysis/result-reducer.ts"
 import {
-  establishesNegative,
+  accountsForEmptyResult,
+  guardedSearch,
   type AggregateSearchResult,
   type EvidenceSearchResult,
   type SearchOutcome,
 } from "../../src/threat-hunting/splunk/splunk-provider.ts"
+import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
 import { searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
 import { gapsInExecution } from "../../src/threat-hunting/program/gap-register.ts"
 import type { HuntExecution } from "../../src/threat-hunting/types/program.ts"
@@ -101,6 +112,30 @@ function emptyEvidence(outcome: SearchOutcome): EvidenceSearchResult {
   }
 }
 
+/**
+ * TW-08's case, and the one the offline suite could not previously produce: a
+ * bare `| stats count` over a quiet window.
+ *
+ * ONE row comes back carrying zero events, which is what Splunk actually does
+ * (`Results: 1` for a `{count: 0}` summary row). So `totalEvents` is 0 and
+ * `rowsInHand` is 1 — the pair that used to fall between the two gates: the
+ * reducer's warning fired only on zero ROWS, and the ledger's negative required
+ * the `no-data` outcome, which a `complete` run never has.
+ */
+function summaryRowAggregate(outcome: SearchOutcome): AggregateSearchResult {
+  return {
+    meta: {
+      totalEvents: 0,
+      returnedRows: 1,
+      executedSpl: "index=endpoint | stats count",
+      window: WINDOW,
+      outcome,
+    },
+    columns: ["count"],
+    rows: [{ count: 0 }],
+  }
+}
+
 function codesOf(warnings: readonly ReductionWarning[]): string[] {
   return warnings.map((warning) => warning.code)
 }
@@ -113,30 +148,45 @@ function messageOf(warnings: readonly ReductionWarning[], code: string): string 
 
 // ── the rule itself ─────────────────────────────────────────────────────────
 
-describe("TW-07 — exactly one outcome establishes a negative", () => {
-  it("answers yes for `no-data` and no for every other outcome", () => {
-    // The whole fix is this one line of policy, so it is asserted over the union
-    // rather than sampled. A table rather than six assertions because the point
-    // is the SHAPE: one true, five false.
-    const verdicts = Object.fromEntries(ALL_OUTCOMES.map((outcome) => [outcome, establishesNegative(outcome)]))
+describe("TW-08 — the outcome AND the shape decide whether a negative is established", () => {
+  it("answers from the pair, over the whole union crossed with both shapes", () => {
+    // The whole fix is this one function, so it is asserted over outcome × shape
+    // rather than sampled. A table rather than twelve assertions because the
+    // point is the SHAPE of the answer: `no-data` establishes a negative whatever
+    // arrived; `complete` establishes one only when a row arrived to report the
+    // zero; nothing else ever does.
+    const verdicts = Object.fromEntries(
+      ALL_OUTCOMES.map((outcome) => [
+        outcome,
+        {
+          noRows: accountsForEmptyResult(outcome, 0),
+          oneRow: accountsForEmptyResult(outcome, 1),
+        },
+      ]),
+    )
 
     assert.deepEqual(verdicts, {
-      "no-data": true,
-      complete: false,
-      partial: false,
-      "search-failed": false,
-      "insufficient-environment": false,
-      unknown: false,
+      "no-data": { noRows: true, oneRow: true },
+      complete: { noRows: false, oneRow: true },
+      partial: { noRows: false, oneRow: false },
+      "search-failed": { noRows: false, oneRow: false },
+      "insufficient-environment": { noRows: false, oneRow: false },
+      unknown: { noRows: false, oneRow: false },
     })
   })
 
-  it("excludes `complete` even though `complete` means the search ran", () => {
-    // The exclusion a reader is most likely to think is a mistake, so it gets
-    // its own test and its own sentence. `complete` is emitted only for a
-    // NON-ZERO result count (`classifySearchOutcome`), so a `complete` run that
-    // reached the reducer empty is a contradiction between two components —
-    // and a contradiction is not a reading of the enterprise.
-    assert.equal(establishesNegative("complete"), false)
+  it("establishes a negative for `complete` ONLY when a row came back to say so", () => {
+    // The row a reader is most likely to think is a mistake, so it gets its own
+    // test and its own sentence, in both directions.
+    //
+    // WITH a row (TW-08): the transport's count and the reduction agree — one
+    // arrived, and it reported zero events. A finished search that found nothing.
+    //
+    // With NO row (TW-07, preserved): the transport said rows came back and none
+    // arrived. That is a contradiction between two components, and a
+    // contradiction is not a reading of the enterprise.
+    assert.equal(accountsForEmptyResult("complete", 1), true)
+    assert.equal(accountsForEmptyResult("complete", 0), false)
   })
 })
 
@@ -224,6 +274,70 @@ describe("TW-07 — the aggregate reducer warns by outcome, not by row count", (
 
     assert.equal(reduced.outcome, "complete")
     assert.deepEqual(codesOf(reduced.warnings), [])
+  })
+})
+
+// ── TW-08: the shape, with the outcome that made it invisible ───────────────
+
+describe("TW-08 — a `{count: 0}` summary row is a genuine negative", () => {
+  it("warns on the EVENT question, not only on the row question", () => {
+    // THE DEFECT. `complete` + one row + zero events reached the reducer and got
+    // NO warning at all, because the gate read `rows.length === 0` and this run
+    // has a row. Downstream that meant a completed, perfectly readable search
+    // that found nothing was recorded as `neutral` — and the ledger's sentence
+    // said the query "returned nothing readable" about a response that had been
+    // read without difficulty.
+    const reduced = new ResultReducer().reduceAggregate(summaryRowAggregate("complete"), budget(), CONTEXT)
+
+    assert.ok(codesOf(reduced.warnings).includes("no-rows"))
+    assert.ok(!codesOf(reduced.warnings).includes("negative-unestablished"))
+    // The message has to speak in EVENTS. The old text — "the search returned no
+    // rows" — is literally false here: one row came back. A warning whose
+    // sentence contradicts the result it describes is how a reader learns to
+    // stop trusting the warning.
+    const message = messageOf(reduced.warnings, "no-rows")
+    assert.match(message, /matched no events/u)
+    assert.ok(!/no rows/u.test(message), `the message claims no rows arrived: ${message}`)
+  })
+
+  it("still refuses the negative when the summary row's run could not be read", () => {
+    // The control that keeps TW-07's rule alive through TW-08's: the shape is
+    // now satisfied and the outcome is not, so the negative is still refused.
+    // Without this, "the gate also fires on a row" could be satisfied by
+    // believing every summary row regardless of what the run reported.
+    const reduced = new ResultReducer().reduceAggregate(summaryRowAggregate("unknown"), budget(), CONTEXT)
+
+    assert.ok(!codesOf(reduced.warnings).includes("no-rows"))
+    assert.match(messageOf(reduced.warnings, "negative-unestablished"), /could not be read/u)
+  })
+
+  it("is produced by the offline provider, which is why the suite could not see it", () => {
+    // The fidelity fix that makes the two tests above reachable at all. The fake
+    // used to return `[]` for a bare `| stats count` over an empty run — which is
+    // the zero-ROW shape, a different situation with a different meaning — while
+    // its own comment stated the live rule ("a bare `stats count` returns one row
+    // with one column"). The comment was right and the code was its opposite, so
+    // every downstream case that turns on the distinction was untestable offline.
+    const provider = new FakeSplunkProvider()
+    // Inside the synthetic estate's own domain (2026-08-02 onwards). A window
+    // outside it is a different case with a different meaning — the fake returns
+    // no rows for a period the estate has no data in — and using one here would
+    // make this test pass for the wrong reason.
+    const search = guardedSearch(
+      'search index=endpoint sourcetype=acme:process host_name="host-999" | stats count',
+      budget(),
+      { status: "ALLOW", reasons: [] },
+      searchWindow("2026-08-10T00:00:00.000Z", "2026-08-10T01:00:00.000Z"),
+    )
+
+    return provider.runAggregateSearch(search).then((result) => {
+      assert.deepEqual(result.rows, [{ count: 0 }], "a summary row must come back even when the total is zero")
+      assert.equal(result.meta.totalEvents, 0)
+      assert.equal(result.meta.returnedRows, 1)
+      // `complete`, not `no-data`: the run finished and one row reported the zero.
+      // This is the exact pair that TW-07's outcome-only rule mis-read.
+      assert.equal(result.meta.outcome, "complete")
+    })
   })
 })
 

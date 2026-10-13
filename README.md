@@ -62,6 +62,17 @@
 > moved 1100 → 1118 across 241 suites, and the new rule is asserted by holding the
 > emptiness fixed and varying only what the run reported, so a regression to
 > row-count reasoning fails on the case that differs.
+> It exits 0 again after TW-08/D13, which found that rule too broad and the reason
+> to be a **unit**: `SearchOutcome` is derived from the transport's `Results: N`
+> line, and `N` counts rows, so a completed search whose single `{count: 0}`
+> summary row reports zero matched events was being called unreadable. The count
+> moved 1118 → 1123 across 243 suites. The rule now takes the run **and the shape**
+> — an outcome cannot answer alone — and the offline provider was corrected so the
+> case is reachable in test at all, which it had not been.
+> **The defect family's sibling, reported alongside it, turned out not to be
+> reachable** — `totalEvents > 0` with no rows cannot occur, because the live client
+> never sets `totalEvents` and the provider derives it from the same rows the
+> reducer sees. Measured, not assumed; recorded in `docs/BACKLOG.md` D13.
 >
 > **One live environment has been verified — partially.** The Splunk MCP evidence
 > adapter has now run against a real **BOTSv1** estate: `discoverIndexes`,

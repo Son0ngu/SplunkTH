@@ -129,17 +129,30 @@ export type SearchOutcome =
   | "unknown"
 
 /**
- * TW-07 (§28): may an EMPTY result be recorded as a NEGATIVE?
+ * TW-08 (§28): does this run ACCOUNT FOR an empty result — may it be recorded
+ * as a NEGATIVE?
  *
- * `no-data` is the only outcome that answers yes, and each of the other five
- * answers no for its own reason — which is why this is a function rather than a
- * comment somebody is expected to remember at five call sites:
+ * TW-07 asked this of the outcome alone and answered "`no-data` is the only
+ * outcome that answers yes". That was wrong, and the mistake is a UNIT mistake:
+ * `SearchOutcome` is derived from the transport's `Results: N` line
+ * (`classifySearchOutcome`), and `N` counts ROWS. `complete` therefore means
+ * "at least one row came back" — it says nothing about whether any EVENT
+ * matched. A bare `| stats count` over a window with nothing in it returns
+ * exactly one row, `{count: 0}`, and Splunk reports `Results: 1` — so `complete`
+ * and zero matched events are not a contradiction at all. They are the ordinary
+ * shape of a completed search that found nothing.
  *
- *   - `complete` — the transport emits it only for a NON-ZERO result count, so
- *     zero rows beside it means the transport and the reduction disagree. An
- *     unexplained absence is not a quiet estate. This is the exclusion a reader
- *     is most likely to think is wrong; it is the one that matters most, because
- *     `complete` sounds like the strongest possible evidence that a search ran.
+ * So the question needs the SHAPE as well as the outcome, and the shape is
+ * `rowsInHand` — the rows that actually reached the reduction:
+ *
+ *   - `no-data` — the transport reported zero rows. Accounted for, whatever
+ *     arrived (nothing can have).
+ *   - `complete` WITH rows in hand — a summary row reporting zero events. The
+ *     search completed and the estate matched nothing. Accounted for.
+ *   - `complete` with NO rows — the transport reported rows and none arrived.
+ *     NOT accounted for: this is the one case TW-07's reasoning was right about,
+ *     and it survives here as the `rowsInHand > 0` requirement rather than as a
+ *     blanket exclusion of `complete`.
  *   - `partial` — the server said the set was clipped. The rows we never read
  *     are exactly what a negative would have to account for.
  *   - `search-failed` — the search never completed. §28: never reported as
@@ -155,11 +168,14 @@ export type SearchOutcome =
  * all ask the same question, and they sit in layers that may not import each
  * other. A per-layer copy is how the answer drifts.
  *
- * A TYPE PREDICATE rather than a boolean, so a caller that indexes a
- * per-outcome table with the remaining outcomes gets the narrowing for free.
+ * NOT a type predicate, unlike its predecessor: the answer no longer depends on
+ * the outcome alone, so there is no union for the outcome to narrow to. A caller
+ * that indexes a per-outcome table must guard `outcome === "no-data"` itself.
  */
-export function establishesNegative(outcome: SearchOutcome): outcome is "no-data" {
-  return outcome === "no-data"
+export function accountsForEmptyResult(outcome: SearchOutcome, rowsInHand: number): boolean {
+  if (outcome === "no-data") return true
+  if (outcome === "complete") return rowsInHand > 0
+  return false
 }
 
 /** What a search cost and returned, before reduction (§19). */

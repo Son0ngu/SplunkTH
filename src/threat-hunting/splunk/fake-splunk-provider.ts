@@ -276,7 +276,12 @@ export class FakeSplunkProvider implements SplunkProvider {
         // so `[earliest, latest)` and `[anchor-width, anchor)` were the same run
         // to it. It reads the bound now — see `#within` — and reports the window.
         window: search.window,
-        outcome: bounded.length > 0 ? "complete" : "no-data",
+        // Read from the RUN's rows, not from the capped ones: `no-data` is a
+        // claim about the estate, and a cap is a claim about us. (They coincide
+        // today, since `maxResultRows` is never 0 — but a provider whose
+        // outcome moves when a budget knob moves is answering the wrong
+        // question, and TW-08 is a milestone about exactly that confusion.)
+        outcome: rows.length > 0 ? "complete" : "no-data",
       },
       columns: bounded.length > 0 ? Object.keys(bounded[0] ?? {}) : [],
       rows: bounded,
@@ -425,8 +430,18 @@ export class FakeSplunkProvider implements SplunkProvider {
   ): Readonly<Record<string, string | number>>[] {
     const grouped = search.spl.match(/\|\s*stats\s+count[^(]*?\bby\s+([^|]+)/i)
     if (grouped === null) {
-      // A bare `stats count` returns one row with one column.
-      return rows.length === 0 ? [] : [{ count: rows.reduce((sum, row) => sum + Number(row["count"] ?? 0), 0) }]
+      // A bare `stats count` returns ONE row with one column — including when the
+      // total is zero.
+      //
+      // TW-08: this used to return `[]` for an empty run, and that guard is why
+      // the whole offline suite could never see the defect TW-08 fixes. Splunk
+      // reports `Results: 1` for a `{count: 0}` summary row, so the run is
+      // `complete` with `totalEvents === 0` — the ordinary shape of a completed
+      // search that found nothing. The fake collapsed it to the zero-ROW shape
+      // instead, which is a different thing (a contradiction) and the only one
+      // downstream was written to handle. The comment above always stated the
+      // live rule; the code implemented its opposite.
+      return [{ count: rows.reduce((sum, row) => sum + Number(row["count"] ?? 0), 0) }]
     }
     const fields = grouped[1]!
       .split(",")

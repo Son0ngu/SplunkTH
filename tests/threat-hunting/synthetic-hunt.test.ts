@@ -219,6 +219,72 @@ function blindHunt(outcome: SearchOutcome): HuntOrchestrator {
   })
 }
 
+/**
+ * TW-08's estate: every search completes and returns exactly one row reporting
+ * zero events.
+ *
+ * This is the shape a bare `| stats count` produces over a quiet window — Splunk
+ * answers `Results: 1` for a `{count: 0}` summary row — and it is the shape that
+ * fell between the two gates. The aggregate path holds a row, so the reducer's
+ * warning (gated on zero ROWS) never fired; the outcome is `complete`, so
+ * TW-07's outcome-only rule refused the negative. A run that had been read
+ * perfectly, over an estate that had answered, was recorded as neither presence
+ * nor absence.
+ *
+ * The raw-evidence path returns NO events under the same outcome, which is the
+ * OTHER shape — the contradiction TW-07 was right about. This scenario never
+ * reaches the EVIDENCE stage (a hunt whose every aggregate search found nothing
+ * has no candidate to narrow to, so the ledger holds AGGREGATION entries only),
+ * so the override is not exercised here; it is kept so the two shapes stay stated
+ * together in one fixture and so this estate can never be misread as claiming an
+ * empty raw-event run is a negative. The reducer-level pair is asserted where it
+ * belongs, in `negative-establishment.test.ts`.
+ */
+class SummaryRowEstate extends FakeSplunkProvider {
+  readonly #outcome: SearchOutcome
+  constructor(outcome: SearchOutcome) {
+    super()
+    this.#outcome = outcome
+  }
+
+  override async runAggregateSearch(search: GuardedSearch): Promise<AggregateSearchResult> {
+    await super.runAggregateSearch(search)
+    return {
+      meta: {
+        totalEvents: 0,
+        returnedRows: 1,
+        executedSpl: search.spl,
+        window: search.window,
+        outcome: this.#outcome,
+      },
+      columns: ["count"],
+      rows: [{ count: 0 }],
+    }
+  }
+
+  override async runEvidenceSearch(search: GuardedSearch): Promise<EvidenceSearchResult> {
+    await super.runEvidenceSearch(search)
+    return {
+      meta: {
+        totalEvents: 0,
+        returnedRows: 0,
+        executedSpl: search.spl,
+        window: search.window,
+        outcome: this.#outcome,
+      },
+      events: [],
+    }
+  }
+}
+
+function summaryRowHunt(outcome: SearchOutcome): HuntOrchestrator {
+  return new HuntOrchestrator({
+    knowledge: new FakeKnowledgeProvider(),
+    splunk: new SummaryRowEstate(outcome),
+    budget: DEFAULT_HUNT_BUDGET,
+  })
+}
+
 describe("§28 — an empty ledger entry is only refuting when the run earned it", () => {
   it("does not record a refutation for a hunt whose searches could not be read", async () => {
     // THE DEFECT THIS PINS, stated as the reader it harmed. `#ledgerEntry`
@@ -293,6 +359,47 @@ describe("§28 — an empty ledger entry is only refuting when the run earned it
     // zero rows: `no-data` IS a successful backend run, `unknown` is not.
     for (const record of hunt.queryLedger.all().filter((entry) => entry.executionStatus === "ok")) {
       assert.equal(record.execution?.backendStatus, "success")
+    }
+  })
+})
+
+// ── TW-08: the same outcome, two shapes, two verdicts ───────────────────────
+
+describe("§28 — a summary row reporting zero is a negative; its absence is not", () => {
+  it("records the refutation for a completed search whose summary row says zero", async () => {
+    // THE DEFECT TW-08 FIXES, stated as the reader it harmed. A hunt over a quiet
+    // estate whose queries are the bare `| stats count` shape ran, was read
+    // without difficulty, and reported zero — and the ledger recorded NEITHER
+    // presence nor absence, because the reducer's warning keyed on zero rows and
+    // the ledger's negative keyed on the `no-data` outcome. Both keys were the
+    // wrong quantity: one is a question about our transport, the other about the
+    // estate, and only the second licenses the word "refuting".
+    const hunt = summaryRowHunt("complete")
+    await hunt.run(SCENARIO)
+
+    const aggregateEntries = hunt.evidenceLedger
+      .all()
+      .filter((entry) => entry.finding.includes("AGGREGATION"))
+    assert.ok(aggregateEntries.length > 0, "the hunt should have executed aggregate searches")
+
+    for (const entry of aggregateEntries) {
+      assert.equal(entry.stance, "refuting", `a completed zero-count run must refute: ${entry.finding}`)
+      assert.match(entry.finding, /^No events matched the AGGREGATION query/u)
+    }
+  })
+
+  it("holds the shape fixed and varies only the outcome", async () => {
+    // The pair that makes the test above mean something. Same estate, same one
+    // row reporting zero, same everything — only the transport's verdict differs,
+    // and the ledger must move. A regression to row-count reasoning passes the
+    // first test and fails this one.
+    const hunt = summaryRowHunt("unknown")
+    await hunt.run(SCENARIO)
+
+    const entries = hunt.evidenceLedger.all()
+    assert.ok(entries.length > 0)
+    for (const entry of entries) {
+      assert.notEqual(entry.stance, "refuting", `a run that could not be read must not refute: ${entry.finding}`)
     }
   })
 })

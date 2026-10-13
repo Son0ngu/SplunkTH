@@ -202,9 +202,12 @@ profiler's *warning code* had to change with it. The status was already right;
 the warning it pushed alongside was `no-rows`, the code whose entire meaning is
 "the search ran and the estate was quiet" — so a reader who trusted the code over
 the status got the opposite answer. It is `negative-unestablished` now, and the
-rule behind the choice (`establishesNegative`, one outcome wide, beside
-`SearchOutcome`) is shared with the reducer, the analyzer and the evidence
-ledger rather than restated here.
+rule behind the choice (`accountsForEmptyResult`, beside `SearchOutcome`) is
+shared with the reducer, the analyzer and the evidence ledger rather than restated
+here. **The rule takes the run *and* the shape** (TW-08): a `complete` outcome
+accounts for an empty result only when a row arrived to report it, because a bare
+`| stats count` over a quiet window is `complete` with `Results: 1` and zero
+events matched. An outcome-only test calls that run's negative unearned.
 `GuardedSearch.guardStatus` cannot even **express** `DENY`, so a denied request is
 not merely unexecuted — it is unexecutable, which is the structural safety the
 provider's constructor enforces. The test asserts
