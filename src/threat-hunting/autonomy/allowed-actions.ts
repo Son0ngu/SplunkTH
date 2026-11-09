@@ -140,11 +140,12 @@ export function allowedActions(input: AllowedActionInput): readonly HuntActionTy
   const hasOpenHypothesis = input.openHypotheses > 0
 
   // (2) forming the first (or a further) hypothesis.
-  if (remaining.hypothesesRemaining > 0 && input.knowledgeAvailability !== "unavailable") {
-    // Forming a hypothesis requires the behavior, which the interpreter already
-    // produced — but a hunt whose knowledge plane is entirely down still forms
-    // hypotheses from the threat text alone. So this is NOT gated on knowledge;
-    // the gate above is only that a hypothesis needs *something* to be about.
+  if (remaining.hypothesesRemaining > 0) {
+    // NOT gated on knowledge: the interpreter derives the behaviour from the
+    // THREAT TEXT, so a hunt whose knowledge plane is entirely down still has
+    // something to be about. Gating this on knowledge made a canonical plan
+    // that opens with FORM_HYPOTHESIS stall on two invalid actions before it
+    // ever asked the evidence plane anything.
     allowed.push("FORM_HYPOTHESIS")
   }
 

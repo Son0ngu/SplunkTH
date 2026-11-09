@@ -196,6 +196,26 @@ describe("§22 — a knowledge outage is not a knowledge gap", () => {
       )
     }
   })
+
+  it("still lets the planner form its hypothesis when the knowledge plane is down", async () => {
+    // The interpreter already derived the behaviour from the threat text, so a
+    // hypothesis has something to be about with no documentation at all. The
+    // canonical script opens with FORM_HYPOTHESIS; refusing it because the
+    // knowledge plane is down makes the hunt stop on two invalid actions
+    // before it ever asks the evidence plane a question.
+    const { hunt } = controller({ knowledgeUnavailable: true, evidenceUnavailable: false })
+    const result = await hunt.run(SCENARIO)
+
+    assert.notEqual(
+      result.termination,
+      "repeated-invalid-actions",
+      `the canonical plan stalled on invalid actions:\n${result.terminationDetail}`,
+    )
+    assert.ok(
+      hunt.queryLedger.all().some((record) => record.executionStatus === "ok"),
+      "the hunt should reach live telemetry on evidence alone",
+    )
+  })
 })
 
 // ── §23: an outage is not a refutation ──────────────────────────────────────
