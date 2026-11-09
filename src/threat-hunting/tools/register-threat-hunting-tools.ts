@@ -63,7 +63,8 @@ import type { GuardedSearch, SplunkProvider } from "../splunk/splunk-provider.ts
 import { HuntOrchestrator, DEFAULT_HUNT_BUDGET } from "../hunt-orchestrator.ts"
 import { guardedSearch } from "../splunk/splunk-provider.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
-import { isRefusal, windowForIntent } from "../planning/search-window.ts"
+import { isRefusal, renderWindow, windowForIntent } from "../planning/search-window.ts"
+import type { SearchWindow } from "../planning/search-window.ts"
 import {
   isBareFieldIdentifier,
   isSafeIndexOrSourcetype,
@@ -317,7 +318,7 @@ function estimateSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
       const lookbackSeconds = numberOr(value["lookbackSeconds"], 3600)
       const spl = `search index=${indexes.join(" OR index=")}${
         sourcetypes.length > 0 ? ` sourcetype=${sourcetypes[0]}` : ""
-      } earliest=-${lookbackSeconds}s | stats count`
+      } | stats count`
       // Costing is not exempt from admission: an estimate is asked of the
       // provider through the same guarded shape every other search uses, and a
       // query the guard refuses is refused here too.
@@ -389,7 +390,6 @@ function runAggregateSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
       const terms = indexes.map((index) => `index=${index}`)
       if (sourcetypes.length > 0) terms.push(`sourcetype=${sourcetypes[0]}`)
       for (const filter of filters) terms.push(`${filter.field}="${filter.value.replace(/"/g, '\\"')}"`)
-      terms.push(`earliest=-${lookbackSeconds}s`)
       const spl = `search ${terms.join(" ")} | stats count${
         groupBy.length > 0 ? ` by ${groupBy.join(", ")}` : ""
       }`
@@ -465,7 +465,6 @@ function runEvidenceSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
       const terms = indexes.map((index) => `index=${index}`)
       if (sourcetypes.length > 0) terms.push(`sourcetype=${sourcetypes[0]}`)
       for (const filter of filters) terms.push(`${filter.field}="${filter.value.replace(/"/g, '\\"')}"`)
-      terms.push(`earliest=-${lookbackSeconds}s`)
       // The requested count is expressed in the query so the GUARD can see it
       // and refuse an over-budget request, rather than the provider quietly
       // clamping and the caller believing it got everything. That is true now:
@@ -903,6 +902,44 @@ function requireFilterIdentifiers(
 }
 
 /**
+ * Insert the resolved window into the search clause, before the first pipe that
+ * is NOT inside a quoted value.
+ *
+ * A naive `indexOf("|")` is wrong here: a filter value may contain a pipe
+ * (`field="a|b"` is data, not a command), and inserting the window there would
+ * split the value and change the query.
+ */
+function firstPipeOutsideQuotes(spl: string): number {
+  let quote: string | undefined
+  for (let i = 0; i < spl.length; i += 1) {
+    const ch = spl[i]
+    if (quote !== undefined) {
+      if (ch === "\\") {
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = undefined
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (ch === "|") return i
+  }
+  return -1
+}
+
+function withWindow(spl: string, window: SearchWindow): string {
+  const rendered = renderWindow(window)
+  const pipe = firstPipeOutsideQuotes(spl)
+  if (pipe === -1) return `${spl} ${rendered}`
+  const head = spl.slice(0, pipe).trimEnd()
+  const tail = spl.slice(pipe)
+  return `${head} ${rendered} ${tail}`
+}
+
+/**
  * Admit a composed query through the EXISTING guard, then mint the guarded shape.
  *
  * **This is the only place in this file that calls `guardedSearch`**, and a test
@@ -948,10 +985,11 @@ function admitSearch(
         `(${window.refusal}). §16 denies an unbounded search.`,
     )
   }
+  const spl = withWindow(request.spl, window)
   const candidate: SPLCandidate = {
     id,
     intentId: id,
-    spl: request.spl,
+    spl,
     window,
     appliedGuidelines: [],
     usesDataModel: false,
@@ -971,6 +1009,7 @@ function admitSearch(
     indexes: request.indexes,
     ...(request.sourcetypes.length > 0 ? { sourcetypes: request.sourcetypes } : {}),
     timeRangeSeconds: request.lookbackSeconds,
+    window,
     groupBy: fields,
     // The guard reads neither `groupBy` nor `requiredFields`; they are carried so
     // the intent is not a lie about what the query reads, not because the guard
@@ -987,7 +1026,7 @@ function admitSearch(
   )
   if (decision.status === "DENY") throw new GuardedQueryRefused(request.tool, decision)
 
-  return guardedSearch(decision.rewrittenSpl ?? request.spl, budget, decision, window)
+  return guardedSearch(decision.rewrittenSpl ?? spl, budget, decision, window)
 }
 
 /** Narrowing helper: the descriptor's `validateInput` receives `unknown`. */

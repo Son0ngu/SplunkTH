@@ -119,6 +119,34 @@ describe("the threat-hunting surface composes", () => {
       "the query was refused but reached the provider anyway",
     )
   })
+  it("composes an ABSOLUTE window, so the estate-anchored guard admits it", async () => {
+    // The provider declares the synthetic estate's domain, so `admitSearch`
+    // resolves a window against that domain. A relative `earliest=-3600s` in the
+    // composed SPL contradicts the typed window and the guard refuses it — the
+    // tool would be unusable for the only estate it ships against.
+    const surface = await createHuntToolSurface()
+    const aggregate = surface.tools.find((t) => t.descriptor.name === "run_aggregate_search")
+    assert.ok(aggregate !== undefined)
+    const callable = aggregate.descriptor as unknown as {
+      execute: (input: JsonValue) => Promise<unknown>
+    }
+
+    await callable.execute({
+      indexes: ["endpoint"],
+      sourcetypes: ["acme:process"],
+      groupBy: ["host_name"],
+      lookbackSeconds: 3600,
+    })
+
+    const executed = (
+      surface.splunk as unknown as { executedSearches: { spl: string }[] }
+    ).executedSearches
+    assert.equal(executed.length, 1, "the admitted query reached the provider")
+    const spl = executed[0]!.spl
+    assert.match(spl, /\bearliest=\d+\b/, "the window is rendered as absolute epoch seconds")
+    assert.match(spl, /\blatest=\d+\b/)
+    assert.doesNotMatch(spl, /earliest=-/, "a relative term cannot be checked against the typed window")
+  })
 })
 
 describe("the surface has a caller in `src/`", () => {

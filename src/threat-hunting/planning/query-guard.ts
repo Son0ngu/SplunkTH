@@ -350,6 +350,27 @@ export class QueryGuard {
       }
     }
 
+    // The RESOLVED window may be narrower than the reach the intent asked for:
+    // `windowForIntent` clamps a reach to the budget before a window exists. The
+    // clamped query would search less than the caller asked about, and a miss
+    // inside the unsearched part would read as a negative — so the REQUEST is
+    // refused here even though the window itself is now within the budget.
+    if (
+      intent.timeRangeSeconds !== undefined &&
+      intent.timeRangeSeconds > budget.maxLookbackSeconds &&
+      !reasons.some((reason) => reason.code === "time-range-exceeds-budget")
+    ) {
+      reasons.push({
+        code: "time-range-exceeds-budget",
+        message:
+          `the intent asks for ${intent.timeRangeSeconds}s, past the budget of ` +
+          `${budget.maxLookbackSeconds}s; the window was clamped before the query was built, ` +
+          `which would search less than it was asked about`,
+        severity: "deny",
+        remedy: `reduce the request to at most ${budget.maxLookbackSeconds}s, or raise the budget deliberately`,
+      })
+    }
+
     // ── result volume ───────────────────────────────────────────────────────
     const intentRows = intent.stage === "EVIDENCE" ? 0 : inferRowRequest(candidate.spl)
     if (intentRows !== undefined && intentRows > budget.maxResultRows) {
