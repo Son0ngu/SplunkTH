@@ -464,17 +464,28 @@ async function main(): Promise<number> {
     process.stderr.write("--threat only means something with --program record.\n")
     return 2
   }
+  // Checked BEFORE the single-run modes below, because each of them returns:
+  // a guard placed after `--baseline`/`--program` would never see these flags
+  // and would let them be silently ignored — the latent shape this CLI removes.
+  if (
+    (options.proposalOut !== undefined || options.noExclusionsJustification !== undefined) &&
+    options.huntRun === undefined
+  ) {
+    process.stderr.write("--proposal-out and --no-exclusions-justification only mean something with --hunt-run.\n")
+    return 2
+  }
 
   if (options.baseline) {
     if (
       options.hunt ||
       options.prompt !== undefined ||
       options.maxTurns !== undefined ||
-      options.reviewer !== undefined
+      options.reviewer !== undefined ||
+      options.model !== undefined
     ) {
       process.stderr.write(
-        "--baseline runs on its own and opens no session, so --hunt, --prompt, --max-turns and " +
-          "--reviewer would be silently ignored here.\n",
+        "--baseline runs on its own and opens no session, so --hunt, --prompt, --max-turns, " +
+          "--reviewer and --model would be silently ignored here.\n",
       )
       return 2
     }
@@ -511,11 +522,12 @@ async function main(): Promise<number> {
       options.hunt ||
       options.prompt !== undefined ||
       options.maxTurns !== undefined ||
-      options.reviewer !== undefined
+      options.reviewer !== undefined ||
+      (options.model !== undefined && options.program === "report")
     ) {
       process.stderr.write(
         "--program runs on its own and opens no session, so --hunt, --prompt, --max-turns and " +
-          "--reviewer would be silently ignored here.\n",
+          "--reviewer would be silently ignored here; --model is used only by `record`.\n",
       )
       return 2
     }
@@ -555,14 +567,6 @@ async function main(): Promise<number> {
     } finally {
       process.off("SIGINT", onSigint)
     }
-  }
-
-  if (
-    (options.proposalOut !== undefined || options.noExclusionsJustification !== undefined) &&
-    options.huntRun === undefined
-  ) {
-    process.stderr.write("--proposal-out and --no-exclusions-justification only mean something with --hunt-run.\n")
-    return 2
   }
 
   // `--hunt-run` is a whole mode like `--review`: it opens no session, reads a

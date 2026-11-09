@@ -271,5 +271,16 @@ describe("the CLI reaches both TASK 1.8 modes", () => {
     assert.match(source, /case "--baseline":/)
     assert.match(source, /await runProgram\(/)
     assert.match(source, /await runBaseline\(/)
+
+    // Both single-run blocks RETURN. A guard placed after them is unreachable
+    // for `--baseline --proposal-out`, and the flag is silently ignored — the
+    // latent shape the CLI has been removing one flag at a time.
+    const proposalGuard = source.indexOf("only mean something with --hunt-run")
+    const baselineBlock = source.indexOf("if (options.baseline)")
+    assert.ok(proposalGuard !== -1 && baselineBlock !== -1)
+    assert.ok(
+      proposalGuard < baselineBlock,
+      "the --proposal-out guard must run before the returning --baseline block",
+    )
   })
 })
