@@ -152,10 +152,9 @@ describe("data-all — indexes, sourcetypes and accelerated data models", () => 
     assert.ok(lines.some((line) => /^cannot list:/.test(line)))
   })
 
-  test("does not print the synthetic corpus's models beside an estate that is not synthetic", async () => {
-    // One enterprise's documentation is not another's configuration. When the
-    // evidence plane is not the synthetic estate and no knowledge provider was
-    // supplied, the models are UNKNOWN — not ACME's.
+  test("does not print another enterprise's models beside this estate", async () => {
+    // One enterprise's documentation is not another's configuration. When no
+    // knowledge provider was supplied, the models are UNKNOWN — not ACME's.
     const lines: string[] = []
     const code = await runDataAll({
       write: (line) => lines.push(line),
@@ -165,9 +164,7 @@ describe("data-all — indexes, sourcetypes and accelerated data models", () => 
     assert.ok(lines.some((line) => /^index\s+endpoint\b/.test(line)))
     assert.ok(
       lines.some((line) =>
-        /^warning\s+datamodel knowledge unavailable: the synthetic corpus is not a reading/.test(
-          line,
-        ),
+        /^warning\s+datamodel knowledge unavailable: no knowledge provider is configured/.test(line),
       ),
       `expected the knowledge gap to be stated, got:\n${lines.join("\n")}`,
     )
@@ -175,5 +172,36 @@ describe("data-all — indexes, sourcetypes and accelerated data models", () => 
       !lines.some((line) => /^datamodel\s+Endpoint\./.test(line)),
       "the synthetic corpus's models must not be presented as this estate's",
     )
+  })
+})
+
+describe("there is no synthetic fallback for a data-plane reading", () => {
+  test("data-collect refuses with no live endpoint, instead of answering from a fake", async () => {
+    const lines: string[] = []
+    const code = await runDataCollect({
+      field: "process_command_line",
+      env: {},
+      write: (line) => lines.push(line),
+    })
+    assert.equal(code, 2)
+    assert.ok(
+      lines.some((line) => /^cannot collect: .*no live search endpoint is configured/.test(line)),
+      `expected the refusal, got:\n${lines.join("\n")}`,
+    )
+    assert.ok(
+      !lines.some((line) => line.startsWith("field ") || line.startsWith("match ")),
+      "a refused command must not produce a reading",
+    )
+  })
+
+  test("data-all refuses with no live endpoint, instead of answering from a fake", async () => {
+    const lines: string[] = []
+    const code = await runDataAll({ env: {}, write: (line) => lines.push(line) })
+    assert.equal(code, 2)
+    assert.ok(
+      lines.some((line) => /^cannot list: .*no live search endpoint is configured/.test(line)),
+      `expected the refusal, got:\n${lines.join("\n")}`,
+    )
+    assert.ok(!lines.some((line) => line.startsWith("index ")))
   })
 })

@@ -27,9 +27,17 @@
  * A field that no index reports is `not-found`, not zero coverage: the loop asks
  * every sourcetype it knows, and if the calls themselves failed the result is a
  * partial reading with an error, not an absence.
+ *
+ * THERE IS NO SYNTHETIC FALLBACK
+ *
+ * Unlike a hunt — which has an offline demo mode — these commands read the
+ * ESTATE. A synthetic answer here would be indistinguishable from a real one
+ * except for one label line, and the whole point is to know what the running
+ * system actually has. With no `SPLUNK_MCP_ENDPOINT` they refuse and say so.
+ * Tests inject a provider through `dependencies`; the production path has none
+ * to fall back to.
  */
 
-import { FakeKnowledgeProvider } from "../threat-hunting/knowledge/fake-knowledge-provider.ts"
 import type { KnowledgeProvider } from "../threat-hunting/knowledge/knowledge-provider.ts"
 import type { SplunkProvider } from "../threat-hunting/splunk/splunk-provider.ts"
 import type { FieldProfile } from "../threat-hunting/types/telemetry.ts"
@@ -60,7 +68,7 @@ export interface DataAllOptions {
 interface Plane {
   readonly splunk: SplunkProvider
   readonly label: string
-  readonly source: "live" | "synthetic" | "injected"
+  readonly source: "live" | "injected"
 }
 
 function planeOf(
@@ -74,11 +82,18 @@ function planeOf(
       source: "injected",
     }
   }
+  const endpoint = env["SPLUNK_MCP_ENDPOINT"]?.trim()
+  if (endpoint === undefined || endpoint === "") {
+    throw new Error(
+      "no live search endpoint is configured (SPLUNK_MCP_ENDPOINT). These commands read the " +
+        "estate, and there is no synthetic fallback: a fake answer would look like a real one.",
+    )
+  }
   const plane = evidencePlane(env)
   return {
     splunk: plane.splunk,
     label: plane.label,
-    source: plane.label.startsWith("live") ? "live" : "synthetic",
+    source: "live",
   }
 }
 
@@ -242,18 +257,15 @@ export async function runDataAll(options: DataAllOptions): Promise<number> {
   // line, because "accelerated" here is a documented claim and not an
   // observation; no live probe exists to confirm it.
   //
-  // The synthetic corpus is used ONLY when the evidence plane is synthetic too.
-  // Printing ACME's documented models beside a real estate's indexes would
-  // present one enterprise's documentation as another's configuration — the
-  // two-plane confusion the mapper exists to prevent.
+  // There is no knowledge fallback either: the synthetic ACME corpus describes a
+  // different enterprise, and printing its models as this estate's would be the
+  // two-plane confusion the mapper exists to prevent. Unknown is stated.
   let accelerated = 0
-  const knowledge: KnowledgeProvider | undefined =
-    options.dependencies?.knowledge ??
-    (plane.source === "synthetic" ? new FakeKnowledgeProvider() : undefined)
+  const knowledge: KnowledgeProvider | undefined = options.dependencies?.knowledge
   if (knowledge === undefined) {
     options.write(
-      "warning       datamodel knowledge unavailable: the synthetic corpus is not a reading " +
-        "of this estate, and no live knowledge provider is configured (LIVE-02)",
+      "warning       datamodel knowledge unavailable: no knowledge provider is configured " +
+        "(LIVE-02), so the accelerated list is UNKNOWN, not empty",
     )
     errors += 1
   } else {

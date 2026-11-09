@@ -12,6 +12,6 @@ node scripts/data-collect.ts $ARGUMENTS
 
 Then state in one sentence whether the field exists and where it was found. Do
 not invent or extrapolate results, and do not run a different query: the script
-is the reading, and its `evidence` line says which plane answered (synthetic
-when `SPLUNK_MCP_ENDPOINT` is unset). If the command exits non-zero, show the
-error and the exit code rather than describing a result.
+is the reading. It requires a configured `SPLUNK_MCP_ENDPOINT`; with none it
+refuses rather than answering from a synthetic estate. If the command exits
+non-zero, show the error and the exit code rather than describing a result.

@@ -2,9 +2,9 @@
  * `scripts/data-collect.ts <field> [--index <index>]` — see src/cli/data-collect.ts.
  *
  * A thin entry point so the slash command can run one deterministic command.
- * The provider is chosen by `evidencePlane` exactly as the hunts choose it:
- * `SPLUNK_MCP_ENDPOINT` unset means the synthetic estate, and the output says
- * which plane answered.
+ * The provider is chosen by `evidencePlane` exactly as the hunts choose it, and
+ * there is no synthetic fallback: with no `SPLUNK_MCP_ENDPOINT` the command
+ * refuses, because a data-plane reading is a claim about the running estate.
  */
 
 import { redactSecrets } from "../src/util/redact.ts"
