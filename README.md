@@ -2,6 +2,10 @@
 
 **SplunkTH is an experimental AI harness for enterprise threat hunting and detection engineering.**
 
+**Product decision (2026-11-09):** SplunkTH is the product; the generic agent harness is the
+infrastructure it runs on, and `design/GOALS.md` is superseded as product goals. See
+[docs/STATUS.md](docs/STATUS.md).
+
 > ⚠️ **Status: the generic harness core AND the Splunk threat-hunting specialization are
 > IMPLEMENTED and tested offline.** See [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for what
 > actually runs, and what is verified versus unverified.
