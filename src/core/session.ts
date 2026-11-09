@@ -57,6 +57,7 @@ export class SessionState {
   readonly registry = new DefaultToolRegistry()
   readonly ruleStore: RuleStore
   readonly profile: ProfileName
+  readonly systemBlocks: readonly SystemInstruction[]
   readonly rules: readonly PermissionRule[]
   readonly preparationContext: PermissionPreparationContext
   readonly permissionStateValue: import("../types/permission.ts").PermissionState
@@ -69,6 +70,7 @@ export class SessionState {
     // than running with an undefined boundary (PERMISSIONS.md §14.1).
     this.workspaceRootRealPath = realpathSync(config.workingDirectory)
     this.profile = config.profile
+    this.systemBlocks = config.systemBlocks
 
     const compiled = compileProfile(
       getProfile(config.profile),
@@ -149,7 +151,7 @@ export class SessionManager {
       {
         sessionId: this.state.sessionId,
         model: this.state.model,
-        systemBlocks: [],
+        systemBlocks: this.state.systemBlocks,
         ...(this.#limits.maxTurns !== undefined ? { maxTurns: this.#limits.maxTurns } : {}),
         ...(this.#limits.maxTokens !== undefined ? { maxTokens: this.#limits.maxTokens } : {}),
         ...(this.#limits.maxRetries !== undefined
@@ -181,8 +183,14 @@ export class SessionManager {
       },
     )
 
+    // The transcript is the conversation. A caller supplies the NEW messages for
+    // this run; the prior turns are already committed and must be replayed to the
+    // provider, or the CLI is stateless between prompts.
+    const prior = this.state.transcript.modelVisible()
+    const loopInput = [...prior, ...initialMessages]
+
     // L4: the loop does not write the transcript. This is the commit point.
-    const result = await loop.run(initialMessages, options)
+    const result = await loop.run(loopInput, options)
 
     // Committed from the loop's CAUSAL stream, not from the event stream and not
     // as a batch appended after the run. Committing here, in the order the loop
