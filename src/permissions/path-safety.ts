@@ -7,7 +7,7 @@
  */
 
 import { basename, dirname, resolve, sep } from "node:path"
-import { realpathSync, statSync } from "node:fs"
+import { realpathSync, statSync, lstatSync, readlinkSync } from "node:fs"
 
 import type {
   FileOperation,
@@ -128,7 +128,16 @@ export function canonicalContainmentTarget(
   // everything that exists, and the missing remainder cannot contain a link
   // because it does not exist.
   const prefix = realpathPrefix(resource.resolvedPath)
-  if (prefix !== undefined) return prefix
+  if (prefix !== undefined) {
+    // `realpathPrefix` cannot see a destination that is itself a dangling
+    // symlink: it fails ENOENT for the link and falls back to the link's own
+    // directory, which reads as "inside" while `writeFile` would follow the
+    // link and create the target elsewhere.
+    const link = danglingLinkDestination(resource.resolvedPath)
+    if (link.kind === "unresolvable") return undefined
+    if (link.kind === "resolved") return link.path
+    return prefix
+  }
 
   // No prefix resolved, or the walk hit an unresolvable component (a symlink
   // loop). The destination is unknowable, so the caller must fail closed.
@@ -185,6 +194,76 @@ function tryRealpath(path: string): RealpathAttempt {
     if (code === "ELOOP") return { kind: "unresolvable" }
     return { kind: "missing" }
   }
+}
+
+/**
+ * Resolve the destination of a path that is ITSELF a dangling symlink.
+ *
+ * `realpathPrefix` cannot: `realpath` fails with ENOENT for a dangling link,
+ * so the walk falls back to the link's parent and certifies the LINK's
+ * directory as the destination. That is the escape: `writeFile` follows the
+ * link and creates the target outside the workspace.
+ *
+ * The link target is read lexically (`readlink`), resolved against the link's
+ * own directory (so `..` is normalized), and canonically resolved through its
+ * existing prefix. A chain is followed with a depth cap; a loop fails closed.
+ */
+function danglingLinkDestination(
+  path: string,
+): { kind: "not-a-link" } | { kind: "resolved"; path: string } | { kind: "unresolvable" } {
+  let current = path
+  const seen = new Set<string>()
+
+  for (let depth = 0; depth < 40; depth += 1) {
+    if (seen.has(current)) return { kind: "unresolvable" }
+    seen.add(current)
+
+    let info: ReturnType<typeof lstatSync>
+    try {
+      info = lstatSync(current)
+    } catch {
+      return { kind: "not-a-link" }
+    }
+    if (!info.isSymbolicLink()) return { kind: "not-a-link" }
+
+    let target: string
+    try {
+      target = readlinkSync(current)
+    } catch {
+      return { kind: "unresolvable" }
+    }
+    const absoluteTarget = resolve(dirname(current), target)
+
+    // An EXISTING link was already fully resolved by `realpathPrefix`.
+    try {
+      realpathSync(absoluteTarget)
+      return { kind: "not-a-link" }
+    } catch {
+      // fall through: the target is missing
+    }
+
+    // If the target is itself a dangling link, follow the chain.
+    let targetInfo: ReturnType<typeof lstatSync>
+    try {
+      targetInfo = lstatSync(absoluteTarget)
+    } catch {
+      const prefix = realpathPrefix(absoluteTarget)
+      return prefix === undefined
+        ? { kind: "unresolvable" }
+        : { kind: "resolved", path: prefix }
+    }
+    if (targetInfo.isSymbolicLink()) {
+      current = absoluteTarget
+      continue
+    }
+
+    const prefix = realpathPrefix(absoluteTarget)
+    return prefix === undefined
+      ? { kind: "unresolvable" }
+      : { kind: "resolved", path: prefix }
+  }
+
+  return { kind: "unresolvable" }
 }
 
 /**

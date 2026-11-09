@@ -150,6 +150,26 @@ test("D′ a write to an existing file reached through an outside symlink is den
   }
 })
 
+/** Case D″ — a dangling symlink whose TARGET is outside must be rejected. */
+test("D″ a write to a dangling symlink whose target is outside is denied", async () => {
+  const workspace = createTempWorkspace()
+  const outside = createTempWorkspace("splunkth-outside-")
+  try {
+    // The link itself is inside; `writeFile` follows it and creates the target.
+    // `realpathPrefix` cannot see the destination because the link resolves to
+    // nothing, so it falls back to the link's own directory and reads "inside".
+    const target = outside.path("created-by-write.txt")
+    symlinkSync(target, workspace.path("link"))
+    const outcome = await attemptWrite(workspace.realRoot, workspace.root, "link")
+    assert.equal(outcome.kind, "deny")
+    assert.equal(outcome.deniedBy, "WorkspaceWriteBoundary")
+    assert.equal(existsSync(target), false, "the write must not have escaped")
+  } finally {
+    workspace.cleanup()
+    outside.cleanup()
+  }
+})
+
 /** Case E — a symlink in the MIDDLE of the path, with a non-existent tail. */
 test("E a write through a nested symlink with a new trailing component is denied", async () => {
   const workspace = createTempWorkspace()
