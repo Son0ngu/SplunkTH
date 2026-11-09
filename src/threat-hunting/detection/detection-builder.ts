@@ -93,7 +93,13 @@ export class DetectionBuilder {
     }
 
     const spl = this.#detectionSpl(hypothesis, mapping, input)
-    const exclusions = this.#exclusions(hypothesis, mapping)
+    // Only exclusions the rule can EXPRESS count as exclusions. A pattern named
+    // on a surface with no path-bearing field is still a known false positive,
+    // but no clause was emitted for it, and saying otherwise would describe a
+    // rule that does not exist.
+    const exclusionPlan = this.#exclusionPlan(hypothesis, mapping)
+    const exclusions =
+      exclusionPlan.field === undefined ? [] : exclusionPlan.patterns
 
     const huntVersusDetection: HuntVersusDetection = {
       huntSpl: huntCandidate.spl,
@@ -174,34 +180,64 @@ export class DetectionBuilder {
       if (condition !== undefined) terms.push(condition)
     }
 
-    const exclusions = this.#exclusions(hypothesis, mapping)
-    const exclusionField = commandLineField ?? mapping.fieldMapping["file path"] ?? "process_command_line"
+    const { field: exclusionField, patterns: exclusions } = this.#exclusionPlan(hypothesis, mapping)
     const exclusionClause =
-      exclusions.length > 0
+      exclusions.length > 0 && exclusionField !== undefined
         ? ` NOT (${exclusions.map((pattern) => `${exclusionField}="${escapeSplValue(pattern)}"`).join(" OR ")})`
         : ""
 
     // No aggregation, no time bound in the rule text: an alert evaluates each
     // incoming event, and a hard-coded `earliest=-30d` in a saved search is a
     // common and confusing mistake.
-    const projection =
-      commandLineField !== undefined
-        ? ` | fields ${[mapping.fieldMapping["host"], mapping.fieldMapping["user"], processName, commandLineField]
-            .filter((field): field is string => field !== undefined)
-            .join(" ")}`
-        : ""
+    //
+    // The projection is every field the mapping actually resolved, not only the
+    // command line. A credential-access or file rule has no command line, and
+    // without a projection its rows describe nothing — the backtest adapter
+    // refuses it as `no-projection`, which is right, because a firing that
+    // returns no fields cannot be acted on.
+    const projectionFields = [
+      mapping.fieldMapping["host"],
+      mapping.fieldMapping["user"],
+      processName,
+      commandLineField,
+      mapping.fieldMapping["file name"],
+      mapping.fieldMapping["file path"],
+      mapping.fieldMapping["action"],
+    ].filter((field): field is string => field !== undefined)
+    const projected = [...new Set(projectionFields)]
+    const projection = projected.length > 0 ? ` | fields ${projected.join(" ")}` : ""
 
     return `search ${terms.join(" ")}${exclusionClause}${projection}`
   }
 
-  #exclusions(hypothesis: HuntingHypothesis, mapping: TelemetryMapping): string[] {
+  /**
+   * The field an exclusion can be expressed on, and the patterns it would carry.
+   *
+   * The pattern the hypothesis names is a path prefix. Only the command line,
+   * the file path and the file name can express one. A surface with none of
+   * those — authentication, for instance — gets no clause rather than a
+   * `process_command_line` fallback that names a field the estate never
+   * certified. The absence is then the validator's `exclusion-absent`, which
+   * asks a human to say why; inventing a field would ask nobody anything.
+   */
+  #exclusionPlan(
+    hypothesis: HuntingHypothesis,
+    mapping: TelemetryMapping,
+  ): { field: string | undefined; patterns: readonly string[] } {
+    const field =
+      mapping.fieldMapping["command line"] ??
+      mapping.fieldMapping["file path"] ??
+      mapping.fieldMapping["file name"]
+    return { field, patterns: this.#exclusions(hypothesis) }
+  }
+
+  #exclusions(hypothesis: HuntingHypothesis): string[] {
     // Derived from the hypothesis's OWN alternatives, which is what makes them
     // specific: the alternatives name path prefixes, not categories.
     const fromAlternatives = hypothesis.alternativeExplanations
       .map((alternative) => pathPrefixIn(alternative))
       .filter((pattern): pattern is string => pattern !== undefined)
 
-    void mapping
     return [...new Set(fromAlternatives)]
   }
 
