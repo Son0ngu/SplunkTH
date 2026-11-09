@@ -207,6 +207,18 @@ export class SplunkMCPProvider implements SplunkProvider {
     return this.#lastErrorCategory
   }
 
+  /**
+   * The configured estate domain, if any.
+   *
+   * The interface declares this field and every consumer copies it through
+   * `estateWindowField(provider)`. Storing it only in a private field made the
+   * live adapter answer `undefined`, so its hunts anchored to the wall clock
+   * while every offline test — whose fake declares the field — stayed green.
+   */
+  get estateWindow(): { readonly earliest: string; readonly latest: string } | undefined {
+    return this.#estateWindow
+  }
+
   /** §13: execution metadata for an intent, or `undefined` when it never ran. */
   executionMetaFor(intentId: string): ExecutionMeta | undefined {
     return this.#lastExecution.get(intentId)

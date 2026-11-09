@@ -26,7 +26,10 @@ import { describe, it } from "node:test"
 
 import { SplunkMCPProvider } from "../../src/threat-hunting/splunk/splunk-mcp-provider.ts"
 import { guardedSearch } from "../../src/threat-hunting/splunk/splunk-provider.ts"
-import { searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
+import {
+  estateWindowField,
+  searchWindow,
+} from "../../src/threat-hunting/planning/search-window.ts"
 import {
   HuntCancelledError,
   McpTransportError,
@@ -161,6 +164,33 @@ function provider(
 function guarded(spl: string, budget: QueryBudget = BUDGET) {
   return guardedSearch(spl, budget, allow(), WINDOW)
 }
+
+// ── the estate window survives the adapter ──────────────────────────────────
+
+describe("the adapter publishes the configured estate window", () => {
+  it("estateWindowField() reads it off the provider", () => {
+    // The CLI composes the environment profile with `estateWindowField(splunk)`,
+    // and that composition is what anchors every search window to the estate's
+    // own domain instead of wall-clock now. A provider that keeps the window in
+    // a private field satisfies every other test here — it is only this getter,
+    // reached through the same helper the CLI uses, that makes the anchor exist
+    // at the layer that consumes it.
+    const configured = {
+      earliest: "2016-08-01T00:00:00.000Z",
+      latest: "2016-08-29T05:58:59.000Z",
+    }
+    const instance = provider(new FakeMcpTransport(), { estateWindow: configured })
+
+    assert.deepEqual(estateWindowField(instance), { estateWindow: configured })
+  })
+
+  it("reports nothing when no window is configured", () => {
+    // Undefined must stay undefined rather than becoming an empty object: the
+    // CLI spreads it into a profile, and `{estateWindow: undefined}` would tell
+    // the window resolver the estate has a domain it cannot name.
+    assert.deepEqual(estateWindowField(provider(new FakeMcpTransport())), {})
+  })
+})
 
 // ── §7: index discovery ─────────────────────────────────────────────────────
 
@@ -621,6 +651,10 @@ describe("§23 — unguarded execution is not expressible", () => {
       "constructor",
       "sourceId",
       "lastErrorCategory",
+      // Read-only publication of the configured estate domain. The CLI spreads
+      // it into the environment profile, so every window is anchored to the
+      // estate; it exposes a value the caller already configured, never a query.
+      "estateWindow",
       "executionMetaFor",
       "discoverIndexes",
       "discoverSourcetypes",
