@@ -43,6 +43,7 @@ import type { SPLCandidate, GuardDecision, GuardReason, QueryBudget, QueryIntent
 import type { SplunkEnvironmentProfile } from "../types/telemetry.ts"
 import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
 import { analyseSpl } from "../../permissions/spl-risk.ts"
+import { isBareFieldIdentifier, isSafeIndexOrSourcetype } from "./spl-text.ts"
 import {
   effectiveMaxSeconds,
   estateAnchor,
@@ -114,6 +115,63 @@ export class QueryGuard {
         severity: "deny",
         remedy: "add an explicit index term",
       })
+    }
+
+    // ── identifiers that will be INTERPOLATED ───────────────────────────────
+    //
+    // The guard is the second layer, not the first: the model-facing tools and
+    // the action validator check the same strings. It is repeated here because
+    // intent fields are composed into SPL by more than one writer, and a value
+    // containing a pipe or whitespace turns a field name into a command. These
+    // run after the wildcard checks so `index=*` keeps its own code.
+    for (const index of intent.indexes) {
+      // `*` is the all-index token, and it has its own check above; treating it
+      // as an invalid identifier would deny a budget that explicitly allows it.
+      if (index === "*") continue
+      if (!isSafeIndexOrSourcetype(index)) {
+        reasons.push({
+          code: "invalid-identifier",
+          message: `intent names index "${index}", which cannot be interpolated into SPL safely`,
+          severity: "deny",
+        })
+      }
+    }
+    for (const sourcetype of intent.sourcetypes ?? []) {
+      if (sourcetype === "*") continue
+      if (!isSafeIndexOrSourcetype(sourcetype)) {
+        reasons.push({
+          code: "invalid-identifier",
+          message: `intent names sourcetype "${sourcetype}", which cannot be interpolated into SPL safely`,
+          severity: "deny",
+        })
+      }
+    }
+    for (const field of intent.groupBy) {
+      if (!isBareFieldIdentifier(field)) {
+        reasons.push({
+          code: "invalid-identifier",
+          message: `intent groups by "${field}", which is not a bare field identifier`,
+          severity: "deny",
+        })
+      }
+    }
+    for (const field of intent.requiredFields) {
+      if (!isBareFieldIdentifier(field)) {
+        reasons.push({
+          code: "invalid-identifier",
+          message: `intent names required field "${field}", which is not a bare field identifier`,
+          severity: "deny",
+        })
+      }
+    }
+    for (const entity of intent.entities ?? []) {
+      if (!isBareFieldIdentifier(entity.field)) {
+        reasons.push({
+          code: "invalid-identifier",
+          message: `intent narrows on entity field "${entity.field}", which is not a bare field identifier`,
+          severity: "deny",
+        })
+      }
     }
 
     // ── the time contract (TW-01) ───────────────────────────────────────────

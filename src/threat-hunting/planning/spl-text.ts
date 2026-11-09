@@ -116,3 +116,23 @@ export function hasSubsearch(spl: string): boolean {
 export function bareTerm(term: string): string {
   return term.replace(/^[(|]+/, "").replace(/[)|]+$/, "")
 }
+
+/**
+ * Whether a string can appear as a bare SPL FIELD term.
+ *
+ * Dots and hyphens are allowed (field names may contain them); colons are not
+ * valid in a field name. The point is not to model every legal field name but
+ * to exclude the punctuation that would end a term or start a command: a value
+ * containing whitespace, `|`, `=`, quotes or backticks is a different query.
+ */
+export function isBareFieldIdentifier(value: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value)
+}
+
+/**
+ * Whether a string can appear as a bare index or sourcetype name.
+ * Sourcetypes legitimately contain colons (`WinEventLog:Security`).
+ */
+export function isSafeIndexOrSourcetype(value: string): boolean {
+  return /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(value)
+}

@@ -34,6 +34,7 @@ import {
 import { isAllowed } from "./allowed-actions.ts"
 import type { AllowedActionInput } from "./allowed-actions.ts"
 import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
+import { isBareFieldIdentifier } from "../planning/spl-text.ts"
 
 /** §10: why an action was refused. Machine-readable so the ledger can group. */
 export type ViolationCode =
@@ -52,6 +53,7 @@ export type ViolationCode =
   | "samples-unbounded"
   | "conclusion-not-justified"
   | "budget-exhausted"
+  | "invalid-identifier"
 
 export interface Violation {
   code: ViolationCode
@@ -325,6 +327,22 @@ export function validateAction(raw: unknown): ValidationResult {
           field: "groupBy",
           message: "RUN_AGGREGATE_SEARCH requires a `groupBy` array (empty means count only).",
         })
+      } else {
+        // The planner names a CONCEPT, and the mapping resolves it to a field.
+        // A value that is not a bare identifier would be interpolated into
+        // `stats ... by …` as syntax, so it is refused where the action is
+        // validated rather than only where the SPL is composed.
+        for (const field of groupBy) {
+          if (!isBareFieldIdentifier(field)) {
+            violations.push({
+              code: "invalid-identifier",
+              field: "groupBy",
+              message:
+                `groupBy entry "${field}" is not a bare field identifier; ` +
+                `the planner names a CONCEPT, and the mapping resolves it to a field.`,
+            })
+          }
+        }
       }
       validateTimeRange(raw["desiredTimeRangeSeconds"], violations)
       break

@@ -64,6 +64,10 @@ import { HuntOrchestrator, DEFAULT_HUNT_BUDGET } from "../hunt-orchestrator.ts"
 import { guardedSearch } from "../splunk/splunk-provider.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
 import { isRefusal, windowForIntent } from "../planning/search-window.ts"
+import {
+  isBareFieldIdentifier,
+  isSafeIndexOrSourcetype,
+} from "../planning/spl-text.ts"
 import { userFact } from "../types/provenance.ts"
 
 export interface ThreatHuntingToolDeps {
@@ -214,6 +218,12 @@ function discoverTelemetry(deps: ThreatHuntingToolDeps): RegisteredTool {
     run: async (input) => {
       const value = asRecord(input)
       const index = typeof value["index"] === "string" ? value["index"] : undefined
+      // `"*"` is the documented "all" value for discovery; the provider filters
+      // it through the allowlist rather than interpolating it into SPL, so only
+      // a concrete name has to be a bare identifier here.
+      if (index !== undefined && index !== "*") {
+        requireIndexNames("discover_telemetry", [index])
+      }
       const [indexes, sourcetypes] = await Promise.all([
         deps.splunk.discoverIndexes(),
         deps.splunk.discoverSourcetypes(index),
@@ -258,6 +268,9 @@ function profileFields(deps: ThreatHuntingToolDeps): RegisteredTool {
       const value = asRecord(input)
       const sourcetype = String(value["sourcetype"] ?? "")
       const index = String(value["index"] ?? "")
+      // This path does NOT go through `admitSearch`, so these checks are the
+      // only layer between the input and the transport's `tstats`.
+      requireIndexNames("profile_fields", [sourcetype, index])
       const profiles = await deps.splunk.profileFields(sourcetype, index)
       return {
         live: true,
@@ -297,7 +310,10 @@ function estimateSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
     run: async (input) => {
       const value = asRecord(input)
       const indexes = requireIndexes("estimate_search", stringArray(value["indexes"], []))
-      const sourcetypes = stringArray(value["sourcetypes"], [])
+      const sourcetypes = requireIndexNames(
+        "estimate_search",
+        stringArray(value["sourcetypes"], []),
+      )
       const lookbackSeconds = numberOr(value["lookbackSeconds"], 3600)
       const spl = `search index=${indexes.join(" OR index=")}${
         sourcetypes.length > 0 ? ` sourcetype=${sourcetypes[0]}` : ""
@@ -358,10 +374,17 @@ function runAggregateSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
     run: async (input) => {
       const value = asRecord(input)
       const indexes = requireIndexes("run_aggregate_search", stringArray(value["indexes"], []))
-      const sourcetypes = stringArray(value["sourcetypes"], [])
-      const groupBy = stringArray(value["groupBy"], [])
+      const sourcetypes = requireIndexNames(
+        "run_aggregate_search",
+        stringArray(value["sourcetypes"], []),
+      )
+      const groupBy = requireFieldIdentifiers(
+        "run_aggregate_search",
+        stringArray(value["groupBy"], []),
+      )
       const lookbackSeconds = numberOr(value["lookbackSeconds"], 3600)
       const filters = filterList(value["filters"])
+      requireFilterIdentifiers("run_aggregate_search", filters)
 
       const terms = indexes.map((index) => `index=${index}`)
       if (sourcetypes.length > 0) terms.push(`sourcetype=${sourcetypes[0]}`)
@@ -430,10 +453,14 @@ function runEvidenceSearch(deps: ThreatHuntingToolDeps): RegisteredTool {
     run: async (input) => {
       const value = asRecord(input)
       const indexes = requireIndexes("run_evidence_search", stringArray(value["indexes"], []))
-      const sourcetypes = stringArray(value["sourcetypes"], [])
+      const sourcetypes = requireIndexNames(
+        "run_evidence_search",
+        stringArray(value["sourcetypes"], []),
+      )
       const lookbackSeconds = numberOr(value["lookbackSeconds"], 3600)
       const maxEvents = numberOr(value["maxEvents"], 10)
       const filters = filterList(value["filters"])
+      requireFilterIdentifiers("run_evidence_search", filters)
 
       const terms = indexes.map((index) => `index=${index}`)
       if (sourcetypes.length > 0) terms.push(`sourcetype=${sourcetypes[0]}`)
@@ -835,6 +862,44 @@ function requireIndexes(toolName: string, indexes: readonly string[]): readonly 
     )
   }
   return indexes
+}
+
+function requireFieldIdentifiers(tool: string, values: readonly string[]): string[] {
+  return values.map((value) => {
+    if (!isBareFieldIdentifier(value)) {
+      throw new Error(
+        `refusing \`${tool}\`: "${value}" is not a bare field identifier. ` +
+          `An identifier cannot contain whitespace, "|", "=", quotes or backticks.`,
+      )
+    }
+    return value
+  })
+}
+
+function requireIndexNames(tool: string, values: readonly string[]): string[] {
+  return values.map((value) => {
+    if (!isSafeIndexOrSourcetype(value)) {
+      throw new Error(
+        `refusing \`${tool}\`: "${value}" is not a bare index/sourcetype name. ` +
+          `An identifier cannot contain whitespace, "|", "=", quotes or backticks.`,
+      )
+    }
+    return value
+  })
+}
+
+function requireFilterIdentifiers(
+  tool: string,
+  filters: readonly { field: string; value: string }[],
+): void {
+  for (const filter of filters) {
+    if (!isBareFieldIdentifier(filter.field)) {
+      throw new Error(
+        `refusing \`${tool}\`: filter field "${filter.field}" is not a bare field identifier. ` +
+          `An identifier cannot contain whitespace, "|", "=", quotes or backticks.`,
+      )
+    }
+  }
 }
 
 /**

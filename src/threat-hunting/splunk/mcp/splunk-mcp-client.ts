@@ -74,6 +74,10 @@ import type { QueryBudget, SearchWindow } from "../../types/query.ts"
 import type { SplunkEnvironmentProfile } from "../../types/telemetry.ts"
 import { QueryGuard } from "../../planning/query-guard.ts"
 import { epochSecondsOf, renderWindow } from "../../planning/search-window.ts"
+import {
+  isBareFieldIdentifier,
+  isSafeIndexOrSourcetype,
+} from "../../planning/spl-text.ts"
 import { live } from "../../types/provenance.ts"
 import { McpAbortError, HttpMcpClient, type HttpMcpClientOptions } from "./http-client.ts"
 import { SearchSlots } from "./search-slots.ts"
@@ -363,7 +367,7 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
         // that answers a different question than the caller asked, and reporting
         // the result as that field's coverage would be wrong in a way no error
         // message would surface.
-        if (!isBareIdentifier(field)) continue
+        if (!isBareFieldIdentifier(field)) continue
 
         const numeratorSpl = numeratorQuery(index, sourcetype, field, window)
         const presentCount = await this.#countOf("profileFields", numeratorSpl, window)
@@ -606,6 +610,7 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
 // ── composed query construction ─────────────────────────────────────────────
 
 function denominatorQuery(index: string, sourcetype: string, window: SearchWindow): string {
+  assertTstatsIdentifiers(index, sourcetype)
   return `| tstats count WHERE index=${index} sourcetype=${sourcetype} ${renderWindow(window)} | table count`
 }
 
@@ -615,7 +620,25 @@ function numeratorQuery(
   field: string,
   window: SearchWindow,
 ): string {
+  assertTstatsIdentifiers(index, sourcetype)
   return `| tstats count WHERE index=${index} sourcetype=${sourcetype} ${field}=* ${renderWindow(window)} | table count`
+}
+
+/**
+ * Refuse an index or sourcetype that cannot be interpolated into `tstats`.
+ *
+ * This is the transport's own boundary, not a duplicate of the guard: the guard
+ * reads the COMPOSED string back out, and a value carrying a pipe could have
+ * become a different query by then. Failing here means the string never became
+ * a query at all.
+ */
+function assertTstatsIdentifiers(index: string, sourcetype: string): void {
+  if (!isSafeIndexOrSourcetype(index)) {
+    throw new Error(`refusing to compose tstats: "${index}" is not a bare index name`)
+  }
+  if (!isSafeIndexOrSourcetype(sourcetype)) {
+    throw new Error(`refusing to compose tstats: "${sourcetype}" is not a bare sourcetype name`)
+  }
 }
 
 /**
@@ -871,11 +894,6 @@ function dedupeSourcetypes(entries: readonly RawSourcetype[]): readonly RawSourc
     out.push(entry)
   }
   return out
-}
-
-/** Whether a string can appear as a bare SPL field term. */
-function isBareIdentifier(value: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value)
 }
 
 function numericOrUndefined(value: string | number | undefined): number | undefined {

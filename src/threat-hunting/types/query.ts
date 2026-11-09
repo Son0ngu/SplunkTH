@@ -232,6 +232,8 @@ export interface GuardReason {
     | "window-not-consistent"
     /** The window is not inside the estate's configured time domain. */
     | "window-outside-estate"
+    /** An identifier that will be interpolated into SPL is not a bare name. */
+    | "invalid-identifier"
   message: string
   /** Set on a flag rather than a refusal — e.g. `transaction` (§16). */
   severity: "deny" | "rewrite" | "flag"
