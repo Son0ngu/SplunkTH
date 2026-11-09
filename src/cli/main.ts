@@ -28,6 +28,7 @@ import { createHuntToolSurface } from "./threat-hunting-tools.ts"
 import { describePermissionRequest } from "./prompt-render.ts"
 import { readProposalDocument } from "./proposal-document.ts"
 import { reviewProposal } from "./review-proposal.ts"
+import { runHunt } from "./hunt-run.ts"
 
 const HELP = `splunkth — a generic agent harness
 
@@ -42,9 +43,23 @@ Options:
   --max-turns <n>    scripted runs only; interactive mode has no cap
   --prompt <text>    run one turn and exit, without reading stdin
   --hunt             also register the eight threat-hunting tools
+  --hunt-run <file>  run the autonomous hunt from a threat JSON end-to-end
+  --proposal-out <f> where --hunt-run writes the proposal (default: cwd)
+  --no-exclusions-justification <text>
+                     a human's reason for a rule that carries no exclusions
   --review <file>    review a detection proposal and record a human decision
   --reviewer <id>    who is deciding; required with --review
   -h, --help         show this message
+
+--hunt-run reads { id, kind, title, text }, drives the real controller, and —
+when the hunt produces a detection candidate — validates it, backtests it over
+a window proven disjoint from the rule's own period, and writes a proposal.
+It needs no live Splunk: with SPLUNK_MCP_ENDPOINT unset the evidence plane is
+the SYNTHETIC estate, and the summary says so. With --provider fake the planner
+is the canonical scripted sequence, not a model; --provider deepseek uses
+ModelHuntPlanner and needs DEEPSEEK_API_KEY. A live MCP endpoint also needs
+SPLUNK_MCP_INDEXES (an explicit allowlist) and may state
+SPLUNK_MCP_ESTATE_WINDOW=earliest,latest.
 
 --hunt adds the threat-hunting surface (knowledge_lookup, discover_telemetry,
 profile_fields, estimate_search, run_aggregate_search, run_evidence_search,
@@ -68,6 +83,12 @@ interface CliOptions {
   prompt?: string
   /** Register the threat-hunting tool surface alongside the built-ins. */
   hunt: boolean
+  /** Run one autonomous hunt from a threat JSON and write a proposal. */
+  huntRun?: string
+  /** Where `--hunt-run` writes the proposal. */
+  proposalOut?: string
+  /** A human's recorded reason for a rule that carries no exclusions. */
+  noExclusionsJustification?: string
   /** Review a detection proposal document and record a human decision. */
   review?: string
   /** Who is deciding. Required with `--review`; never inferred. */
@@ -128,6 +149,15 @@ function parseArgs(argv: readonly string[]): CliOptions {
         break
       case "--hunt":
         options.hunt = true
+        break
+      case "--hunt-run":
+        options.huntRun = resolve(next())
+        break
+      case "--proposal-out":
+        options.proposalOut = resolve(next())
+        break
+      case "--no-exclusions-justification":
+        options.noExclusionsJustification = next()
         break
       case "--review":
         options.review = resolve(next())
@@ -336,6 +366,56 @@ async function main(): Promise<number> {
   if (options.help) {
     stdout.write(HELP)
     return 0
+  }
+
+  if (
+    (options.proposalOut !== undefined || options.noExclusionsJustification !== undefined) &&
+    options.huntRun === undefined
+  ) {
+    process.stderr.write("--proposal-out and --no-exclusions-justification only mean something with --hunt-run.\n")
+    return 2
+  }
+
+  // `--hunt-run` is a whole mode like `--review`: it opens no session, reads a
+  // threat document, runs one hunt and exits. Handled before a provider is
+  // created, because the provider choice belongs to the planner and a fake
+  // planner needs none.
+  if (options.huntRun !== undefined) {
+    if (
+      options.review !== undefined ||
+      options.hunt ||
+      options.prompt !== undefined ||
+      options.maxTurns !== undefined
+    ) {
+      process.stderr.write(
+        "--hunt-run runs on its own and opens no session, so --review, --hunt, --prompt and " +
+          "--max-turns would be silently ignored here. Pass one mode, not several.\n",
+      )
+      return 2
+    }
+
+    const controller = new AbortController()
+    const onSigint = (): void => {
+      controller.abort()
+    }
+    process.on("SIGINT", onSigint)
+    try {
+      return await runHunt({
+        threatPath: options.huntRun,
+        providerId: options.providerId,
+        ...(options.model === undefined ? {} : { model: options.model }),
+        ...(options.proposalOut === undefined ? {} : { proposalPath: options.proposalOut }),
+        ...(options.noExclusionsJustification === undefined
+          ? {}
+          : { noExclusionsJustification: options.noExclusionsJustification }),
+        write: (line) => {
+          stdout.write(`${redactSecrets(line)}\n`)
+        },
+        dependencies: { signal: controller.signal },
+      })
+    } finally {
+      process.off("SIGINT", onSigint)
+    }
   }
 
   // `--review` is a whole mode, not a session option: it reads a proposal,

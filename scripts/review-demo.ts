@@ -35,9 +35,9 @@
  *   node scripts/review-demo.ts [outDir]      # default: scratch/review-demo
  */
 
-import { mkdirSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 
+import { writeProposalDocument } from "../src/cli/proposal-writer.ts"
 import { HuntOrchestrator, DEFAULT_HUNT_BUDGET } from "../src/threat-hunting/hunt-orchestrator.ts"
 import { FakeKnowledgeProvider } from "../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
 import { FakeSplunkProvider } from "../src/threat-hunting/splunk/fake-splunk-provider.ts"
@@ -243,7 +243,6 @@ function planFor(ir: ReturnType<typeof parseDetection>, window: BacktestWindow):
 
 async function main(): Promise<number> {
   const outDir = resolve(process.argv[2] ?? "scratch/review-demo")
-  mkdirSync(outDir, { recursive: true })
 
   // 1. The hunt. A real candidate, from the real builder.
   const splunk = new FakeSplunkProvider()
@@ -344,7 +343,7 @@ async function main(): Promise<number> {
   })
 
   const documentPath = resolve(outDir, "proposal.json")
-  writeFileSync(documentPath, `${JSON.stringify(proposal, null, 2)}\n`, "utf8")
+  writeProposalDocument(documentPath, proposal)
 
   // 6. A summary an operator can read without opening the JSON.
   const lines = [

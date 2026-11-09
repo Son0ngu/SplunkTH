@@ -1,0 +1,591 @@
+/**
+ * `--hunt-run <threat.json>` — one command from a threat report to a proposal.
+ *
+ * WHY THIS MODULE EXISTS SEPARATELY FROM `main.ts`
+ *
+ * `main.ts` parses flags and owns the terminal; this module owns the RUN. That
+ * split is what lets `tests/cli-hunt-run.test.ts` drive the real controller,
+ * builder, validator, compiler, backtest and proposal writer without spawning a
+ * process or reading `process.argv` — only the providers and the planner are
+ * injected, and the production path uses the same functions with none injected.
+ *
+ * WHAT IT DOES, IN ORDER
+ *
+ *   threat JSON       validated as `{ id, kind, title, text }`
+ *   planner           `--provider fake` → the canonical scripted planner
+ *                     `--provider deepseek` → `ModelHuntPlanner` over the real
+ *                     transport (the only path that needs a key)
+ *   evidence plane    `SPLUNK_MCP_ENDPOINT` set → `SplunkMCPProvider` over
+ *                     `HttpMcpClient`; unset → `FakeSplunkProvider`, stated as
+ *                     synthetic in the summary rather than passed off as real
+ *   hunt              `HuntController.run(threat)`
+ *   detection         `outcome.detection`, when the deterministic builder made
+ *                     one — never invented here
+ *   proposal          IR → validator → compiler → backtest over a proven-disjoint
+ *                     window → `buildProposal` → the document on disk
+ *
+ * WHAT IT DELIBERATELY DOES NOT DO
+ *
+ * It never records a decision. A proposal is the last MACHINE artifact; the
+ * decision belongs to `--review` on an interactive terminal. It never passes the
+ * `plan` to `buildProposal` either — `readProposalDocument` refuses a plan it
+ * cannot verify, so carrying one would make the document unreviewable. That is
+ * the same decision `scripts/review-demo.ts` documents, made once here for the
+ * CLI path rather than re-litigated.
+ *
+ * It never synthesises the human's no-exclusions justification. If the rule has
+ * no exclusions and the validator says one is required, no proposal is written
+ * and the command says so — an invented justification would be a human's
+ * judgement written by a machine.
+ */
+
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+
+import { HuntController } from "../threat-hunting/autonomy/hunt-controller.ts"
+import { canonicalHuntScript, FakeHuntPlanner } from "../threat-hunting/autonomy/planner.ts"
+import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
+import { DeepSeekPlannerTransport } from "../threat-hunting/autonomy/model/deepseek-planner-transport.ts"
+import { ModelHuntPlanner } from "../threat-hunting/autonomy/model/model-hunt-planner.ts"
+import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../threat-hunting/hunt-orchestrator.ts"
+import { HuntOrchestrator } from "../threat-hunting/hunt-orchestrator.ts"
+import { HypothesisBuilder } from "../threat-hunting/planning/hypothesis-builder.ts"
+import { ThreatInterpreter } from "../threat-hunting/planning/threat-interpreter.ts"
+import { FakeKnowledgeProvider } from "../threat-hunting/knowledge/fake-knowledge-provider.ts"
+import type { KnowledgeProvider } from "../threat-hunting/knowledge/knowledge-provider.ts"
+import { FakeSplunkProvider } from "../threat-hunting/splunk/fake-splunk-provider.ts"
+import type { SplunkProvider } from "../threat-hunting/splunk/splunk-provider.ts"
+import { SplunkMCPProvider } from "../threat-hunting/splunk/splunk-mcp-provider.ts"
+import { HttpSplunkMCPTransport } from "../threat-hunting/splunk/mcp/splunk-mcp-client.ts"
+import { parseDetection } from "../threat-hunting/detection/detection-ir.ts"
+import { DetectionCompiler } from "../threat-hunting/detection/detection-compiler.ts"
+import { DetectionValidator } from "../threat-hunting/detection/detection-validator.ts"
+import type {
+  DetectionValidationContext,
+  ValidationResult,
+} from "../threat-hunting/detection/detection-validator.ts"
+import { BacktestEngine } from "../threat-hunting/detection/backtest-engine.ts"
+import { proposeBacktest } from "../threat-hunting/detection/backtest-window.ts"
+import {
+  buildProposal,
+  type AdmissibleValidation,
+  type EvaluableBacktest,
+} from "../threat-hunting/detection/detection-proposal.ts"
+import type { ReconciledEnvironment } from "../threat-hunting/reconciliation/types.ts"
+import type { ThreatInput, ThreatInputKind } from "../threat-hunting/types/threat.ts"
+import { createProvider } from "../providers/index.ts"
+import { writeProposalDocument } from "./proposal-writer.ts"
+
+// ── options ─────────────────────────────────────────────────────────────────
+
+/**
+ * The seams a test may replace.
+ *
+ * Every one is OPTIONAL and the production path leaves them all unset. That is
+ * the distinction from a test-only branch: the CLI always calls the same
+ * function, and a test substitutes a component at its boundary rather than
+ * reaching into a mode that production never runs.
+ */
+export interface HuntRunDependencies {
+  readonly planner?: HuntPlanner
+  readonly splunk?: SplunkProvider
+  readonly knowledge?: KnowledgeProvider
+  readonly signal?: AbortSignal
+  readonly now?: () => Date
+}
+
+export interface HuntRunOptions {
+  readonly threatPath: string
+  readonly providerId: string
+  /** Model id for `--provider deepseek`; unset uses the provider default. */
+  readonly model?: string
+  /**
+   * A HUMAN's recorded reason for a rule that carries no exclusions.
+   *
+   * Never generated here. §3 requires the answer to travel with the rule to the
+   * approver; a machine-invented sentence would be a human judgement with no
+   * human behind it. Supplying it is how an operator states the case for a rule
+   * that needs no exclusions.
+   */
+  readonly noExclusionsJustification?: string
+  /** Where the proposal goes. Defaults to `proposal-<threat id>.json` in cwd. */
+  readonly proposalPath?: string
+  /** Environment for provider selection; defaults to `process.env`. */
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly write: (line: string) => void
+  readonly dependencies?: HuntRunDependencies
+}
+
+// ── threat JSON ─────────────────────────────────────────────────────────────
+
+const THREAT_KINDS: ReadonlySet<string> = new Set([
+  "idea",
+  "poc",
+  "cve",
+  "threat-intelligence",
+  "existing-rule",
+])
+
+function nonEmptyString(value: unknown, field: string, source: string): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${source}: \`${field}\` must be a non-empty string`)
+  }
+  return value
+}
+
+/**
+ * Read a threat JSON.
+ *
+ * The plan's minimal contract is `{ id, kind, title, text }`, and this refuses
+ * rather than defaulting any of them: `id` is the provenance every downstream
+ * record cites, and a defaulted id would make two different reports look like
+ * the same hunt. `references` is optional because the interpreter already
+ * treats it as free text for the audit trail.
+ */
+export function readThreatInput(text: string, source = "threat file"): ThreatInput {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    throw new Error(`${source} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${source}: expected one JSON object with { id, kind, title, text }`)
+  }
+
+  const raw = parsed as Record<string, unknown>
+  const id = nonEmptyString(raw["id"], "id", source)
+  const title = nonEmptyString(raw["title"], "title", source)
+  const body = nonEmptyString(raw["text"], "text", source)
+  const kind = nonEmptyString(raw["kind"], "kind", source)
+  if (!THREAT_KINDS.has(kind)) {
+    throw new Error(
+      `${source}: \`kind\` is ${JSON.stringify(kind)}; expected one of ${[...THREAT_KINDS].join(", ")}`,
+    )
+  }
+
+  const references = raw["references"]
+  if (
+    references !== undefined &&
+    (!Array.isArray(references) || references.some((entry) => typeof entry !== "string"))
+  ) {
+    throw new Error(`${source}: \`references\`, when present, must be an array of strings`)
+  }
+
+  return {
+    id,
+    kind: kind as ThreatInputKind,
+    title,
+    text: body,
+    ...(references === undefined ? {} : { references: references as readonly string[] }),
+  }
+}
+
+/** The id the interpreter and builder will mint for this threat — not a guess. */
+function hypothesisIdOf(threat: ThreatInput): string {
+  const behavior = new ThreatInterpreter().interpret(threat)
+  return new HypothesisBuilder().build(threat, behavior).id
+}
+
+// ── provider selection ──────────────────────────────────────────────────────
+
+const DEFAULT_DISCOVERY_LOOKBACK_SECONDS = 24 * 60 * 60
+
+interface EvidencePlane {
+  readonly splunk: SplunkProvider
+  /** What the summary must say about where the evidence came from. */
+  readonly label: string
+}
+
+/**
+ * `SPLUNK_MCP_INDEXES` is the caller-side allowlist, not an MCP-server name.
+ *
+ * `SplunkMCPProvider` requires an explicit `discoveryIndexes` because an empty
+ * default would read as "this estate has no indexes" — so a live endpoint with
+ * no allowlist is a configuration error, and refusing names the variable rather
+ * than discovering everything and hoping.
+ */
+function parseIndexAllowlist(value: string | undefined): readonly string[] {
+  return (value ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+}
+
+/** Optional `earliest,latest` pair (ISO 8601). Half-open: `latest` is exclusive. */
+function parseEstateWindow(
+  value: string | undefined,
+): { earliest: string; latest: string } | undefined {
+  if (value === undefined || value.trim() === "") return undefined
+  const [earliest, latest, ...rest] = value.split(",").map((entry) => entry.trim())
+  if (earliest === undefined || latest === undefined || rest.length > 0) {
+    throw new Error(
+      "SPLUNK_MCP_ESTATE_WINDOW must be two ISO instants separated by a comma: `earliest,latest`",
+    )
+  }
+  if (!Number.isFinite(Date.parse(earliest)) || !Number.isFinite(Date.parse(latest))) {
+    throw new Error(
+      `SPLUNK_MCP_ESTATE_WINDOW is not a readable interval: ${JSON.stringify(value)}`,
+    )
+  }
+  return { earliest, latest }
+}
+
+function evidencePlane(env: Readonly<Record<string, string | undefined>>): EvidencePlane {
+  const endpoint = env["SPLUNK_MCP_ENDPOINT"]?.trim()
+  if (endpoint === undefined || endpoint === "") {
+    return {
+      splunk: new FakeSplunkProvider(),
+      label: "SYNTHETIC (FakeSplunkProvider) — SPLUNK_MCP_ENDPOINT is not set",
+    }
+  }
+
+  const discoveryIndexes = parseIndexAllowlist(env["SPLUNK_MCP_INDEXES"])
+  if (discoveryIndexes.length === 0) {
+    throw new Error(
+      `SPLUNK_MCP_ENDPOINT is set but SPLUNK_MCP_INDEXES is empty: the live adapter requires an ` +
+        "explicit index allowlist, because an empty one would read as \"this estate has no indexes\"",
+    )
+  }
+  const estateWindow = parseEstateWindow(env["SPLUNK_MCP_ESTATE_WINDOW"])
+
+  const transport = new HttpSplunkMCPTransport({
+    endpoint,
+    budget: DEFAULT_QUERY_BUDGET,
+  })
+  const splunk = new SplunkMCPProvider({
+    transport,
+    discoveryIndexes,
+    discoveryLookbackSeconds: DEFAULT_DISCOVERY_LOOKBACK_SECONDS,
+    ...(estateWindow === undefined ? {} : { estateWindow }),
+  })
+  return { splunk, label: `live MCP ${endpoint}` }
+}
+
+function plannerFor(
+  providerId: string,
+  threat: ThreatInput,
+  env: Readonly<Record<string, string | undefined>>,
+  model: string | undefined,
+): { planner: HuntPlanner; label: string } {
+  switch (providerId) {
+    case "fake":
+      // A scripted planner, stated as such. It is the canonical §23 sequence
+      // and it exercises every real component above it; it is not a model, and
+      // the summary says so rather than implying a reasoning step happened.
+      return {
+        planner: new FakeHuntPlanner(canonicalHuntScript(hypothesisIdOf(threat))),
+        label: "scripted (canonical sequence, --provider fake) — not a model",
+      }
+    case "deepseek": {
+      const provider = createProvider({
+        id: "deepseek",
+        env: { ...env },
+        ...(model === undefined ? {} : { model }),
+      })
+      return {
+        planner: new ModelHuntPlanner({
+          transport: new DeepSeekPlannerTransport(provider, model === undefined ? {} : { model }),
+        }),
+        label: `model (deepseek${model === undefined ? "" : `, ${model}`})`,
+      }
+    }
+    default:
+      throw new Error(
+        `unknown provider "${providerId}" for --hunt-run (expected "deepseek" or "fake")`,
+      )
+  }
+}
+
+// ── the proposal pipeline ───────────────────────────────────────────────────
+
+function shift(iso: string, deltaSeconds: number): string {
+  return new Date(new Date(iso).getTime() + deltaSeconds * 1000).toISOString()
+}
+
+const WEEK_SECONDS = 7 * 24 * 60 * 60
+
+/**
+ * The estate's most recent week, and the week before it — the rule is written
+ * from the first and scored on the second. Both come off the ESTATE's clock,
+ * never the wall clock: a window anchored to `new Date()` searches a period the
+ * estate may demonstrably have no data in.
+ */
+function holdingOut(domain: { earliest: string; latest: string }): {
+  generating: readonly { earliest: string; latest: string }[]
+  backtest: { earliest: string; latest: string }
+} {
+  return {
+    generating: [{ earliest: shift(domain.latest, -WEEK_SECONDS), latest: domain.latest }],
+    backtest: {
+      earliest: shift(domain.latest, -2 * WEEK_SECONDS),
+      latest: shift(domain.latest, -WEEK_SECONDS),
+    },
+  }
+}
+
+/**
+ * The time domain to anchor windows on.
+ *
+ * A provider that states one is taken at its word. One that does not (a live
+ * adapter configured without `estateWindow`) is asked for its indexes' extents;
+ * the +1s correction is `estateWindowFromExtent`'s rule — the extent's `latest`
+ * is inclusive where a domain is exclusive. No extent at all means no window
+ * can be anchored, and refusing is the honest answer.
+ */
+async function domainOf(splunk: SplunkProvider): Promise<{ earliest: string; latest: string } | undefined> {
+  if (splunk.estateWindow !== undefined) return splunk.estateWindow
+
+  let indexes
+  try {
+    indexes = await splunk.discoverIndexes()
+  } catch {
+    return undefined
+  }
+  const extents = indexes.flatMap((index) => {
+    if (index.earliest === undefined || index.latest === undefined) return []
+    const earliest = Date.parse(index.earliest)
+    const latest = Date.parse(index.latest)
+    if (!Number.isFinite(earliest) || !Number.isFinite(latest)) return []
+    return [{ earliest, latest }]
+  })
+  if (extents.length === 0) return undefined
+  const earliest = Math.min(...extents.map((extent) => extent.earliest))
+  const latest = Math.max(...extents.map((extent) => extent.latest))
+  return {
+    earliest: new Date(earliest).toISOString(),
+    latest: new Date(latest + 1000).toISOString(),
+  }
+}
+
+/**
+ * What the validator may assume, READ OFF the snapshot the hunt reconciled.
+ *
+ * `certifiedFields` is `undefined` when the evidence plane did not answer — the
+ * outage case — and a list (possibly empty) otherwise. Conflating "nothing was
+ * certified" with "the checks did not run" is exactly the failure the context
+ * type documents.
+ */
+function validationContext(environment: ReconciledEnvironment): DetectionValidationContext {
+  const profile = environment.profile
+  return {
+    indexNames: profile.indexes.map((index) => index.name),
+    fieldCoverage: profile.fields.map((field) => ({
+      sourcetype: field.sourcetype,
+      field: field.name,
+      coverage: field.coverage,
+    })),
+    ...(environment.evidenceAvailability === "unavailable"
+      ? {}
+      : {
+          certifiedFields: [
+            ...new Set(
+              profile.fields.filter((field) => field.coverage > 0).map((field) => field.name),
+            ),
+          ],
+        }),
+    environment: profile,
+  }
+}
+
+/**
+ * Narrow a validation to the admissible shape `buildProposal` accepts, or say
+ * why it cannot be narrowed. Spelled out rather than cast: a cast would assert
+ * admissibility instead of having checked it.
+ */
+function admitted(validation: ValidationResult): AdmissibleValidation | undefined {
+  if (validation.admissible !== true || validation.unavailableReason !== undefined) return undefined
+  return {
+    admissible: true,
+    failures: validation.failures,
+    ...(validation.noExclusionsJustification === undefined
+      ? {}
+      : { noExclusionsJustification: validation.noExclusionsJustification }),
+  }
+}
+
+// ── the command ─────────────────────────────────────────────────────────────
+
+export async function runHunt(options: HuntRunOptions): Promise<number> {
+  const env = options.env ?? process.env
+  const now = options.dependencies?.now ?? (() => new Date())
+  const isoNow = (): string => now().toISOString()
+
+  let threat: ThreatInput
+  let source: string
+  try {
+    source = resolve(options.threatPath)
+    threat = readThreatInput(readFileSync(source, "utf8"), source)
+  } catch (error) {
+    options.write(`cannot run: ${messageOf(error)}`)
+    return 2
+  }
+
+  const knowledge = options.dependencies?.knowledge ?? new FakeKnowledgeProvider()
+  const knowledgeLabel =
+    options.dependencies?.knowledge === undefined
+      ? `synthetic (${knowledge.sourceId})`
+      : `injected (${knowledge.sourceId})`
+
+  let plane: EvidencePlane
+  let planner: HuntPlanner
+  let plannerLabel: string
+  try {
+    plane =
+      options.dependencies?.splunk === undefined
+        ? evidencePlane(env)
+        : { splunk: options.dependencies.splunk, label: "injected (test)" }
+    const selected =
+      options.dependencies?.planner === undefined
+        ? plannerFor(options.providerId, threat, env, options.model)
+        : { planner: options.dependencies.planner, label: "injected (test)" }
+    planner = selected.planner
+    plannerLabel = selected.label
+  } catch (error) {
+    options.write(`cannot run: ${messageOf(error)}`)
+    return 2
+  }
+
+  const controller = new HuntController({
+    knowledge,
+    splunk: plane.splunk,
+    planner,
+    queryBudget: DEFAULT_QUERY_BUDGET,
+    now,
+  })
+
+  options.write(`threat        ${threat.id} (${threat.kind}) — ${threat.title}`)
+  options.write(`planner       ${plannerLabel}`)
+  options.write(`evidence      ${plane.label}`)
+  options.write(`knowledge     ${knowledgeLabel}`)
+
+  const signal = options.dependencies?.signal ?? new AbortController().signal
+  const outcome = await controller.run(threat, { signal })
+
+  options.write(
+    `verdict       ${outcome.finalStatus} (${outcome.termination}) — ${outcome.terminationDetail}`,
+  )
+  options.write(
+    `record        ${outcome.plannerTurns} planner turn(s), ${outcome.plannerRecordIds.length} planner record(s), ` +
+      `${outcome.reconciliationRecordIds.length} reconciliation record(s), snapshot ${outcome.snapshotId}`,
+  )
+
+  const candidate = outcome.detection
+  if (candidate === undefined) {
+    options.write(
+      "detection     none — the deterministic builder produced no candidate for this hunt, so there is no proposal",
+    )
+    return 0
+  }
+
+  const snapshot = controller.snapshots.get(outcome.snapshotId)
+  if (snapshot === undefined) {
+    options.write(
+      `cannot propose: the hunt names snapshot ${outcome.snapshotId}, but the controller recorded no such snapshot`,
+    )
+    return 1
+  }
+  const environment = snapshot.environment
+
+  try {
+    const ir = parseDetection(candidate)
+    const validation = new DetectionValidator().validate(
+      ir,
+      validationContext(environment),
+      options.noExclusionsJustification === undefined
+        ? {}
+        : { noExclusionsJustification: options.noExclusionsJustification },
+    )
+    const admissible = admitted(validation)
+    if (admissible === undefined) {
+      const why =
+        validation.unavailableReason ??
+        validation.failures.map((failure) => `${failure.code}: ${failure.detail}`).join("; ")
+      options.write(`detection     ${candidate.id} did not validate, so no proposal was written: ${why}`)
+      return 1
+    }
+
+    const domain = await domainOf(plane.splunk)
+    if (domain === undefined) {
+      options.write(
+        "cannot propose: the evidence plane states no time domain and reports no index extents, so " +
+          "a backtest window disjoint from the rule's own period cannot be proven",
+      )
+      return 1
+    }
+
+    const weeks = holdingOut(domain)
+    const window = proposeBacktest(candidate, {
+      generating: weeks.generating,
+      earliest: weeks.backtest.earliest,
+      latest: weeks.backtest.latest,
+    })
+
+    const plan = new DetectionCompiler().compile({
+      ir,
+      reconciled: environment,
+      window,
+      compiledAt: isoNow(),
+    })
+
+    // The orchestrator here is not a second hunt: it is the guarded-search entry
+    // point `BacktestEngine` requires (§4 — the only route to a search).
+    const backtest = await new BacktestEngine({
+      hunt: new HuntOrchestrator({
+        knowledge,
+        splunk: plane.splunk,
+        budget: DEFAULT_QUERY_BUDGET,
+      }),
+      splunk: plane.splunk,
+      queryBudget: DEFAULT_QUERY_BUDGET,
+      environment: environment.profile,
+    }).run(ir, window, plan)
+
+    if (!backtest.evaluable) {
+      options.write(
+        `cannot propose: the backtest over ${window.earliest} → ${window.latest} did not run, so ` +
+          "there is no proposal to review (BacktestResult.evaluable is false)",
+      )
+      return 1
+    }
+    const evaluable: EvaluableBacktest = { ...backtest, evaluable: true }
+
+    const proposal = buildProposal({
+      candidate,
+      ir,
+      validation: admissible,
+      backtest: evaluable,
+      falsePositives: {
+        findings: [],
+        unattributed: 0,
+        predicted: [...candidate.knownFalsePositives],
+        observed: [],
+      },
+      cost: { measured: [], unreliable: true },
+      existingDetection: candidate.existingDetection,
+      overlapAtProposal: candidate.existingDetection,
+      // `plan` is deliberately omitted — see the header.
+      openQuestions: [],
+      now: isoNow,
+    })
+
+    const proposalPath =
+      options.proposalPath ?? resolve(`proposal-${threat.id}.json`)
+    writeProposalDocument(proposalPath, proposal)
+
+    options.write(
+      `backtest      ${window.earliest} → ${window.latest} (disjointness proven), ` +
+        `${backtest.firings} firing(s)`,
+    )
+    options.write(`proposal      ${proposal.id} — ${proposal.outcome.kind}/${proposal.outcome.adequacy}`)
+    options.write(`written       ${proposalPath}`)
+    return 0
+  } catch (error) {
+    options.write(`cannot propose: ${messageOf(error)}`)
+    return 1
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
