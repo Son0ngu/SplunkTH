@@ -202,10 +202,13 @@ export class JsonFileHuntProgramStore implements HuntProgramStore {
     let raw: string
     try {
       raw = readFileSync(this.#path, "utf8")
-    } catch {
-      // No file yet is the ordinary first-run case, not an error. Anything else
-      // that lands here (a permissions problem) surfaces on the first write,
-      // which is where it can actually be acted on.
+    } catch (error) {
+      // Only a genuinely absent file is the ordinary first-run case. Anything
+      // else — EISDIR, EACCES, a broken symlink — means the path exists and
+      // cannot be read, and starting empty would either discard a history the
+      // store never got to see or defer the failure to the first write, after
+      // the hunt has already run.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
       return emptyProgramState()
     }
     const parsed: unknown = JSON.parse(raw)

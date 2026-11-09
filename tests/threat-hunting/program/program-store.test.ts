@@ -194,6 +194,19 @@ describe("JsonFileHuntProgramStore", () => {
     assert.deepEqual(store.executions(), [])
   })
 
+  it("REFUSES a path it cannot read, rather than starting empty", () => {
+    // A directory is EISDIR, not ENOENT. Reading the old catch as "no file yet"
+    // would start an empty program on top of a path the store will never be able
+    // to parse: the first write then fails after work has been done, or — worse
+    // — a path problem is mistaken for a first run and the program's history is
+    // silently forgotten. Only a genuinely absent file is the first-run case.
+    const directory = mkdtempSync(join(tmpdir(), "hunt-program-dir-"))
+    assert.throws(
+      () => new JsonFileHuntProgramStore({ path: directory }),
+      (error: unknown) => (error as NodeJS.ErrnoException).code === "EISDIR",
+    )
+  })
+
   it("survives a restart — the property the file store exists for", () => {
     const path = temporaryPath()
     const first = new JsonFileHuntProgramStore({ path })
