@@ -1599,13 +1599,30 @@ export class HuntController {
     knowledgeAvailability: KnowledgeAvailability,
     evidenceAvailability: EvidenceAvailability,
   ): ReconciledEnvironment {
-    return this.reconciliation.reconcile({
+    // The engine is pure and writes nothing; the caller owns the write. This is
+    // that caller. Filing the drafts here is what makes the snapshot's
+    // `reconciliationRecordIds` non-empty — the ledger used to be appended to
+    // nowhere, so every outcome named zero records and `sources.reconciliation`
+    // claimed a reading that did not exist.
+    //
+    // Every reconcile in one run shares `snap-${snapshots.length}` deliberately:
+    // only ONE environment snapshot is written per run, at the end, and the
+    // intermediate reconciliations (after VERIFY_TELEMETRY) are observations
+    // that led to it. The second RUN gets a different id because the snapshot
+    // count has advanced.
+    const result = this.reconciliation.reconcile({
       knowledge,
       profile,
       knowledgeAvailability,
       evidenceAvailability,
       snapshotId: `snap-${this.snapshots.length}`,
-    }).environment
+    })
+    const snapshotId = result.environment.snapshotId
+    for (const draft of result.drafts) {
+      this.reconciliationLedger.record(snapshotId, draft)
+    }
+    this.#currentReconciledSnapshotId = snapshotId
+    return result.environment
   }
 
   /** §17/§1: a bounded retrieval, recorded whichever way it goes. */
@@ -1847,15 +1864,14 @@ export class HuntController {
     return { profile, availability }
   }
 
-  /** §25/§26: file the reconciliation records the snapshot will reference. */
+  /** §25/§26: the records the snapshot will reference, from this snapshot's shard. */
   #fileReconciliations(
     hypothesis: HuntingHypothesis,
     snapshotId: string,
   ): readonly string[] {
-    void snapshotId
     void hypothesis
     return this.reconciliationLedger
-      .all()
+      .forSnapshot(snapshotId)
       .map((record: ReconciliationRecord) => record.id)
   }
 

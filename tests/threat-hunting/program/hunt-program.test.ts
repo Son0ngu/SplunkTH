@@ -235,10 +235,27 @@ describe("executionFromOutcome — the controller path", () => {
 
     assert.equal(built.sources.mapping, false)
     assert.equal(built.mapping, undefined, "an absent mapping must not be materialised as an empty one")
-    assert.ok(
+    // Reachability is not a reading. The ledger EXISTS here and holds nothing,
+    // which is the case this assertion used to certify as available — the exact
+    // conflation the flag must not make.
+    assert.equal(
       built.sources.reconciliation,
-      "the ledger was reachable, so the reconciliation reading IS available",
+      false,
+      "an empty ledger is no reconciliation reading, however reachable it is",
     )
+  })
+
+  it("reports the reconciliation source only when a record was actually filed", () => {
+    const ledger = new InMemoryReconciliationLedger()
+    const id = ledger.record("snap-0", reconciliationRecord())
+    const built = executionFromOutcome(
+      outcome({ reconciliationRecordIds: [id] }),
+      controllerRunner(outcome(), snapshotStore(), ledger),
+      context(),
+    )
+
+    assert.equal(built.sources.reconciliation, true)
+    assert.deepEqual(built.reconciliationRecords.map((record) => record.id), [id])
   })
 
   it("takes the five-value status and the termination reason directly, inferring nothing", () => {

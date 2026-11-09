@@ -218,7 +218,9 @@ export function executionFromResult(
     reconciliationRecords: runner.reconciliationLedger.forSnapshot(result.snapshotId),
     sources: {
       mapping: true,
-      reconciliation: true,
+      // Records, not reachability. An empty list is "nothing was reconciled",
+      // and claiming the source was available would present that as a reading.
+      reconciliation: runner.reconciliationLedger.forSnapshot(result.snapshotId).length > 0,
       overlap: detection !== undefined,
       reduction: false,
     },
@@ -262,7 +264,12 @@ export function executionFromOutcome(
     reconciliationRecords: runner.reconciliationLedger.forSnapshot(outcome.snapshotId),
     sources: {
       mapping: false,
-      reconciliation: true,
+      // The outcome names the records it filed; an empty list means none were.
+      // The ledger is re-read rather than trusting the list alone, because the
+      // two must agree and a disagreement is the defect this flag reports.
+      reconciliation:
+        outcome.reconciliationRecordIds.length > 0 &&
+        runner.reconciliationLedger.forSnapshot(outcome.snapshotId).length > 0,
       overlap: detection !== undefined,
       reduction: false,
     },
