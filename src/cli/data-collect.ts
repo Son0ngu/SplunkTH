@@ -241,27 +241,41 @@ export async function runDataAll(options: DataAllOptions): Promise<number> {
   // The knowledge plane is the only source of a data-model list. Said on the
   // line, because "accelerated" here is a documented claim and not an
   // observation; no live probe exists to confirm it.
-  const knowledge: KnowledgeProvider =
-    options.dependencies?.knowledge ?? new FakeKnowledgeProvider()
+  //
+  // The synthetic corpus is used ONLY when the evidence plane is synthetic too.
+  // Printing ACME's documented models beside a real estate's indexes would
+  // present one enterprise's documentation as another's configuration — the
+  // two-plane confusion the mapper exists to prevent.
   let accelerated = 0
-  try {
-    const models = (await knowledge.lookupDataModels()).filter((model) => model.accelerated)
-    if (models.length === 0) {
-      options.write("datamodel     none — the knowledge plane documents no accelerated data model")
-    }
-    for (const model of [...models].sort(byName)) {
-      accelerated += 1
-      options.write(
-        `datamodel     ${model.name} model=${model.model} accelerated=yes ` +
-          `fields=${model.fields.join(", ") || "none"}`,
-      )
-    }
+  const knowledge: KnowledgeProvider | undefined =
+    options.dependencies?.knowledge ??
+    (plane.source === "synthetic" ? new FakeKnowledgeProvider() : undefined)
+  if (knowledge === undefined) {
     options.write(
-      "datamodel-src knowledge (documented claim, not a live acceleration probe — LIVE-02)",
+      "warning       datamodel knowledge unavailable: the synthetic corpus is not a reading " +
+        "of this estate, and no live knowledge provider is configured (LIVE-02)",
     )
-  } catch (error) {
-    options.write(`warning       datamodel knowledge unavailable: ${messageOf(error)}`)
     errors += 1
+  } else {
+    try {
+      const models = (await knowledge.lookupDataModels()).filter((model) => model.accelerated)
+      if (models.length === 0) {
+        options.write("datamodel     none — the knowledge plane documents no accelerated data model")
+      }
+      for (const model of [...models].sort(byName)) {
+        accelerated += 1
+        options.write(
+          `datamodel     ${model.name} model=${model.model} accelerated=yes ` +
+            `fields=${model.fields.join(", ") || "none"}`,
+        )
+      }
+      options.write(
+        "datamodel-src knowledge (documented claim, not a live acceleration probe — LIVE-02)",
+      )
+    } catch (error) {
+      options.write(`warning       datamodel knowledge unavailable: ${messageOf(error)}`)
+      errors += 1
+    }
   }
 
   options.write(

@@ -151,4 +151,29 @@ describe("data-all — indexes, sourcetypes and accelerated data models", () => 
     assert.equal(code, 1)
     assert.ok(lines.some((line) => /^cannot list:/.test(line)))
   })
+
+  test("does not print the synthetic corpus's models beside an estate that is not synthetic", async () => {
+    // One enterprise's documentation is not another's configuration. When the
+    // evidence plane is not the synthetic estate and no knowledge provider was
+    // supplied, the models are UNKNOWN — not ACME's.
+    const lines: string[] = []
+    const code = await runDataAll({
+      write: (line) => lines.push(line),
+      dependencies: { splunk: new FakeSplunkProvider() },
+    })
+    assert.equal(code, 1)
+    assert.ok(lines.some((line) => /^index\s+endpoint\b/.test(line)))
+    assert.ok(
+      lines.some((line) =>
+        /^warning\s+datamodel knowledge unavailable: the synthetic corpus is not a reading/.test(
+          line,
+        ),
+      ),
+      `expected the knowledge gap to be stated, got:\n${lines.join("\n")}`,
+    )
+    assert.ok(
+      !lines.some((line) => /^datamodel\s+Endpoint\./.test(line)),
+      "the synthetic corpus's models must not be presented as this estate's",
+    )
+  })
 })
