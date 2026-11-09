@@ -627,10 +627,12 @@ export class ReconciliationEngine {
       // has no live retention, which is a different claim from "it holds 0s".
       const liveSeconds = liveIndex?.overSeconds
 
-      const candidates = [knowledgeSeconds, liveSeconds].filter(
-        (value): value is number => value !== undefined,
-      )
-      const selected = candidates.length > 0 ? Math.min(...candidates) : NO_WINDOW
+      // The live number is `IndexProfile.overSeconds` — the window the event
+      // COUNT was taken over during discovery, which is deliberately short. It
+      // was being used as if it were retention, so a 24h discovery window
+      // bounded every live hunt to one day even when the documentation claimed
+      // months. It stays on the record as a reading; it does not bound planning.
+      const selected = knowledgeSeconds ?? NO_WINDOW
 
       const state: ReconciliationState =
         knowledgeSeconds !== undefined && liveSeconds !== undefined
@@ -661,12 +663,12 @@ export class ReconciliationEngine {
         resolutionReason:
           knowledgeSeconds !== undefined && liveSeconds !== undefined
             ? knowledgeSeconds > liveSeconds
-              ? `the documentation claims ${knowledgeSeconds}s of searchable history but the index holds ${liveSeconds}s; planning is bounded to the live-supported window and the documented claim is RETAINED, not rewritten (§11)`
-              : `documented retention ${knowledgeSeconds}s is within the live window ${liveSeconds}s; planning may use it (§11)`
+              ? `the documentation claims ${knowledgeSeconds}s of searchable history while live discovery observed only ${liveSeconds}s; ${liveSeconds}s is the window the event count was taken over, not a retention limit, so planning uses the documented claim and the observation is retained (§11)`
+              : `documented retention ${knowledgeSeconds}s is within the ${liveSeconds}s live observation window; planning may use it (§11)`
             : evidenceBlind
               ? "the evidence plane was unavailable, so no live retention could be established; no current-environment bound is claimed (§21)"
               : liveSeconds !== undefined
-                ? `observed window ${liveSeconds}s with no documented claim; planning is bounded to what the index demonstrably holds (§11)`
+                ? `observed ${liveSeconds}s with no documented claim; that is a discovery window, not a retention bound, so no current-environment planning bound is claimed (§11)`
                 : `documented ${knowledgeSeconds}s with no live observation; planning uses the documented claim, which is unverified (§11)`,
 
       }, `retention:${name}`)

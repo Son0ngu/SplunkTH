@@ -475,11 +475,15 @@ describe("§9 — coverage drift distinguishes absent from thinly populated", ()
 
 // ── §11: retention drift ────────────────────────────────────────────────────
 
-describe("§11 — planning uses the live-supported retention bound", () => {
-  it("bounds planning to the SHORTER of the documented and live windows", () => {
+describe("§11 — the discovery window is not a retention bound", () => {
+  it("bounds planning by the documented claim, not by the window discovery counted over", () => {
+    // `liveRetentionSeconds` is `IndexProfile.overSeconds`: the interval the
+    // event count was taken over. Discovery asks about a short window, so
+    // treating that number as retention capped every hunt at the discovery
+    // horizon even when the enterprise documented months of history.
     const outcome = reconcileRetention({ endpoint: 90 * 24 * 60 * 60 })
 
-    assert.equal(outcome.environment.planningBoundSeconds, 30 * 24 * 60 * 60)
+    assert.equal(outcome.environment.planningBoundSeconds, 90 * 24 * 60 * 60)
   })
 
   it("records BOTH retentions rather than only the winner", () => {
@@ -492,7 +496,7 @@ describe("§11 — planning uses the live-supported retention bound", () => {
     const decision = outcome.environment.retention.find((entry) => entry.subject === "endpoint")
     assert.equal(decision?.knowledgeRetentionSeconds, 90 * 24 * 60 * 60)
     assert.equal(decision?.liveRetentionSeconds, 30 * 24 * 60 * 60)
-    assert.equal(decision?.selectedPlanningBoundSeconds, 30 * 24 * 60 * 60)
+    assert.equal(decision?.selectedPlanningBoundSeconds, 90 * 24 * 60 * 60)
     // `coverage-drift`, in retention's vocabulary: the document claims MORE
     // history than the index actually holds. The state names the direction that
     // matters — an overclaim of coverage — rather than "stale", which would
@@ -535,18 +539,22 @@ describe("§11 — planning uses the live-supported retention bound", () => {
     assert.equal(outcome.environment.planningBoundSeconds, undefined)
   })
 
-  it("a live window with no documented claim still yields a bound", () => {
-    // §7's shape applied to retention: an undocumented index that demonstrably
-    // holds 30 days is a fact worth planning against, not a reason to refuse.
+  it("a live window with no documented claim yields NO bound", () => {
+    // The observation is a DISCOVERY window — a day, here. Reading it as "the
+    // index holds one day" would cap the hunt for no reason the estate gave.
+    // The number is retained on the decision; it is not used as a bound.
     const outcome = new ReconciliationEngine().reconcile({
       knowledge: knowledgePlane(),
-      profile: livePlane({ indexes: [liveIndex("endpoint", 30 * 24 * 60 * 60)] }),
+      profile: livePlane({ indexes: [liveIndex("endpoint", 86_400)] }),
       snapshotId: "snap-unit",
       knowledgeAvailability: "available",
       evidenceAvailability: "available",
     })
 
-    assert.equal(outcome.environment.planningBoundSeconds, 30 * 24 * 60 * 60)
+    assert.equal(outcome.environment.planningBoundSeconds, undefined)
+    const decision = outcome.environment.retention.find((entry) => entry.subject === "endpoint")
+    assert.equal(decision?.liveRetentionSeconds, 86_400, "the observation is still recorded")
+    assert.equal(decision?.selectedPlanningBoundSeconds, undefined)
   })
 })
 

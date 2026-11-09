@@ -290,14 +290,19 @@ describe("§24 — the synthetic environment drift scenario", () => {
     }
   })
 
-  it("bounds the planned window to the live-supported 30 days, not the documented 90", async () => {
+  it("claims no planning bound rather than reading the discovery window as retention", async () => {
+    // The live index profile carries `overSeconds` — the window its event count
+    // was taken over, 30 days here. It used to become the planning bound, which
+    // capped hunts by the discovery horizon. It is a reading, not retention, and
+    // no knowledge source states retention today, so the bound is absent and the
+    // planner keeps its own default.
     const orchestrator = hunt()
     const result = await orchestrator.run(SCENARIO)
     const environment = orchestrator.snapshots.get(result.snapshotId)?.environment
     const snapshot = orchestrator.snapshots.get(result.snapshotId)
 
-    assert.equal(environment?.planningBoundSeconds, 30 * 24 * 60 * 60)
-    assert.equal(snapshot?.planningBoundSeconds, 30 * 24 * 60 * 60)
+    assert.equal(environment?.planningBoundSeconds, undefined)
+    assert.equal(snapshot?.planningBoundSeconds, undefined)
   })
 
   it("keeps the documented partially-covering rule without claiming it is live-enabled", async () => {
