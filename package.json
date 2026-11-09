@@ -1,6 +1,6 @@
 {
   "name": "splunkth",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "description": "Generic agent harness core (provider-independent), plus the SplunkTH threat-hunting specialization and its hunting program layer. Offline-tested; the Splunk search path is partly live-verified against BOTSv1. No other service has been verified.",
@@ -15,6 +15,7 @@
     "live:deepseek": "node --env-file-if-exists=.env scripts/live-deepseek-smoke.ts",
     "live:splunk": "node --env-file-if-exists=.env scripts/live-splunk-smoke.ts",
     "review:demo": "node scripts/review-demo.ts",
+    "mvp:demo": "node scripts/mvp-demo.ts",
     "build": "npm run typecheck"
   },
   "devDependencies": {

@@ -334,6 +334,43 @@ reviewed cannot support the staleness reporting the knowledge plane exists for.
 
 ---
 
+## LIVE-01 findings (2026-11-09) — wire verified, live hunt blocked
+
+A real Splunk 10.4.1 / BOTSv1 host (`splunk@192.168.237.131`, 33,413,777 events,
+index `botsv1`) was reached through the `@tocharianou/splunk-mcp` server at
+`127.0.0.1:3008/mcp`. `scripts/live-splunk-smoke.ts` passed every check: `ping`,
+`listIndexes` (the extent survives), `discoverSourcetypes` (15, with counts), a
+seven-day aggregate (7,171,970 events, 15 rows), exact window equality, the
+35,540-event ground-truth hour, and the guard refusing an eight-day window.
+
+Running the adapter against that estate found four gaps that block a **live
+hunt**. They are findings about the adapter's assumptions, not regressions:
+
+1. **`profileFields` cannot discover raw fields.** With no configured field list
+   it returns nothing; its tstats numerator can only see indexed fields
+   (`host`, `source`, `sourcetype`). Raw extracted fields (`dest`, `src`,
+   `Image`, `CommandLine`) report no measurable coverage.
+2. **tstats sourcetype names are not raw-search names.** Discovery reports
+   `XmlWinEventLog:Microsoft-Windows-Sysmon/Operational`; raw search matches
+   `sourcetype=XmlWinEventLog` (the full name is in `source`). A hunt using the
+   discovered name returns zero rows. `| metadata type=sourcetypes` returns the
+   raw names and is the better discovery source.
+3. **Concept → sourcetype is a fixed candidate list.** `CONCEPT_SOURCETYPE_CANDIDATES`
+   names synthetic/generic spellings only; a real estate's names need an
+   enterprise concept mapping. The knowledge plane currently carries no concept
+   association for a sourcetype.
+4. **Role matching is case-sensitive.** Candidates are lowercase (`image`,
+   `command_line`); BOTS fields are capitalized (`Image`, `CommandLine`). The
+   observed spelling must win, matched case-insensitively.
+
+None of these produces a false `refuted`; the hunt reports
+`inconclusive`/`insufficient-environment`. The fix order — raw field discovery
+with `fieldsummary` + `stats count(field)`, metadata-based sourcetype discovery,
+case-insensitive roles, and a concept map in the knowledge plane — is in
+[docs/MVP.md](MVP.md) §7.
+
+---
+
 ## TH7-01 — Autonomous Hunt Orchestration
 
 > **DELIVERED as TH7A–TH7D (offline-tested).** The boundaries below were built

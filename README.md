@@ -6,6 +6,13 @@
 infrastructure it runs on, and `design/GOALS.md` is superseded as product goals. See
 [docs/STATUS.md](docs/STATUS.md).
 
+**MVP (2026-11-09):** the offline product runs end-to-end — `npm run mvp:demo`
+(data collection · baseline · hunt → proposal · program register). The Splunk MCP
+wire is **live-verified against BOTSv1** (ping, indexes, sourcetypes, a seven-day
+aggregate over 7,171,970 events, the 35,540-event ground-truth hour, and the
+seven-day guard). A **live hunt is not yet possible**: four field/discovery gaps
+are recorded in [docs/MVP.md](docs/MVP.md), along with the next milestone.
+
 > ⚠️ **Status: the generic harness core AND the Splunk threat-hunting specialization are
 > IMPLEMENTED and tested offline.** See [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for what
 > actually runs, and what is verified versus unverified.
@@ -164,7 +171,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 1149 offline tests, no network, no credentials
+npm test               # 1205 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -378,7 +385,7 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 1149 tests
+tests/            Offline test suite (node:test), 1205 tests
 scripts/          Opt-in live provider smoke test; review-demo.ts builds a real
                   proposal document offline (no live Splunk, no decision recorded)
 design/           Independent harness design documents
