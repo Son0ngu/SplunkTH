@@ -29,6 +29,8 @@ import { describePermissionRequest } from "./prompt-render.ts"
 import { readProposalDocument } from "./proposal-document.ts"
 import { reviewProposal } from "./review-proposal.ts"
 import { runHunt } from "./hunt-run.ts"
+import { runBaseline } from "./baseline-run.ts"
+import { PROGRAM_MODES, runProgram, type ProgramMode } from "./program-run.ts"
 
 const HELP = `splunkth — a generic agent harness
 
@@ -49,6 +51,18 @@ Options:
                      a human's reason for a rule that carries no exclusions
   --review <file>    review a detection proposal and record a human decision
   --reviewer <id>    who is deciding; required with --review
+  --program <mode>   report on a stored hunting program, or record one hunt
+                     (modes: ${PROGRAM_MODES.join(" | ")})
+  --store <file>     the JSON program store; required with --program
+  --threat <file>    the threat document to record (--program record)
+  --baseline         profile one index for outliers (PEAK-02)
+  --index <index>    the index to profile; required with --baseline
+  --sourcetype <s>   sourcetype within the index (default: first observed)
+  --concept <c>      telemetry concept being profiled; required with --baseline
+  --entity-field <f> identity dimension (default: host_name, else first usable)
+  --value-field <f>  spread dimension (default: a command-line-like field, else the
+                     highest-coverage other field)
+  --lookback-days <n> baseline window, 1..7 (default: 7)
   -h, --help         show this message
 
 --hunt-run reads { id, kind, title, text }, drives the real controller, and —
@@ -93,6 +107,20 @@ interface CliOptions {
   review?: string
   /** Who is deciding. Required with `--review`; never inferred. */
   reviewer?: string
+  /** Report on, or record into, the stored hunting program. */
+  program?: string
+  /** The program's JSON store. */
+  store?: string
+  /** The threat document `--program record` hunts. */
+  threat?: string
+  /** Profile one index for outliers. */
+  baseline: boolean
+  index?: string
+  sourcetype?: string
+  concept?: string
+  entityField?: string
+  valueField?: string
+  lookbackDays?: number
   help: boolean
 }
 
@@ -102,6 +130,7 @@ function parseArgs(argv: readonly string[]): CliOptions {
     providerId: "deepseek",
     cwd: process.cwd(),
     hunt: false,
+    baseline: false,
     help: false,
   }
 
@@ -164,6 +193,36 @@ function parseArgs(argv: readonly string[]): CliOptions {
         break
       case "--reviewer":
         options.reviewer = next()
+        break
+      case "--program":
+        options.program = next()
+        break
+      case "--store":
+        options.store = resolve(next())
+        break
+      case "--threat":
+        options.threat = resolve(next())
+        break
+      case "--baseline":
+        options.baseline = true
+        break
+      case "--index":
+        options.index = next()
+        break
+      case "--sourcetype":
+        options.sourcetype = next()
+        break
+      case "--concept":
+        options.concept = next()
+        break
+      case "--entity-field":
+        options.entityField = next()
+        break
+      case "--value-field":
+        options.valueField = next()
+        break
+      case "--lookback-days":
+        options.lookbackDays = Number(next())
         break
       default:
         if (arg !== undefined && arg.startsWith("-")) {
@@ -366,6 +425,143 @@ async function main(): Promise<number> {
   if (options.help) {
     stdout.write(HELP)
     return 0
+  }
+
+  // One run mode at a time. Each of these opens no session and returns its own
+  // exit code, so a second one would be silently ignored — the latent shape
+  // this CLI has been removing one flag at a time.
+  const selectedModes = [
+    options.huntRun !== undefined ? "--hunt-run" : undefined,
+    options.review !== undefined ? "--review" : undefined,
+    options.program !== undefined ? "--program" : undefined,
+    options.baseline ? "--baseline" : undefined,
+  ].filter((mode): mode is string => mode !== undefined)
+  if (selectedModes.length > 1) {
+    process.stderr.write(
+      `pass one mode, not several: ${selectedModes.join(", ")}. Each runs on its own and opens no session.\n`,
+    )
+    return 2
+  }
+
+  const baselineOnly = [
+    options.index === undefined ? undefined : "--index",
+    options.sourcetype === undefined ? undefined : "--sourcetype",
+    options.concept === undefined ? undefined : "--concept",
+    options.entityField === undefined ? undefined : "--entity-field",
+    options.valueField === undefined ? undefined : "--value-field",
+    options.lookbackDays === undefined ? undefined : "--lookback-days",
+  ].filter((flag): flag is string => flag !== undefined)
+  if (!options.baseline && baselineOnly.length > 0) {
+    process.stderr.write(`${baselineOnly.join(", ")} only mean something with --baseline.\n`)
+    return 2
+  }
+
+  if (options.store !== undefined && options.program === undefined) {
+    process.stderr.write("--store only means something with --program.\n")
+    return 2
+  }
+  if (options.threat !== undefined && options.program !== "record") {
+    process.stderr.write("--threat only means something with --program record.\n")
+    return 2
+  }
+
+  if (options.baseline) {
+    if (
+      options.hunt ||
+      options.prompt !== undefined ||
+      options.maxTurns !== undefined ||
+      options.reviewer !== undefined
+    ) {
+      process.stderr.write(
+        "--baseline runs on its own and opens no session, so --hunt, --prompt, --max-turns and " +
+          "--reviewer would be silently ignored here.\n",
+      )
+      return 2
+    }
+    if (options.index === undefined) {
+      process.stderr.write("--baseline needs --index: an unscoped profile is an all-index scan.\n")
+      return 2
+    }
+    if (options.concept === undefined) {
+      process.stderr.write(
+        "--baseline needs --concept: which behaviour concept is being profiled is an input, " +
+          "not something a field table can be read for.\n",
+      )
+      return 2
+    }
+
+    const controller = new AbortController()
+    const onSigint = (): void => {
+      controller.abort()
+    }
+    process.on("SIGINT", onSigint)
+    try {
+      return await runBaseline({
+        index: options.index,
+        concept: options.concept,
+        ...(options.sourcetype === undefined ? {} : { sourcetype: options.sourcetype }),
+        ...(options.entityField === undefined ? {} : { entityField: options.entityField }),
+        ...(options.valueField === undefined ? {} : { valueField: options.valueField }),
+        ...(options.lookbackDays === undefined ? {} : { lookbackDays: options.lookbackDays }),
+        write: (line) => {
+          stdout.write(`${redactSecrets(line)}\n`)
+        },
+        dependencies: { signal: controller.signal },
+      })
+    } finally {
+      process.off("SIGINT", onSigint)
+    }
+  }
+
+  if (options.program !== undefined) {
+    if (
+      options.hunt ||
+      options.prompt !== undefined ||
+      options.maxTurns !== undefined ||
+      options.reviewer !== undefined
+    ) {
+      process.stderr.write(
+        "--program runs on its own and opens no session, so --hunt, --prompt, --max-turns and " +
+          "--reviewer would be silently ignored here.\n",
+      )
+      return 2
+    }
+    const programMode = options.program
+    if (!PROGRAM_MODES.includes(programMode as ProgramMode)) {
+      process.stderr.write(
+        `--program is "${programMode}"; expected one of ${PROGRAM_MODES.join(", ")}.\n`,
+      )
+      return 2
+    }
+    if (options.store === undefined) {
+      process.stderr.write("--program needs --store <file>: the program's state lives in a file.\n")
+      return 2
+    }
+    if (programMode === "record" && options.threat === undefined) {
+      process.stderr.write("--program record needs --threat <file>: there is nothing to hunt without one.\n")
+      return 2
+    }
+
+    const controller = new AbortController()
+    const onSigint = (): void => {
+      controller.abort()
+    }
+    process.on("SIGINT", onSigint)
+    try {
+      return await runProgram({
+        mode: programMode as ProgramMode,
+        storePath: options.store,
+        ...(options.threat === undefined ? {} : { threatPath: options.threat }),
+        providerId: options.providerId,
+        ...(options.model === undefined ? {} : { model: options.model }),
+        write: (line) => {
+          stdout.write(`${redactSecrets(line)}\n`)
+        },
+        dependencies: { signal: controller.signal },
+      })
+    } finally {
+      process.off("SIGINT", onSigint)
+    }
   }
 
   if (

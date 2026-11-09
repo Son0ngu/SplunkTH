@@ -191,7 +191,7 @@ function hypothesisIdOf(threat: ThreatInput): string {
 
 const DEFAULT_DISCOVERY_LOOKBACK_SECONDS = 24 * 60 * 60
 
-interface EvidencePlane {
+export interface EvidencePlane {
   readonly splunk: SplunkProvider
   /** What the summary must say about where the evidence came from. */
   readonly label: string
@@ -231,7 +231,7 @@ function parseEstateWindow(
   return { earliest, latest }
 }
 
-function evidencePlane(env: Readonly<Record<string, string | undefined>>): EvidencePlane {
+export function evidencePlane(env: Readonly<Record<string, string | undefined>>): EvidencePlane {
   const endpoint = env["SPLUNK_MCP_ENDPOINT"]?.trim()
   if (endpoint === undefined || endpoint === "") {
     return {
@@ -262,7 +262,7 @@ function evidencePlane(env: Readonly<Record<string, string | undefined>>): Evide
   return { splunk, label: `live MCP ${endpoint}` }
 }
 
-function plannerFor(
+export function plannerFor(
   providerId: string,
   threat: ThreatInput,
   env: Readonly<Record<string, string | undefined>>,
