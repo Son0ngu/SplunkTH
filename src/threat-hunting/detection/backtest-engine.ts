@@ -203,7 +203,24 @@ export class BacktestEngine {
       // `runAggregateSearch` hands this engine the reduced rows, which is the
       // same set the reduction itself read.
       const outcome = result.meta.outcome
-      const firings = rows.reduce((total, row) => total + Number(row["count"] ?? 0), 0)
+      // A firing is a row the rule produced, and what a row MEANS depends on
+      // what the query asked for. An aggregation returns one row per bucket with
+      // its `count`; a raw-stage query returns one row per matching event and no
+      // `count` at all. Summing `count` over the latter produced zero for a rule
+      // that had just matched, and `classifyBacktest` reported that zero as
+      // `no-firing` — the most reassuring sentence in the pipeline, about a rule
+      // that fired. `head` is not an aggregation: it bounds a raw retrieval.
+      //
+      // The stage is read from the EXECUTED SPL rather than from the plan because
+      // the plan states an expectation and this is what ran; a disagreement
+      // between them is what the guard exists to refuse, not something the count
+      // should paper over.
+      const aggregating = /\|\s*(stats|tstats|timechart|top|eventstats|streamstats)\b/i.test(
+        guarded.spl,
+      )
+      const firings = aggregating
+        ? rows.reduce((total, row) => total + Number(row["count"] ?? 0), 0)
+        : rows.length
       const accountedFor = accountsForEmptyResult(outcome, rows.length)
       const warnings: ReductionWarning[] = []
       if (outcome !== "complete" && outcome !== "no-data") {

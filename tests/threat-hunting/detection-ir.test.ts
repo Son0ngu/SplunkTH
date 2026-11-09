@@ -1029,6 +1029,8 @@ describe("DET-01 §5 — the backtest executes only searches the orchestrator gu
       evaluable: boolean
       firings: number
       codes: string[]
+      /** These two cases model a `| stats` result; a raw result has no `count`. */
+      aggregating?: boolean
     }[] = [
       {
         what: "`complete` with no row in hand — the transport and the reduction disagree",
@@ -1058,6 +1060,7 @@ describe("DET-01 §5 — the backtest executes only searches the orchestrator gu
         what: "`complete` with the `{count: 0}` row a bare `| stats count` returns",
         outcome: "complete",
         rows: [{ count: 0 }],
+        aggregating: true,
         evaluable: true,
         firings: 0,
         codes: [],
@@ -1066,6 +1069,7 @@ describe("DET-01 §5 — the backtest executes only searches the orchestrator gu
         what: "`partial` with a row that DID report firings — a positive reading stands",
         outcome: "partial",
         rows: [{ count: 3 }],
+        aggregating: true,
         evaluable: true,
         firings: 3,
         codes: ["rows-truncated"],
@@ -1074,12 +1078,22 @@ describe("DET-01 §5 — the backtest executes only searches the orchestrator gu
 
     const { hunt, candidate } = await realHunt()
     const ir = parseDetection(candidate)
+    // The real hunt's rule is RAW (the builder drops the aggregation), so a
+    // `count`-bearing row can only come from an aggregating rule. The two cases
+    // that supply one run the matching fixture rather than a shape the rule
+    // under test could never produce.
+    const aggregateIr = parseDetection(
+      syntheticCandidate("search index=endpoint sourcetype=acme:process | stats count by host_name"),
+    )
+    const aggregatePlan = planFor(aggregateIr, window)
 
     for (const testCase of cases) {
+      const caseIr = testCase.aggregating === true ? aggregateIr : ir
+      const casePlan = testCase.aggregating === true ? aggregatePlan : planFor(ir, window)
       const splunk = new AggregateRun(testCase.outcome, testCase.rows)
       const engine = new BacktestEngine({ hunt, splunk, queryBudget: DEFAULT_QUERY_BUDGET, environment: ENVIRONMENT })
-      const result = await engine.run(ir, window, planFor(ir, window))
-      const outcome = classifyBacktest(result)
+      const result = await engine.run(caseIr, window, casePlan)
+      const outcome = classifyBacktest(result, casePlan)
 
       assert.equal(result.evaluable, testCase.evaluable, `evaluable for ${testCase.what}`)
       assert.equal(result.firings, testCase.firings, `firings for ${testCase.what}`)
@@ -1098,6 +1112,42 @@ describe("DET-01 §5 — the backtest executes only searches the orchestrator gu
       )
       assert.equal(outcome.firings, testCase.firings)
     }
+  })
+
+  it("counts a RAW result's rows as firings when the plan's stage is EVIDENCE", async () => {
+    // A rule with no `stats` has one row per matching event, so its firing count
+    // is the number of rows. The engine used to sum `count` on every result,
+    // which is zero for a raw row: an EVIDENCE-stage rule that matched was
+    // recorded as `no-firing`, the most reassuring sentence in the pipeline,
+    // about a rule that had just fired three times.
+    const { hunt } = await realHunt()
+    const ir = parseDetection(
+      syntheticCandidate(
+        'search index=endpoint sourcetype=acme:process process_name=powershell.exe process_command_line="*DownloadString*" | fields process_name host_name user_name',
+      ),
+    )
+    const plan = planFor(ir, window)
+    assert.equal(plan.evidence.stage, "EVIDENCE", "the fixture must exercise the raw-stage path")
+
+    const rawRows: AggregateSearchResult["rows"] = [
+      { process_name: "powershell.exe", host_name: "h1", user_name: "u1" },
+      { process_name: "powershell.exe", host_name: "h2", user_name: "u2" },
+      { process_name: "powershell.exe", host_name: "h3", user_name: "u3" },
+    ]
+    const splunk = new AggregateRun("complete", rawRows)
+    const engine = new BacktestEngine({
+      hunt,
+      splunk,
+      queryBudget: DEFAULT_QUERY_BUDGET,
+      environment: ENVIRONMENT,
+    })
+
+    const result = await engine.run(ir, window, plan)
+
+    assert.equal(splunk.executedSearches.length, 1, "the backtest must have run")
+    assert.equal(result.evaluable, true)
+    assert.equal(result.firings, 3, "three raw rows are three firings, not a sum of absent counts")
+    assert.equal(classifyBacktest(result, plan).kind, "matched")
   })
 
   it("never mints its own search — the guard is upstream, not inside it", () => {
