@@ -69,6 +69,21 @@ const HUMAN_REASON =
 
 const NOW = (): Date => new Date("2026-09-30T00:00:00.000Z")
 
+/**
+ * A threat the synthetic estate is only PARTIALLY covered for.
+ *
+ * `det-ps-download` covers the payload-download and process-creation half, so
+ * the overlap analyzer reports `partially-covered` rather than `covered`, and
+ * the builder runs. The credential-access half is the part no existing rule
+ * covers — the case a detection is supposed to be built for.
+ */
+const CREDENTIAL_THREAT: ThreatInput = {
+  id: "threat-cli-credential",
+  kind: "threat-intelligence",
+  title: "Credential access by a PowerShell download",
+  text: "powershell.exe downloads a remote payload and accesses credential material from memory.",
+}
+
 /** Write the threat document and return its path, inside a fresh directory. */
 function writeThreat(): { directory: string; path: string } {
   const directory = mkdtempSync(join(tmpdir(), "splunkth-hunt-run-"))
@@ -87,9 +102,9 @@ function writeThreat(): { directory: string; path: string } {
  * substitution therefore does not change what is tested; it removes a branch the
  * test is not about.
  */
-function scriptedPlanner(): FakeHuntPlanner {
-  const behavior = new ThreatInterpreter().interpret(THREAT)
-  const seeded = new HypothesisBuilder().build(THREAT, behavior)
+function scriptedPlannerFor(threat: ThreatInput): FakeHuntPlanner {
+  const behavior = new ThreatInterpreter().interpret(threat)
+  const seeded = new HypothesisBuilder().build(threat, behavior)
   return new FakeHuntPlanner(
     canonicalHuntScript(seeded.id).map((action) =>
       action.type === "FORM_HYPOTHESIS"
@@ -97,6 +112,10 @@ function scriptedPlanner(): FakeHuntPlanner {
         : action,
     ),
   )
+}
+
+function scriptedPlanner(): FakeHuntPlanner {
+  return scriptedPlannerFor(THREAT)
 }
 
 /**
@@ -144,6 +163,38 @@ async function run(
       : { noExclusionsJustification: extra.noExclusionsJustification }),
     write: (line) => lines.push(line),
     dependencies: dependencies(),
+  })
+  return { code, lines }
+}
+
+/**
+ * The same command with NO injected knowledge plane.
+ *
+ * This is the production `--provider fake` path: the scripted planner is the
+ * provider's own, and the knowledge plane is the synthetic enterprise's real
+ * answers — including `det-ps-download`, which partly covers the credential
+ * threat below. Injecting an empty detection list here would hide the overlap
+ * analysis the command is supposed to run.
+ */
+async function runWithDefaultKnowledge(
+  threat: ThreatInput,
+  directory: string,
+  proposalPath: string,
+  extra: { noExclusionsJustification?: string } = {},
+): Promise<{ code: number; lines: string[] }> {
+  const threatPath = join(directory, "threat.json")
+  writeFileSync(threatPath, JSON.stringify(threat), "utf8")
+  const lines: string[] = []
+  const code = await runHunt({
+    threatPath,
+    proposalPath,
+    providerId: "fake",
+    env: {},
+    ...(extra.noExclusionsJustification === undefined
+      ? {}
+      : { noExclusionsJustification: extra.noExclusionsJustification }),
+    write: (line) => lines.push(line),
+    dependencies: { planner: scriptedPlannerFor(threat), now: NOW },
   })
   return { code, lines }
 }
@@ -220,6 +271,75 @@ describe("--hunt-run — one command from a threat document to a proposal", () =
     assert.ok(
       lines.some((line) => /unknown provider "not-a-provider"/.test(line)),
       `expected the unknown provider to be named, got:\n${lines.join("\n")}`,
+    )
+  })
+})
+
+// ── the run, with the synthetic knowledge plane's real answers ─────────────
+
+describe("--hunt-run — the synthetic knowledge plane, not an injected one", () => {
+  /**
+   * WHY THE HUMAN REASON IS REQUIRED HERE
+   *
+   * The controller builds the rule from the FIRST verified mapping, and the
+   * concepts are ordered alphabetically: `credential access` precedes `process
+   * creation`. That surface maps `user` and `process name` but has no
+   * path-bearing field, so no exclusion clause can be expressed on it. The
+   * validator's `exclusion-absent` then asks a human — the designed input, not
+   * a workaround. Preferring a mapping that can express the condition is a
+   * separate product decision about mapping selection.
+   */
+  const HUMAN_REASON_FOR_CREDENTIAL_RULE =
+    "The credential-access surface this estate maps has no path-bearing field, so an " +
+    "in-query exclusion cannot be expressed; no benign producer of this exact behaviour is known."
+
+  test("writes a proposal for a partially-covered threat", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "splunkth-hunt-run-cred-"))
+    const proposalPath = join(directory, "out", "proposal.json")
+
+    const { code, lines } = await runWithDefaultKnowledge(
+      CREDENTIAL_THREAT,
+      directory,
+      proposalPath,
+      { noExclusionsJustification: HUMAN_REASON_FOR_CREDENTIAL_RULE },
+    )
+    assert.equal(code, 0, `the run failed; it said:\n${lines.join("\n")}`)
+    assert.ok(
+      lines.some((line) => /^written\s+/.test(line)),
+      `expected a written proposal, got:\n${lines.join("\n")}`,
+    )
+
+    const proposal = readProposalDocument(readFileSync(proposalPath, "utf8"))
+    assert.equal(proposal.status, "awaiting-human")
+    assert.equal(proposal.candidateId, `detection-hypothesis-behavior-${CREDENTIAL_THREAT.id}`)
+    assert.equal(proposal.validation.admissible, true)
+    // The backtest ran over a window proven disjoint from the evidence, and the
+    // rule fired there — the two properties that make the proposal reviewable.
+    assert.equal(proposal.backtest.window.disjointnessProven, true)
+    assert.ok(
+      (proposal.backtest.firings ?? 0) > 0,
+      "a proposal whose backtest produced no firing is not evidence the rule works",
+    )
+  })
+
+  test("refuses the same threat when no human supplies the exclusion reason", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "splunkth-hunt-run-cred-"))
+    const proposalPath = join(directory, "proposal.json")
+
+    const { code, lines } = await runWithDefaultKnowledge(
+      CREDENTIAL_THREAT,
+      directory,
+      proposalPath,
+    )
+    assert.equal(code, 1, `expected a refusal, got:\n${lines.join("\n")}`)
+    assert.ok(
+      lines.some((line) => /exclusion-absent/.test(line)),
+      `expected the exclusion gap to be named, got:\n${lines.join("\n")}`,
+    )
+    assert.equal(
+      existsSync(proposalPath),
+      false,
+      "the command must not write a proposal it could not validate",
     )
   })
 })
