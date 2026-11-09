@@ -24,7 +24,7 @@ against deterministic fakes.
 
 ## How to run it
 
-Requires **Node.js ≥ 23.6** (Node 26 is what this was developed and tested on).
+Requires **Node.js ≥ 24.2** (Node 26 is what this was developed and tested on).
 There are **zero runtime dependencies**: TypeScript is stripped natively by Node,
 so the only devDependencies are `typescript` and `@types/node`.
 
@@ -119,7 +119,7 @@ things hold it in place:
 
 ### Test suite
 
-**1118 tests across 241 suites, all offline and deterministic** — no network, no
+**1149 tests across 250 suites, all offline and deterministic** — no network, no
 credentials, no Splunk and no NotebookLM. The figure was 162 across 21 files when TH5 closed,
 split 106 in the generic harness core and 56 in the threat-hunting
 specialization. The core has not moved since, because no generic test has been

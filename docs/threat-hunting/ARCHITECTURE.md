@@ -299,8 +299,11 @@ by a deterministic reconciliation layer ([RECONCILIATION.md](RECONCILIATION.md))
 Each hunt freezes that layer's verdict into an immutable
 [environment snapshot](ENVIRONMENT-SNAPSHOT.md) at the moment it resolves.
 
-**Nothing is live-verified.** No Splunk, NotebookLM or MCP server exists in this
-environment, so every reconciliation so far has been between synthetic planes.
+**The Splunk search path is live-verified against BOTSv1.** `discoverIndexes`,
+`discoverSourcetypes`, `runAggregateSearch` and the time contract have run
+against a real server; `profileFields`, `estimateSearch`, `runEvidenceSearch`,
+`lookupDetection`, transport `ping`, NotebookLM and the model planner have not.
+Every reconciliation so far has been between synthetic planes.
 
 **The `DetectionCandidate` is a candidate.** §22 is explicit that it is not
 production-ready, and its `status` field says so. It is not deployed to anything.

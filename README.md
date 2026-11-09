@@ -31,7 +31,7 @@
 > caller in `src/`**, which is why that and GUARD-01 stayed latent. Both are
 > **fixed**: the mapping is now enforced by `requiresApproval` and pinned by 9
 > tests, and the surface is registered behind `--hunt`.
-> **Frozen state:** 1118/1118 offline tests across 241 suites, 0 fail, **and `npm run typecheck`
+> **Frozen state:** 1149/1149 offline tests across 250 suites, 0 fail, **and `npm run typecheck`
 > (`tsc --noEmit`) exits 0.** The strict typecheck was run after PEAK-01 was added
 > and found four errors `npm test` could never have caught — `npm test` type-strips
 > rather than type-checks. All four are fixed: three unsafe
@@ -153,14 +153,14 @@ against what the telemetry actually contains.
 
 ## Quick start
 
-Requires **Node.js ≥ 23.6** (developed on Node 26). **Zero runtime dependencies** — TypeScript is
+Requires **Node.js ≥ 24.2** (developed on Node 26). **Zero runtime dependencies** — TypeScript is
 executed natively by Node's type stripping, so `typescript` and `@types/node` are the only
 devDependencies.
 
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 1118 offline tests, no network, no credentials
+npm test               # 1149 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -374,7 +374,7 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 1118 tests
+tests/            Offline test suite (node:test), 1149 tests
 scripts/          Opt-in live provider smoke test; review-demo.ts builds a real
                   proposal document offline (no live Splunk, no decision recorded)
 design/           Independent harness design documents

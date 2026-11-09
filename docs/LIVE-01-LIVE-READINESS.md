@@ -1,5 +1,10 @@
 # LIVE-01 Phase E — Live Verification Readiness
 
+> **AMENDMENT (2026-11-09).** This document is the Phase E readiness record as
+> written. A later, separate smoke run (`scripts/live-splunk-smoke.ts`) verified
+> the search path against BOTSv1; see `MCP-ADAPTER.md` §1. S0–S9 still have
+> never been executed, and the NotebookLM side is still unverified.
+
 > **Status: BLOCKED.**
 >
 > The implementation and its offline tests are complete. Every external

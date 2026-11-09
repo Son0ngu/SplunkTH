@@ -154,6 +154,10 @@ export interface HttpMcpClientOptions {
    * what this client needs to be told is where the finished endpoint is. There
    * is deliberately no default: a default endpoint is a configuration that
    * silently points somewhere.
+   *
+   * `http://` is accepted only for a loopback host (`127.0.0.1`, `localhost`,
+   * `[::1]`); anything remote must be `https://`, because the MCP wire carries
+   * no credential of its own and the server behind it does.
    */
   endpoint: string
   /**
@@ -227,6 +231,41 @@ const DEFAULT_TIMEOUT_MS = 600_000
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 const DEFAULT_CLIENT_NAME = "splunkth"
 const DEFAULT_CLIENT_VERSION = "0.1.0"
+
+/**
+ * Hosts where plaintext HTTP does not cross a network.
+ *
+ * The MCP server holds the Splunk credential, and this client sends no
+ * credential of its own: an `http://` endpoint is only acceptable when the
+ * socket cannot leave the machine. Everything else must be `https://`.
+ *
+ * `new URL()` keeps IPv6 hostnames bracketed, hence `[::1]`.
+ */
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"])
+
+/**
+ * Refuse a plaintext endpoint that is not loopback.
+ *
+ * A misconfigured `http://0.0.0.0:3008/mcp` would otherwise put the whole
+ * request/response stream — including hunt evidence — on the wire in clear
+ * text, and nothing downstream can detect that it happened. An endpoint that
+ * does not parse is left alone: `fetch` will report it, and inventing a second
+ * error path here would change behaviour the tests already pin.
+ */
+function assertEndpointTransportSafe(endpoint: string): void {
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  } catch {
+    return
+  }
+  if (url.protocol !== "http:") return
+  if (LOOPBACK_HOSTS.has(url.hostname)) return
+  throw new Error(
+    `HttpMcpClient refuses plaintext http:// to "${url.hostname}"; the MCP server ` +
+      `holds the Splunk credential, so use https:// or bind it to loopback`,
+  )
+}
 
 /** An SSE `data:` frame, or a bare JSON body. Both are legal replies. */
 function parseBody(contentType: string, body: string): unknown {
@@ -313,6 +352,7 @@ export class HttpMcpClient {
     if (options.endpoint.trim() === "") {
       throw new Error("HttpMcpClient requires an endpoint; there is no default MCP server")
     }
+    assertEndpointTransportSafe(options.endpoint)
     this.#endpoint = options.endpoint
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     // Bound to `globalThis` because an unbound `fetch` throws "Illegal

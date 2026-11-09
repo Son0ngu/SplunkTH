@@ -512,6 +512,29 @@ describe("HttpMcpClient — initialization", () => {
       /requires an endpoint/,
     )
   })
+
+  it("refuses plaintext HTTP to a host that is not loopback", () => {
+    // The server holds the Splunk ADMIN credential and the MCP wire carries no
+    // credential of its own, so an `http://` endpoint off the machine sends both
+    // the request and its results in clear text across a network. `https://` to
+    // the same host is the supported remote shape; only plaintext is refused.
+    assert.throws(
+      () => new HttpMcpClient({ endpoint: "http://splunk.example.test:3008/mcp" }),
+      /plaintext|http:\/\//,
+    )
+    assert.doesNotThrow(
+      () => new HttpMcpClient({ endpoint: "https://splunk.example.test:3008/mcp" }),
+    )
+  })
+
+  it("allows plaintext HTTP only to a loopback host", () => {
+    for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+      assert.doesNotThrow(
+        () => new HttpMcpClient({ endpoint: `http://${host}:3008/mcp` }),
+        host,
+      )
+    }
+  })
 })
 
 // ── 2. initialization failure ───────────────────────────────────────────────

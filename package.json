@@ -1,19 +1,19 @@
 {
   "name": "splunkth",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
-  "description": "Generic agent harness core (provider-independent), plus the SplunkTH threat-hunting specialization and its hunting program layer. Offline-tested only; no live service has been verified.",
+  "description": "Generic agent harness core (provider-independent), plus the SplunkTH threat-hunting specialization and its hunting program layer. Offline-tested; the Splunk search path is partly live-verified against BOTSv1. No other service has been verified.",
   "license": "MIT",
   "engines": {
-    "node": ">=23.6.0"
+    "node": ">=24.2.0"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/**/*.test.ts\"",
-    "start": "node src/cli/main.ts",
-    "live:deepseek": "node scripts/live-deepseek-smoke.ts",
-    "live:splunk": "node scripts/live-splunk-smoke.ts",
+    "start": "node --env-file-if-exists=.env src/cli/main.ts",
+    "live:deepseek": "node --env-file-if-exists=.env scripts/live-deepseek-smoke.ts",
+    "live:splunk": "node --env-file-if-exists=.env scripts/live-splunk-smoke.ts",
     "review:demo": "node scripts/review-demo.ts",
     "build": "npm run typecheck"
   },
