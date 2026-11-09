@@ -412,6 +412,22 @@ export class QueryGuard {
       })
     }
 
+    // ── commands that write, exfiltrate, or execute ────────────────────────
+    //
+    // A composer in this repository emits none of these, so their presence
+    // means the SPL arrived by a path the pipeline does not own. `stripLiterals`
+    // has already removed quoted values, so `status="delete"` is data, not a
+    // command.
+    for (const command of analysis.forbiddenCommands) {
+      reasons.push({
+        code: "forbidden-command",
+        message:
+          `query uses \`${command}\`, which writes, exfiltrates, or executes on the backend; ` +
+          `no pipeline-generated query uses it`,
+        severity: "deny",
+      })
+    }
+
     // ── concurrency ─────────────────────────────────────────────────────────
     if (budget.maxConcurrentSearches < 1) {
       reasons.push({

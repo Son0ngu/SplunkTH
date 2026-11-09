@@ -35,9 +35,32 @@ export interface SplRiskAnalysis {
   hasExplicitTimeBound: boolean
   /** The constructs that triggered each flag, for a reviewable reason string. */
   evidence: string[]
+  /** Command-position tokens that write, exfiltrate, or execute. */
+  forbiddenCommands: string[]
 }
 
 const EXPENSIVE_COMMANDS = ["transaction", "join", "map"] as const
+
+/**
+ * Commands that WRITE, EXFILTRATE, or EXECUTE on the backend. They are never
+ * emitted by this repository's composers, so seeing one means the SPL reached
+ * the transport by a path the pipeline does not own.
+ */
+const FORBIDDEN_COMMANDS = [
+  "delete",
+  "collect",
+  "outputlookup",
+  "outputcsv",
+  "sendemail",
+  "script",
+  "run",
+  "rest",
+  "append",
+  "appendcols",
+  "tscollect",
+  "mcollect",
+  "dbxquery",
+] as const
 
 /**
  * Remove quoted strings and comments so a construct named inside DATA is not
@@ -116,6 +139,13 @@ export function analyseSpl(spl: string, operation: SplunkSearchOperation): SplRi
     if (hit) evidence.push(`expensive command: ${command}`)
   }
 
+  const forbiddenCommands = commandTokens.filter((command) =>
+    (FORBIDDEN_COMMANDS as readonly string[]).includes(command),
+  )
+  for (const command of forbiddenCommands) {
+    evidence.push(`forbidden command: ${command}`)
+  }
+
   // ── time bounds ───────────────────────────────────────────────────────────
   const hasEarliest = /\b(earliest|earliest_time)\s*=/.test(scanned)
   const hasLatest = /\b(latest|latest_time)\s*=/.test(scanned)
@@ -133,5 +163,6 @@ export function analyseSpl(spl: string, operation: SplunkSearchOperation): SplRi
     declaredSourcetypes: sourcetypes,
     hasExplicitTimeBound,
     evidence,
+    forbiddenCommands,
   }
 }

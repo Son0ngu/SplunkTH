@@ -228,3 +228,42 @@ describe("the guard refuses an intent whose identifiers are syntax", () => {
     assert.ok(decision.reasons.some((reason) => reason.code === "index-wildcard"))
   })
 })
+
+describe("the guard refuses commands that write, exfiltrate, or execute", () => {
+  const guard = new QueryGuard()
+
+  it("DENIES a pipeline carrying `delete`", () => {
+    const decision = guard.evaluate(
+      candidateFor({
+        spl: `search index=endpoint sourcetype=acme:process ${renderWindow(WINDOW)} | stats count | delete`,
+      }),
+      intentFor(),
+      BUDGET,
+      ENVIRONMENT,
+    )
+    assert.equal(decision.status, "DENY")
+    assert.ok(decision.reasons.some((reason) => reason.code === "forbidden-command"))
+  })
+
+  it("does not flag the word `delete` inside a quoted value", () => {
+    const decision = guard.evaluate(
+      candidateFor({
+        spl:
+          `search index=endpoint sourcetype=acme:process status="delete" ${renderWindow(WINDOW)} ` +
+          `| stats count`,
+      }),
+      intentFor(),
+      BUDGET,
+      ENVIRONMENT,
+    )
+    assert.ok(
+      !decision.reasons.some((reason) => reason.code === "forbidden-command"),
+      "a quoted value is data, not a command position",
+    )
+  })
+
+  it("does not flag an ordinary stats query", () => {
+    const decision = guard.evaluate(candidateFor(), intentFor(), BUDGET, ENVIRONMENT)
+    assert.ok(!decision.reasons.some((reason) => reason.code === "forbidden-command"))
+  })
+})
