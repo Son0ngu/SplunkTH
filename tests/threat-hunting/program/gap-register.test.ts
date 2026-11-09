@@ -238,6 +238,21 @@ describe("gapsInExecution — the derivation table", () => {
     )
   })
 
+  it("records no availability gap for a CANCELLED run", () => {
+    // Cancellation reports both planes `unavailable` because nobody finished
+    // asking. Reading that as a missing-telemetry gap would put "the estate is
+    // blind" into the program's backlog on the strength of Ctrl-C.
+    const gaps = gapsInExecution(
+      execution({
+        termination: "cancelled",
+        finalStatus: "open",
+        knowledgeAvailability: "unavailable",
+        evidenceAvailability: "unavailable",
+      }),
+    )
+    assert.deepEqual(gaps.map((gap) => gap.id), [])
+  })
+
   it("derives a knowledge-gap from a knowledge plane that did not answer", () => {
     const gaps = gapsInExecution(execution({ knowledgeAvailability: "unavailable" }))
     assert.deepEqual(

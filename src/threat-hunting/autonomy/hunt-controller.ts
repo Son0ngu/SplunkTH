@@ -275,6 +275,13 @@ export class HuntController {
   #currentKnowledge: EnterpriseKnowledge = blankKnowledge()
   #currentProfile: SplunkEnvironmentProfile = blankProfile()
   #lastReductionWarnings: readonly string[] = []
+  /**
+   * The conclusion the planner proposed and validation accepted, kept for the
+   * final settle. `HypothesisStatus` cannot carry `insufficient-environment`,
+   * so without this the conclusion is flattened to `inconclusive` before the
+   * status is decided (§32).
+   */
+  #settledConclusion: HuntConclusion | undefined
 
   /**
    * §24: the signal for the run in progress, held as a field.
@@ -338,6 +345,9 @@ export class HuntController {
   async run(input: ThreatInput, options: { signal?: AbortSignal } = {}): Promise<HuntOutcome> {
     const signal = options.signal ?? new AbortController().signal
     this.#signal = signal
+    // Per-run, like the signal: a conclusion from an earlier run must not settle
+    // this one's status.
+    this.#settledConclusion = undefined
     const huntId = `hunt-${input.id}`
 
     // ── 1. interpret + first hypothesis (deterministic, not planner-driven) ──
@@ -700,6 +710,9 @@ export class HuntController {
     const finalStatus = this.#settleStatus(hypotheses, transitions, termination, {
       evidenceAvailability: profiled.availability,
       ...(lastAssessment !== undefined ? { assessment: lastAssessment } : {}),
+      ...(this.#settledConclusion !== undefined
+        ? { settledConclusion: this.#settledConclusion }
+        : {}),
     })
 
     // ── 5. reconciliation, then snapshot (TH6C §13/§14/§26) ─────────────────
@@ -1390,6 +1403,9 @@ export class HuntController {
     // §32: keep the planner's own conclusion, so `insufficient-environment`
     // survives to the outcome instead of being flattened by the status mapping.
     context.settledConclusion = action.conclusion
+    // The same value, held where the final settle can see it. `context` is the
+    // per-action apply context and is discarded when the action completes.
+    this.#settledConclusion = action.conclusion
     return {
       summary: `conclude ${action.conclusion}`,
       outcomeLine: `hypothesis status set to \`${conclusionToStatus(action.conclusion)}\``,
@@ -1996,6 +2012,12 @@ export class HuntController {
     },
   ): "open" | "supported" | "refuted" | "inconclusive" | "insufficient-environment" {
     const current = hypotheses[0]!
+    // §24: a cancelled run has no verdict, and the prologue's cancellation path
+    // has no readings either — it reports both planes `unavailable` because
+    // nobody asked them. Settling that as `insufficient-environment` would
+    // report an unreadable estate when what happened is that the operator
+    // stopped the hunt. `open` is the status the hypothesis actually has.
+    if (termination === "cancelled") return "open"
     // §32: an explicit `insufficient-environment` conclusion outlives the status
     // collapse. `HypothesisStatus` has no such member, so the hypothesis reads
     // `inconclusive`; but the hunt's FINDING was about the environment, and that

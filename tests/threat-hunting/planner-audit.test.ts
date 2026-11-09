@@ -28,6 +28,7 @@ import { MAX_PLANNER_STATE_BYTES, plannerStateBytes } from "../../src/threat-hun
 import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
 import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
+import type { EnvironmentSnapshot } from "../../src/threat-hunting/reconciliation/snapshot.ts"
 import type { HuntAction } from "../../src/threat-hunting/autonomy/actions.ts"
 import type { HuntPlanner, PlannerOutcome } from "../../src/threat-hunting/autonomy/planner.ts"
 import type { PlannerHuntState } from "../../src/threat-hunting/autonomy/planner-state.ts"
@@ -449,5 +450,84 @@ describe("§27 — the bound is measured with the same function the controller u
     assert.ok(plannerStateBytes !== undefined)
     assert.ok(result.maxPlannerStateBytes >= 0)
     assert.ok(Number.isFinite(result.maxPlannerStateBytes))
+  })
+})
+
+// ── the exit status survives cancellation and the planner's own conclusion ──
+
+describe("§21/§24 — the settled status is neither the planner's claim nor the abort", () => {
+  it("keeps an explicit `insufficient-environment` conclusion even when the loop ends `concluded`", async () => {
+    // `HypothesisStatus` has no `insufficient-environment` member, so
+    // `conclusionToStatus` maps it to `inconclusive`. The conclusion itself must
+    // therefore be carried separately to `#settleStatus`, or §32's distinction —
+    // "we could not verify this here", which an operator can act on, versus
+    // "the evidence was ambiguous", which they cannot — is lost at the exit.
+    const script = canonicalHuntScript(HYPOTHESIS_ID)
+    const concluding: readonly HuntAction[] = [
+      ...script.slice(0, -1),
+      {
+        type: "CONCLUDE_HUNT",
+        hypothesisId: HYPOTHESIS_ID,
+        conclusion: "insufficient-environment",
+        reason: "the estate cannot be observed from here",
+      },
+    ]
+    const { hunt: controller } = hunt(new FakeHuntPlanner(concluding))
+    const outcome = await controller.run(SCENARIO)
+
+    assert.equal(outcome.termination, "concluded", "the planner's conclusion ended the loop")
+    assert.equal(outcome.finalStatus, "insufficient-environment")
+  })
+
+  it("reports a cancellation as OPEN, not as an unreadable environment", async () => {
+    // A Ctrl-C before the first turn makes both availability readings
+    // `unavailable` — the planes were never asked, so nothing was read. Passing
+    // those through the ordinary settle path turns "nobody looked" into "the
+    // estate could not be seen", which is a finding about the enterprise. It is
+    // not: the operator stopped the run.
+    const abort = new AbortController()
+    abort.abort()
+    const { hunt: controller } = hunt(new FakeHuntPlanner(canonicalHuntScript(HYPOTHESIS_ID)))
+    const outcome = await controller.run(SCENARIO, { signal: abort.signal })
+
+    assert.equal(outcome.termination, "cancelled")
+    assert.equal(outcome.finalStatus, "open")
+  })
+
+  it("stamps a failure record with the snapshot the run reconciled against", async () => {
+    // `stateSnapshotId` was set from a field initialised to `"snap-0"`. On a
+    // first run that happened to equal the reconciled id, so the defect was
+    // invisible; on any later run the record named a snapshot from a different
+    // hunt. Seeding one snapshot makes the first run of this controller take id
+    // `snap-1`, which is what the record must carry.
+    const malformed: HuntPlanner = {
+      plannerId: "malformed",
+      nextAction: async (): Promise<PlannerOutcome> => ({
+        status: "malformed",
+        detail: "not one JSON object",
+        elapsedMs: 1,
+      }),
+    }
+    const { hunt: controller } = hunt(malformed)
+    controller.snapshots.record({
+      hypothesisId: HYPOTHESIS_ID,
+      knowledgeAvailability: "available",
+      evidenceAvailability: "available",
+      knowledgeRecordIds: [],
+      reconciliationRecordIds: [],
+      queryRecordIds: [],
+      evidenceRecordIds: [],
+      scope: { indexes: ["endpoint"], lookbackSeconds: 24 * 60 * 60 },
+      environment: {} as unknown as EnvironmentSnapshot["environment"],
+    })
+
+    const outcome = await controller.run(SCENARIO)
+    const records = controller.plannerLedger.forHunt(outcome.huntId)
+
+    assert.ok(records.length > 0, "the failed calls were recorded")
+    assert.notEqual(outcome.snapshotId, "snap-0")
+    for (const record of records) {
+      assert.equal(record.stateSnapshotId, outcome.snapshotId)
+    }
   })
 })

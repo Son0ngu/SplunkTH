@@ -364,6 +364,13 @@ function detectionGaps(execution: HuntExecution): GapObservation[] {
  * hunt's occurrence.
  */
 function availabilityGaps(execution: HuntExecution): GapObservation[] {
+  // A cancelled run's unavailability is not a finding about the estate: the
+  // readings are `unavailable` because nobody finished asking, not because the
+  // planes were silent. Recording a visibility gap here would enter the
+  // program's backlog as "telemetry is missing" on the strength of an operator
+  // pressing Ctrl-C.
+  if (execution.termination === "cancelled") return []
+
   const observations: GapObservation[] = []
 
   const visibilityReasons: string[] = []
