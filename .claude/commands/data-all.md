@@ -6,7 +6,7 @@ allowed-tools: Bash(node:*)
 Run exactly this command and report its output verbatim:
 
 ```
-node scripts/data-all.ts
+node --env-file-if-exists=.env scripts/data-all.ts
 ```
 
 The `index` and `sourcetype` lines come from live discovery. The `datamodel`

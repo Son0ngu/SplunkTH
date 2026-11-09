@@ -7,7 +7,7 @@ allowed-tools: Bash(node:*)
 Run exactly this command and report its output verbatim:
 
 ```
-node scripts/data-collect.ts $ARGUMENTS
+node --env-file-if-exists=.env scripts/data-collect.ts $ARGUMENTS
 ```
 
 Then state in one sentence whether the field exists and where it was found. Do
