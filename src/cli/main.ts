@@ -490,27 +490,20 @@ async function main(): Promise<number> {
       return 2
     }
 
-    const controller = new AbortController()
-    const onSigint = (): void => {
-      controller.abort()
-    }
-    process.on("SIGINT", onSigint)
-    try {
-      return await runBaseline({
-        index: options.index,
-        concept: options.concept,
-        ...(options.sourcetype === undefined ? {} : { sourcetype: options.sourcetype }),
-        ...(options.entityField === undefined ? {} : { entityField: options.entityField }),
-        ...(options.valueField === undefined ? {} : { valueField: options.valueField }),
-        ...(options.lookbackDays === undefined ? {} : { lookbackDays: options.lookbackDays }),
-        write: (line) => {
-          stdout.write(`${redactSecrets(line)}\n`)
-        },
-        dependencies: { signal: controller.signal },
-      })
-    } finally {
-      process.off("SIGINT", onSigint)
-    }
+    // No SIGINT handler here on purpose: `EstateProfiler` exposes no
+    // cancellation seam, and a handler that only aborted an unused controller
+    // would stop Ctrl-C from terminating the process while the query ran.
+    return await runBaseline({
+      index: options.index,
+      concept: options.concept,
+      ...(options.sourcetype === undefined ? {} : { sourcetype: options.sourcetype }),
+      ...(options.entityField === undefined ? {} : { entityField: options.entityField }),
+      ...(options.valueField === undefined ? {} : { valueField: options.valueField }),
+      ...(options.lookbackDays === undefined ? {} : { lookbackDays: options.lookbackDays }),
+      write: (line) => {
+        stdout.write(`${redactSecrets(line)}\n`)
+      },
+    })
   }
 
   if (options.program !== undefined) {

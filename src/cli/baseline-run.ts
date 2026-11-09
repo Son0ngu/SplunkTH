@@ -32,6 +32,12 @@
  * carries something no other entity does. The profiler's header says
  * "abnormal is not malicious", and the output repeats the reason rather than
  * promoting it.
+ *
+ * It also does not handle cancellation. `EstateProfiler.profile` exposes no
+ * cancellation seam, so the command installs no SIGINT handler: registering one
+ * that only aborts an unused controller would swallow Ctrl-C while the query
+ * kept running. Default signal behaviour is the honest one until the profiler
+ * can actually stop.
  */
 
 import { EstateProfiler } from "../threat-hunting/baseline/estate-profiler.ts"
@@ -44,7 +50,6 @@ import { evidencePlane } from "./hunt-run.ts"
 
 export interface BaselineRunDependencies {
   readonly splunk?: SplunkProvider
-  readonly signal?: AbortSignal
   readonly now?: () => Date
 }
 

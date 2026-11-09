@@ -145,7 +145,19 @@ async function recordHunt(
 
   // The adapters are the program layer's own: `HuntOutcome` already carries the
   // status and termination in its vocabulary, so nothing is re-read here.
-  const execution = executionFromOutcome(outcome, controller, { startedAt, finishedAt })
+  //
+  // A hunt cancelled before its first turn mints a snapshot id but stores no
+  // snapshot — nothing was observed to snapshot. The adapter refuses to build a
+  // bundle without one, correctly, because a bundle would then state an
+  // availability nobody read. That refusal is reported like any other rather
+  // than escaping as a stack trace from a Ctrl-C.
+  let execution: ReturnType<typeof executionFromOutcome>
+  try {
+    execution = executionFromOutcome(outcome, controller, { startedAt, finishedAt })
+  } catch (error) {
+    options.write(`cannot record: ${messageOf(error)}`)
+    return 1
+  }
 
   try {
     program.record(execution)

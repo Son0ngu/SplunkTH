@@ -168,6 +168,30 @@ describe("--program record — one hunt folded into the program", () => {
       `expected the missing-threat refusal, got:\n${lines.join("\n")}`,
     )
   })
+
+  test("reports a hunt cancelled before it observed anything, rather than throwing", async () => {
+    const { directory, path: threatPath } = writeThreat()
+    const storePath = join(directory, "program.json")
+    const aborted = new AbortController()
+    aborted.abort()
+
+    const { code, lines } = await run({
+      mode: "record",
+      storePath,
+      threatPath,
+      dependencies: { ...dependencies(), signal: aborted.signal },
+    })
+
+    // A prologue cancellation mints a snapshot id but stores no snapshot: there
+    // was nothing to observe. The adapter refuses to build a bundle without one,
+    // and that refusal is a message with an exit code, not a stack trace.
+    assert.equal(code, 1, lines.join("\n"))
+    assert.ok(
+      lines.some((line) => /^cannot record: .*snapshot `snap-cancelled-/.test(line)),
+      `expected the missing snapshot to be explained, got:\n${lines.join("\n")}`,
+    )
+    assert.equal(existsSync(storePath), false, "a refused record must not create the store")
+  })
 })
 
 // ── report ────────────────────────────────────────────────────────────────
@@ -192,6 +216,13 @@ describe("--program report — the register read back from the store", () => {
     assert.ok(
       lines.some((line) => /^metrics\s+hunts 1\b/.test(line)),
       `expected the metrics to count the hunt, got:\n${lines.join("\n")}`,
+    )
+    // The register is DERIVED, so "it prints gaps" is the observable form of
+    // that claim. A controller-path execution carries no mapping source, which
+    // is a bounded unknown rather than an absence — the gap must say so.
+    assert.ok(
+      lines.some((line) => /^gap\s+bounding-gap:record-source:mapping\b/.test(line)),
+      `expected the register to print its gaps, got:\n${lines.join("\n")}`,
     )
     assert.ok(
       lines.some((line) => new RegExp(`^finding\\s+hunt-${THREAT.id}\\b`).test(line)),
