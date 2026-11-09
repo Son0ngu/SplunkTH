@@ -295,10 +295,18 @@ export class EstateProfiler {
           : `the profile search matched no events AND reported \`${outcome}\` rather than completing empty, so this is not the estate being quiet — the run could not be accounted for.`,
       })
     }
-    if (result.meta.returnedRows > result.rows.length) {
+    // TASK 1.5: same two questions as the reducer — the adapter's own cap is
+    // invisible to `returnedRows > rows.length`, because both agree after it.
+    const adapterCapped =
+      result.meta.preCapRows !== undefined && result.meta.preCapRows > result.meta.returnedRows
+    if (adapterCapped || result.meta.returnedRows > result.rows.length) {
       warnings.push({
         code: "rows-truncated",
-        message: `the provider returned ${result.meta.returnedRows} rows; ${result.rows.length} reached the profiler`,
+        message: `${
+          adapterCapped
+            ? `the backend reported ${result.meta.preCapRows} rows and the adapter returned ${result.meta.returnedRows}`
+            : `the provider returned ${result.meta.returnedRows} rows`
+        }; ${result.rows.length} reached the profiler`,
       })
     }
 

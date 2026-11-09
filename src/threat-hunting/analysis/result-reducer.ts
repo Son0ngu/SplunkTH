@@ -222,10 +222,20 @@ export class ResultReducer {
         message: `${rows.length} rows reduced to ${samples.length} representative samples`,
       })
     }
-    if (result.meta.returnedRows > rows.length) {
+    // Two truncations, kept as two questions. `preCapRows > returnedRows` is
+    // the ADAPTER clamping the backend's answer — the case `returnedRows >
+    // rows.length` cannot see, because both counts agree after the cap. The
+    // second condition stays for rows lost between adapter and reducer.
+    const adapterCapped =
+      result.meta.preCapRows !== undefined && result.meta.preCapRows > result.meta.returnedRows
+    if (adapterCapped || result.meta.returnedRows > rows.length) {
       warnings.push({
         code: "rows-truncated",
-        message: `the provider returned ${result.meta.returnedRows} rows; ${rows.length} were passed to the reducer`,
+        message: `${
+          adapterCapped
+            ? `the backend reported ${result.meta.preCapRows} rows and the adapter returned ${result.meta.returnedRows}`
+            : `the provider returned ${result.meta.returnedRows} rows`
+        }; ${rows.length} were passed to the reducer`,
       })
     }
 

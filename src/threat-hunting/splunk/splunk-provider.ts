@@ -182,6 +182,15 @@ export function accountsForEmptyResult(outcome: SearchOutcome, rowsInHand: numbe
 export interface SearchResultMeta {
   totalEvents: number
   returnedRows: number
+  /**
+   * Rows the backend reported BEFORE this adapter applied its own cap.
+   *
+   * `returnedRows` is post-cap, so on its own it cannot say the adapter clamped
+   * — and a capped reading that reports nothing is how "we saw three rows" and
+   * "three rows existed" become the same sentence. Absent when the backend did
+   * not report a count: absence is not zero.
+   */
+  preCapRows?: number
   scannedBytes?: number
   elapsedMs?: number
   /** The SPL that actually executed — differs from the request after a rewrite. */

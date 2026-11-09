@@ -631,6 +631,9 @@ export class SplunkMCPProvider implements SplunkProvider {
     // stays absent when unknown rather than being estimated from row counts.
     if (raw.scannedBytes !== undefined) meta.scannedBytes = raw.scannedBytes
     if (raw.elapsedMs !== undefined) meta.elapsedMs = raw.elapsedMs
+    // TASK 1.5: the backend's count from before the budget's cap, carried
+    // separately from `returnedRows`. Only when the backend reported one.
+    if (raw.totalRows !== undefined) meta.preCapRows = raw.totalRows
     return meta
   }
 

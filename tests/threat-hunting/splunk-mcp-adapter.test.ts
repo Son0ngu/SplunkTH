@@ -400,6 +400,35 @@ describe("§11 — aggregate search normalizes and clamps to the harness budget"
     assert.equal(result.meta.returnedRows, 3)
   })
 
+  it("carries the backend's pre-cap row count beside what it actually returned", async () => {
+    // TASK 1.5: `returnedRows` is post-cap, so on its own it cannot say the
+    // adapter clamped. The backend's own `totalRows` is carried through as
+    // `preCapRows` so the reducer can report the drop.
+    const transport = new FakeMcpTransport()
+    transport.response = {
+      rows: Array.from({ length: 500 }, (_, index) => ({ host_name: `host-${index}`, count: "1" })),
+      columns: ["host_name", "count"],
+      meta: { totalEvents: 500, totalRows: 500, status: "complete" },
+    }
+    const tight: QueryBudget = { ...BUDGET, maxResultRows: 3 }
+    const result = await provider(transport).runAggregateSearch(
+      guarded("search index=endpoint | stats count by host_name", tight),
+    )
+    assert.equal(result.meta.returnedRows, 3)
+    assert.equal(result.meta.preCapRows, 500)
+  })
+
+  it("leaves preCapRows absent when the backend reported no row count", async () => {
+    // Absence is not zero. The default fixture's meta carries `totalEvents`
+    // only; inventing `preCapRows: 1` from the returned rows would make every
+    // search look capped.
+    const transport = new FakeMcpTransport()
+    const result = await provider(transport).runAggregateSearch(
+      guarded("search index=endpoint | stats count by host_name"),
+    )
+    assert.equal(result.meta.preCapRows, undefined)
+  })
+
   it("passes the budget's bounds to the transport, not the server's capability", async () => {
     const transport = new FakeMcpTransport()
     await provider(transport).runAggregateSearch(
