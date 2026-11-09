@@ -194,6 +194,21 @@ export function parseDetection(candidate: DetectionCandidate): DetectionIR {
           pendingPredicates.length = 0
           continue
         }
+        // A base-search `NOT` is an EXCLUSION, and the builder puts it here
+        // rather than after a pipe. Reading its literals as predicates would
+        // describe the rule as requiring the benign behaviour it exists to
+        // exclude — the inversion this branch prevents.
+        if (term === "NOT") {
+          const consumed = readNotClause(terms, index)
+          const parsed = parseExclusion(consumed.text)
+          if (parsed.length === 0) {
+            unparsed.push({ text: consumed.text, offset: at + text.indexOf(term) })
+          } else {
+            exclusions.push(...parsed)
+          }
+          index = consumed.nextIndex
+          continue
+        }
         // An OR joins two spellings of the SAME condition. The builder emits
         // `(f="*A*" OR f="*B*")`, and recording `OR` as a clause would describe
         // the rule's structure as syntax the grammar failed to understand.
@@ -430,6 +445,43 @@ function asComparison(term: string): IRPredicate | undefined {
     operator: operator === "=" ? (hasWildcard ? "matches" : "equals") : hasWildcard ? "contains" : "equals",
     value,
     clause: term,
+  }
+}
+
+/**
+ * Collect the terms a base-search `NOT` negates.
+ *
+ * `NOT (a="x" OR b="y")` is consumed to its matching close parenthesis so no
+ * term inside becomes a positive predicate. `NOT a="x"` consumes one term.
+ * A `NOT` with nothing parseable after it consumes only itself, leaving the
+ * caller to record it as unparsed rather than inventing an exclusion.
+ */
+function readNotClause(
+  terms: readonly string[],
+  index: number,
+): { text: string; nextIndex: number } {
+  if (terms[index + 1] === "(") {
+    let depth = 0
+    for (let cursor = index + 1; cursor < terms.length; cursor += 1) {
+      if (terms[cursor] === "(") depth += 1
+      else if (terms[cursor] === ")") {
+        depth -= 1
+        if (depth === 0) {
+          return {
+            text: terms.slice(index, cursor + 1).join(" "),
+            nextIndex: cursor,
+          }
+        }
+      }
+    }
+    // An unclosed group still describes what follows it; dropping those
+    // exclusions would lose the part of the rule that matters most.
+    return { text: terms.slice(index).join(" "), nextIndex: terms.length - 1 }
+  }
+  if (index + 1 >= terms.length) return { text: terms[index]!, nextIndex: index }
+  return {
+    text: `${terms[index]!} ${terms[index + 1]!}`,
+    nextIndex: index + 1,
   }
 }
 

@@ -354,6 +354,103 @@ describe("DET-01 §2 — the parser produces inert, faithful data", () => {
 
 // ── 2. DetectionValidator ───────────────────────────────────────────────────
 
+describe("base-search NOT — an exclusion the rule states, not a condition it requires", () => {
+  /**
+   * The exact shape `DetectionBuilder` emits: the exclusions sit in the BASE
+   * search, before the first pipe. The parser used to read `NOT` as unparsed
+   * and each excluded literal as a POSITIVE predicate, which describes the rule
+   * as requiring the values it exists to reject.
+   */
+  const BUILDER_SPL =
+    'search index=endpoint sourcetype=acme:process process_name="powershell.exe" ' +
+    'process_command_line="*IEX*" NOT (process_command_line="C:\\\\Tools\\\\*" OR ' +
+    'process_command_line="C:\\\\Admin\\\\*") | fields host_name user_name process_name ' +
+    "process_command_line"
+
+  it("records the NOT group as exclusions and leaves nothing unparsed", () => {
+    const ir = parseDetection(syntheticCandidate(BUILDER_SPL))
+
+    assert.deepEqual(
+      ir.unparsed,
+      [],
+      `the parser could not describe: ${ir.unparsed.map((clause) => clause.text).join(" | ")}`,
+    )
+    assert.deepEqual(
+      ir.exclusions.map((exclusion) => `${exclusion.field}=${exclusion.literal}`),
+      ["process_command_line=C:\\\\Tools\\\\*", "process_command_line=C:\\\\Admin\\\\*"],
+    )
+
+    // The direction that matters: an excluded value must NEVER appear as a
+    // predicate, because that would make the rule require the benign behaviour.
+    const excluded = new Set(ir.exclusions.map((exclusion) => exclusion.literal))
+    for (const predicate of ir.predicates) {
+      assert.ok(
+        !excluded.has(predicate.value),
+        `\`${predicate.value}\` is excluded by the rule but was recorded as a positive predicate`,
+      )
+    }
+    assert.ok(
+      ir.predicates.some((predicate) => predicate.value === "*IEX*"),
+      "the rule's actual condition must survive the exclusion group",
+    )
+  })
+
+  it("reads a bare `NOT field=value` as an exclusion too", () => {
+    const ir = parseDetection(
+      syntheticCandidate('search index=endpoint process_name="powershell.exe" NOT user_name="SYSTEM"'),
+    )
+    assert.deepEqual(ir.unparsed, [])
+    assert.deepEqual(
+      ir.exclusions.map((exclusion) => `${exclusion.field}=${exclusion.literal}`),
+      ["user_name=SYSTEM"],
+    )
+    assert.ok(!ir.predicates.some((predicate) => predicate.field === "user_name"))
+  })
+
+  it("still reads a plain parenthesised OR group as conditions, not exclusions", () => {
+    const ir = parseDetection(
+      syntheticCandidate(
+        'search index=endpoint (process_command_line="*A*" OR process_command_line="*B*") | fields host_name',
+      ),
+    )
+    assert.deepEqual(ir.exclusions, [])
+    assert.deepEqual(
+      ir.predicates.map((predicate) => predicate.value),
+      ["*A*", "*B*"],
+    )
+  })
+
+  it("keeps a NOT it cannot describe as unparsed instead of inventing one", () => {
+    const ir = parseDetection(syntheticCandidate("search index=endpoint NOT | fields host_name"))
+    assert.deepEqual(ir.exclusions, [])
+    assert.deepEqual(
+      ir.unparsed.map((clause) => clause.text),
+      ["NOT"],
+    )
+  })
+
+  it("lets the validator and the compiler see the exclusions the rule actually states", () => {
+    const ir = parseDetection(syntheticCandidate(BUILDER_SPL))
+
+    // No human justification is needed: the rule HAS exclusions, and the parser
+    // now says so. Before the fix this read `exclusion-absent`.
+    const validation = new DetectionValidator().validate(ir, context())
+    assert.deepEqual(validation.failures, [])
+    assert.equal(validation.admissible, true)
+
+    const plan = new DetectionCompiler().compile({ ir, compiledAt: "2026-09-01T00:00:00.000Z" })
+    assert.deepEqual(
+      plan.exclusions.map((filter) => `${filter.field}=${filter.value}`),
+      ["process_command_line=C:\\\\Tools\\\\*", "process_command_line=C:\\\\Admin\\\\*"],
+    )
+    // The plan's CONDITIONS are the rule's conditions, not its exclusions.
+    assert.ok(
+      !plan.filters.some((filter) => filter.value.includes("Tools") || filter.value.includes("Admin")),
+      "an excluded value reached the plan as a condition",
+    )
+  })
+})
+
 describe("DET-01 §3 — the validator refuses what cannot be analysed", () => {
   const validator = new DetectionValidator()
 
