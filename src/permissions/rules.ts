@@ -101,7 +101,15 @@ export function isReadOnlyFactSet(facts: PermissionFacts): boolean {
  * `plan` and `deny-prompts` included.
  */
 export function isUnattendedSafe(facts: PermissionFacts): boolean {
-  return isReadOnlyFactSet(facts) && !facts.resources.some(requiresApproval)
+  return (
+    isReadOnlyFactSet(facts) &&
+    !facts.resources.some(requiresApproval) &&
+    // A process/execute resource is not a mutation of the filesystem, but it is
+    // also not something a profile may run without anyone looking: `rm -rf` and
+    // `ls` are the same resource shape. §7's profiles use `readOnlyOnly` to mean
+    // "may run unattended", and no process qualifies.
+    !facts.resources.some((resource) => resource.kind === "process")
+  )
 }
 
 export function matchesRule(rule: PermissionRule, facts: PermissionFacts): boolean {
