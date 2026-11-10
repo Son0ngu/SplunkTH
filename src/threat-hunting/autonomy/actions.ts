@@ -326,52 +326,115 @@ export function describeAction(action: HuntAction): {
  *
  * Included: the action type and every parameter that changes what would be
  * EXECUTED. Two actions with the same fingerprint would produce the same work.
+ *
+ * TAKES `unknown`, NOT `HuntAction`, and that is the correction of a type that
+ * lied about its own callers. The controller fingerprints a payload in the
+ * INVALID-ACTION PATH — where by definition no `HuntAction` exists — so the old
+ * signature let a raw model response through a type it never satisfied, and the
+ * body then read `.type` off a string and did `[...values]` on a non-array. A
+ * fingerprint is a comparison key; it must serialize whatever arrived and leave
+ * the decision to `validateAction`.
  */
-export function actionFingerprint(action: HuntAction): string {
-  const parts: string[] = [action.type]
-  switch (action.type) {
+export function actionFingerprint(input: unknown): string {
+  const action = isRecordValue(input) ? input : {}
+  const type = typeof action["type"] === "string" ? action["type"] : "(no type)"
+  const parts: string[] = [type]
+  switch (type) {
     case "FORM_HYPOTHESIS":
-      parts.push(normalize(action.statement))
+      parts.push(normalize(action["statement"]))
       break
     case "LOOKUP_KNOWLEDGE":
-      parts.push(action.hypothesisId)
-      parts.push(sorted(action.subjects))
-      parts.push(sorted(action.knowledgeKinds))
+      parts.push(fingerprintElement(action["hypothesisId"]))
+      parts.push(sorted(action["subjects"]))
+      parts.push(sorted(action["knowledgeKinds"]))
       break
     case "VERIFY_TELEMETRY":
-      parts.push(action.hypothesisId)
-      parts.push(sorted(action.concepts))
+      parts.push(fingerprintElement(action["hypothesisId"]))
+      parts.push(sorted(action["concepts"]))
       break
     case "RUN_AGGREGATE_SEARCH":
-      parts.push(action.hypothesisId)
-      parts.push(normalize(action.objective))
-      parts.push(sorted(action.concepts))
-      parts.push(String(action.desiredTimeRangeSeconds))
-      parts.push(sorted(action.groupBy))
+      parts.push(fingerprintElement(action["hypothesisId"]))
+      parts.push(normalize(action["objective"]))
+      parts.push(sorted(action["concepts"]))
+      parts.push(fingerprintElement(action["desiredTimeRangeSeconds"]))
+      parts.push(sorted(action["groupBy"]))
       break
     case "RUN_EVIDENCE_SEARCH":
-      parts.push(action.hypothesisId)
-      parts.push(normalize(action.objective))
-      parts.push(sorted(action.candidateEntityIds))
-      parts.push(String(action.desiredTimeRangeSeconds))
+      parts.push(fingerprintElement(action["hypothesisId"]))
+      parts.push(normalize(action["objective"]))
+      parts.push(sorted(action["candidateEntityIds"]))
+      parts.push(fingerprintElement(action["desiredTimeRangeSeconds"]))
       break
     case "REFINE_HYPOTHESIS":
-      parts.push(action.hypothesisId)
-      parts.push(normalize(action.revisedStatement))
+      parts.push(fingerprintElement(action["hypothesisId"]))
+      parts.push(normalize(action["revisedStatement"]))
       break
     case "CONCLUDE_HUNT":
-      parts.push(action.hypothesisId)
-      parts.push(action.conclusion)
+      parts.push(fingerprintElement(action["hypothesisId"]))
+      parts.push(fingerprintElement(action["conclusion"]))
       break
   }
   return parts.join("|")
 }
 
-const normalize = (text: string): string =>
-  text.replace(/\s+/g, " ").trim().toLowerCase()
+/** Collapse whitespace and case, so two spellings of one claim agree. */
+const collapse = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase()
 
-const sorted = (values: readonly string[]): string =>
-  [...values].map(normalize).sort().join(",")
+const isRecordValue = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+
+/**
+ * A stable fingerprint element from a value that may be ANYTHING.
+ *
+ * `actionFingerprint` is called on the planner's RAW payload — before
+ * `validateAction` has decided whether it is an action at all — so every field
+ * here may be missing, the wrong type, or nested junk. The version that took
+ * `readonly string[]` and did `[...values]` therefore crashed on a payload whose
+ * `concepts` was a string, which is the single most common thing a real model
+ * gets wrong: it answers a one-concept question with one concept.
+ *
+ * That crash happened INSIDE the invalid-action path, so the code whose job is
+ * to contain a malformed payload was the code that died on one. A fingerprint is
+ * a comparison key, not a validation — it must serialize whatever arrived and
+ * let the validator decide. The type is encoded rather than normalized away, so
+ * `concepts: "x"` and `concepts: ["x"]` fingerprint differently: a planner
+ * retrying with the corrected shape is not a repeat of the broken attempt.
+ */
+const fingerprintElement = (value: unknown): string => {
+  if (typeof value === "string") return collapse(value)
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
+  if (value === null) return "null"
+  if (value === undefined) return "undefined"
+  if (Array.isArray(value)) return `[${value.map(fingerprintElement).join(",")}]`
+  if (typeof value === "object") {
+    // Sorted keys so two equal objects that differ only in insertion order
+    // fingerprint the same — the property the fingerprint exists for.
+    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
+      left.localeCompare(right),
+    )
+    return `{${entries.map(([key, item]) => `${key}:${fingerprintElement(item)}`).join(",")}}`
+  }
+  return String(value)
+}
+
+/**
+ * The same, for a field the protocol declares as free TEXT.
+ *
+ * A string is collapsed; anything else is serialized by type, because a number
+ * where a statement was expected is a payload worth telling apart rather than a
+ * crash worth having.
+ */
+const normalize = (value: unknown): string => fingerprintElement(value)
+
+/**
+ * A fingerprint element for a field the protocol declares as a string array.
+ *
+ * It answers the same question as `fingerprintElement` but names the intent:
+ * ordering must not matter (`["a","b"]` and `["b","a"]` are the same question),
+ * while a mistyped field still fingerprints distinctly rather than throwing.
+ */
+const sorted = (values: unknown): string =>
+  Array.isArray(values) ? values.map(fingerprintElement).sort().join(",") : fingerprintElement(values)
 
 /** Provenance for anything the controller records on the planner's behalf. */
 export const plannerProvenance = (

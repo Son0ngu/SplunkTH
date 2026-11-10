@@ -196,4 +196,34 @@ That is my action.`,
   notJson: "I cannot help with that request.",
   /** §11: truncated JSON, a very common real failure. */
   truncated: '{"type": "FORM_HYPOTHESIS", "statement": "a cl',
+  /**
+   * §5/§29: a field present with the WRONG TYPE.
+   *
+   * The other payloads here are well-typed and wrong in VALUE — an SPL string
+   * smuggled into a field, an action type outside the union, prose around the
+   * JSON. This one is the shape a real model actually produces most often: it
+   * answers `concepts` with a single string because the question asked for one
+   * concept, and every downstream check that assumes an array breaks.
+   *
+   * Found by running `--provider deepseek` against a live OpenAI-compatible
+   * endpoint: the hunt CRASHED in the invalid-action path instead of recording
+   * the violation and sending corrective feedback. The trust boundary's own
+   * error path was the thing that failed on untrusted input.
+   */
+  wrongTypeOnArray: {
+    type: "RUN_AGGREGATE_SEARCH",
+    hypothesisId: "hypothesis-behavior-threat-1",
+    objective: "count the activity",
+    concepts: "process creation",
+    desiredTimeRangeSeconds: 3600,
+    groupBy: ["host"],
+    reason: "one concept, written as a string instead of an array",
+  },
+  /** §5: the same defect on VERIFY_TELEMETRY, whose fingerprint reads `concepts`. */
+  wrongTypeOnVerify: {
+    type: "VERIFY_TELEMETRY",
+    hypothesisId: "hypothesis-behavior-threat-1",
+    concepts: "process creation",
+    reason: "one concept, written as a string instead of an array",
+  },
 }

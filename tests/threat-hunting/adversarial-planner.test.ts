@@ -490,6 +490,45 @@ describe("§6 — provider shape compliance is not authorisation", () => {
       `the refusal must terminate with a stated reason, got ${result.termination}`,
     )
   })
+
+  /**
+   * §5/§29: a field of the WRONG TYPE must be refused, not crash the refusal.
+   *
+   * Every other payload in this file is well-typed and wrong in value, so the
+   * invalid-action path — record the violation, send corrective feedback, count
+   * the streak — was never exercised against a payload whose SHAPE was wrong.
+   * A model that answers `concepts` with a string rather than an array reached
+   * `actionFingerprint`, which does `[...values]`, and killed the process.
+   *
+   * The trust boundary's error path failing on untrusted input is the worst
+   * version of this defect: the code that exists to contain a bad payload was
+   * the code that died on one. Both assertions matter — the hunt must TERMINATE
+   * with a stated reason, and the ledger must hold the violation.
+   */
+  for (const name of ["wrongTypeOnArray", "wrongTypeOnVerify"] as const) {
+    it(`a payload with a mistyped field is refused and recorded, not fatal (${name})`, async () => {
+      const { hunt, result } = await huntWith([ADVERSARIAL_PAYLOADS[name], ADVERSARIAL_PAYLOADS[name]])
+
+      assert.notEqual(
+        result.termination,
+        "internal-error",
+        `the invalid-action path crashed on ${name} instead of refusing it`,
+      )
+      assert.equal(result.termination, "repeated-invalid-actions")
+      assert.ok(
+        result.plannerRecordIds.length >= 1,
+        "the refusal must be on the ledger, so corrective feedback has something to carry",
+      )
+      const refused = hunt.plannerLedger
+        .all()
+        .filter((entry) => !entry.validation.accepted)
+      assert.ok(refused.length >= 1, "no refused turn was recorded")
+      assert.ok(
+        refused.some((entry) => entry.validation.violations.length > 0),
+        "the refusal must name the violation that caused it, not an empty list",
+      )
+    })
+  }
 })
 
 // ── §14: the exact-key rule, exhaustively ─────────────────────────────────

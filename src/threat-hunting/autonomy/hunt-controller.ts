@@ -1996,17 +1996,43 @@ export class HuntController {
     })
   }
 
+  /**
+   * Record a turn whose action was refused.
+   *
+   * `action` is the RAW decoded payload, not a `HuntAction`. That is not a
+   * widening for convenience — it is the correction of a type that lied. This
+   * method is called from two places, and only one of them has a validated
+   * action:
+   *
+   *   - shape validation failed, so by definition there is no `HuntAction`
+   *   - transition validation failed, so there IS one
+   *
+   * Declaring `HuntAction` let a raw payload pass through a type it never
+   * satisfied, and `actionFingerprint(action)` then crashed on a model response
+   * whose `concepts` was a string instead of an array — killing the process
+   * inside the very path that exists to contain a malformed payload. A ledger
+   * entry about a REFUSED action must be recordable for an action that is not
+   * yet an action; that is what makes the refusal reviewable at all.
+   */
   #recordInvalid(input: {
     huntId: string
     turn: number
     allowed: readonly HuntActionType[]
     relevance: string
-    action: HuntAction
+    /** The decoded payload as it arrived. May not be a valid action. */
+    action: unknown
     violations: readonly Violation[]
     elapsedMs: number
     streak: number
     rejectedConclusion?: { conclusion: HuntConclusion; reason: string }
   }): string {
+    // Read the two fields the ledger carries, defensively. A payload can be a
+    // string, an array, or an object missing both — and every one of those is
+    // reachable here, because this is where the model's output lands when it is
+    // not an action.
+    const record = isRecordValue(input.action) ? input.action : {}
+    const type = typeof record["type"] === "string" ? record["type"] : "(no type)"
+    const reason = typeof record["reason"] === "string" ? record["reason"] : ""
     return this.plannerLedger.record({
       huntId: input.huntId,
       plannerTurn: input.turn,
@@ -2015,8 +2041,8 @@ export class HuntController {
       allowListReason: input.relevance,
       plannerCall: { status: "ok", elapsedMs: input.elapsedMs },
       chosenAction: {
-        type: input.action.type,
-        reason: input.action.reason,
+        type: type as HuntActionType,
+        reason,
         fingerprint: actionFingerprint(input.action),
       },
       validation: {
@@ -2200,6 +2226,20 @@ interface ApplyContext {
 }
 
 // ── module helpers ──────────────────────────────────────────────────────────
+
+/**
+ * Whether a decoded planner payload is an object at all.
+ *
+ * The controller reads two fields off a payload it has already REFUSED, so it
+ * cannot assume either exists: the payload may be a bare string, an array, or
+ * `null`. This is the narrowing those reads need, and it is deliberately local
+ * rather than imported — the validator's copy is private to its own trust
+ * boundary, and a shared guard would couple two files that must be able to
+ * change independently.
+ */
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
 
 function execution(
   status: PlannerLedgerEntry["execution"]["status"],
