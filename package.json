@@ -16,6 +16,7 @@
     "live:splunk": "node --env-file-if-exists=.env scripts/live-splunk-smoke.ts",
     "review:demo": "node scripts/review-demo.ts",
     "mvp:demo": "node scripts/mvp-demo.ts",
+    "frontend": "node --env-file-if-exists=.env scripts/frontend-server.ts",
     "build": "npm run typecheck"
   },
   "devDependencies": {

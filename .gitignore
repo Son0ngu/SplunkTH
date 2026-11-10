@@ -57,3 +57,6 @@ Thumbs.db
 # ─────────────────────────────────────────────────────────────
 scratch/
 *.local
+
+# Local frontend state (proposals and program store)
+.splunkth/
