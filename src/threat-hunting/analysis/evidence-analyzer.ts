@@ -47,6 +47,17 @@ import { derived } from "../types/provenance.ts"
 
 /** The distinguishing surface words a hypothesis may carry. */
 const DOWNLOAD_MARKERS = ["download", "payload", "retrieve"] as const
+
+/**
+ * Credential-access indicators, looked for in the evidence corpus.
+ *
+ * `lsass` is deliberately included: accessing LSASS memory is the defining
+ * surface of credential dumping, and the process name appears in the command
+ * line of both the accessor and the target on Windows 4688/Sysmon telemetry.
+ * Like every marker here it is a LEAD, not a verdict; the proposal still stops
+ * at a human.
+ */
+const CREDENTIAL_MARKERS = ["lsass", "mimikatz", "sekurlsa", "credential", "password"] as const
 const HIDDEN_MARKERS = ["hidden", "-windowstyle hidden", "encodedcommand", "iex", "invoke-expression"] as const
 
 export interface AnalysisInput {
@@ -165,7 +176,9 @@ export class EvidenceAnalyzer {
     const benignMatches = this.#benignMatches(evidence)
     // The hosts that showed the INDICATOR, not the hosts the query returned.
     const distinctHosts =
-      indicatorHosts.length > 0 ? indicatorHosts : this.#distinctHosts(evidence)
+      indicatorHosts.length > 0
+        ? indicatorHosts
+        : this.#distinctHosts(evidence, this.#hostField(input))
 
     if (distinguishing.length > 0) {
       if (distinctHosts.length < this.#minHosts) {
@@ -192,7 +205,7 @@ export class EvidenceAnalyzer {
       return this.#assessment(
         hypothesis,
         "supported",
-        `The distinguishing property of the described behaviour was observed on ${distinctHosts.length} hosts (${distinctHosts.join(", ")}) at the ${input.intent.stage} stage on ${input.intent.concept}. ${volumeNote}`,
+        `The distinguishing property of the described behaviour was observed on ${distinctHosts.length} hosts (${distinctHosts.join(", ")}) at the ${input.intent.stage} stage on ${input.intent.concept}: ${distinguishing.join("; ")}. ${volumeNote}`,
         ledger,
         0.75,
       )
@@ -286,8 +299,13 @@ export class EvidenceAnalyzer {
     const evidence = input.evidence
 
     // Per-event text, so an indicator can be traced to the host that showed it.
+    const hostField = this.#hostField(input)
     const perHost = evidence.representativeSamples.map((sample) => ({
-      host: sample.fields["host_name"] ?? sample.fields["host"] ?? "",
+      host:
+        sample.fields[hostField] ??
+        sample.fields["host_name"] ??
+        sample.fields["host"] ??
+        "",
       text: Object.entries(sample.fields)
         .map(([key, value]) => `${key}=${value}`)
         .join(" ")
@@ -344,6 +362,24 @@ export class EvidenceAnalyzer {
         indicators.push(`concealment indicator "${hiddenHit.trim()}" present in the evidence`)
         for (const entry of perHost) {
           if (HIDDEN_MARKERS.some((marker) => entry.text.includes(marker))) {
+            indicatorHosts.add(entry.host)
+          }
+        }
+      }
+    }
+
+    // Credential material access: the defining surfaces are LSASS memory
+    // access and the known dumping tools. The marker is evidence of the
+    // SURFACE, not proof of the behaviour; the assessment cites it as such.
+    if (
+      hypothesis.behavior.authentication.touchesCredentials &&
+      surfaces.includes("credential")
+    ) {
+      const hit = CREDENTIAL_MARKERS.find((marker) => corpus.includes(marker))
+      if (hit !== undefined) {
+        indicators.push(`credential-access indicator "${hit}" present in the evidence`)
+        for (const entry of perHost) {
+          if (CREDENTIAL_MARKERS.some((marker) => entry.text.includes(marker))) {
             indicatorHosts.add(entry.host)
           }
         }
@@ -413,11 +449,11 @@ export class EvidenceAnalyzer {
     return mapping?.fieldMapping["host"] ?? "host_name"
   }
 
-  #distinctHosts(evidence: ReducedEvidence): string[] {
+  #distinctHosts(evidence: ReducedEvidence, hostField = "host_name"): string[] {
     return [
       ...new Set(
         evidence.entities
-          .filter((entity) => entity.field === "host_name")
+          .filter((entity) => entity.field === hostField)
           .map((entity) => entity.value),
       ),
     ].sort()
@@ -459,7 +495,7 @@ export class EvidenceAnalyzer {
     reason: string,
   ): QueryIntent {
     const stage: QueryIntent["stage"] = "EVIDENCE"
-    const hosts = this.#distinctHosts(input.evidence)
+    const hosts = this.#distinctHosts(input.evidence, this.#hostField(input))
     return {
       id: `${input.intent.id}-next`,
       hypothesisId: hypothesis.id,

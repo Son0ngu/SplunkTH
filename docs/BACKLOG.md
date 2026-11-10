@@ -334,7 +334,7 @@ reviewed cannot support the staleness reporting the knowledge plane exists for.
 
 ---
 
-## LIVE-01 findings (2026-11-09) — wire verified, live hunt blocked
+## LIVE-01 findings (2026-11-09) — wire verified; live hunt reaches the analyzer
 
 A real Splunk 10.4.1 / BOTSv1 host (`splunk@192.168.237.131`, 33,413,777 events,
 index `botsv1`) was reached through the `@tocharianou/splunk-mcp` server at
@@ -343,31 +343,32 @@ index `botsv1`) was reached through the `@tocharianou/splunk-mcp` server at
 seven-day aggregate (7,171,970 events, 15 rows), exact window equality, the
 35,540-event ground-truth hour, and the guard refusing an eight-day window.
 
-Running the adapter against that estate found four gaps that block a **live
-hunt**. They are findings about the adapter's assumptions, not regressions:
+**The four discovery/mapping gaps found by the first live audit are FIXED**
+(2026-11-09):
 
-1. **`profileFields` cannot discover raw fields.** With no configured field list
-   it returns nothing; its tstats numerator can only see indexed fields
-   (`host`, `source`, `sourcetype`). Raw extracted fields (`dest`, `src`,
-   `Image`, `CommandLine`) report no measurable coverage.
-2. **tstats sourcetype names are not raw-search names.** Discovery reports
-   `XmlWinEventLog:Microsoft-Windows-Sysmon/Operational`; raw search matches
-   `sourcetype=XmlWinEventLog` (the full name is in `source`). A hunt using the
-   discovered name returns zero rows. `| metadata type=sourcetypes` returns the
-   raw names and is the better discovery source.
-3. **Concept → sourcetype is a fixed candidate list.** `CONCEPT_SOURCETYPE_CANDIDATES`
-   names synthetic/generic spellings only; a real estate's names need an
-   enterprise concept mapping. The knowledge plane currently carries no concept
-   association for a sourcetype.
-4. **Role matching is case-sensitive.** Candidates are lowercase (`image`,
-   `command_line`); BOTS fields are capitalized (`Image`, `CommandLine`). The
-   observed spelling must win, matched case-insensitively.
+1. Sourcetypes are discovered with `| metadata type=sourcetypes`, which returns
+   the names raw search matches (`WinEventLog`, `XmlWinEventLog`) plus counts and
+   last-seen times; tstats names are no longer used for discovery.
+2. Fields are discovered with `fieldsummary` and coverage is measured from its
+   count over the measured population, with bounded samples. Raw fields profile
+   at their real coverage; `profileFields` no longer only sees indexed columns.
+3. Role matching is case-insensitive, prefers a populated field over a merely
+   existing one, and `SourcetypeKnowledge.coversConcepts` lets the enterprise
+   name its own layout. A Windows 4688 rule resolves `new_process_name`,
+   `Process_Command_Line`, `ComputerName` and `Account_Name` correctly.
+4. Profiling/query windows anchor at the sourcetype's last event when the
+   estate's end misses it, and raw evidence projects with a piped, deduped
+   `| fields`; entity extraction uses the intent's physical group-by columns.
 
-None of these produces a false `refuted`; the hunt reports
-`inconclusive`/`insufficient-environment`. The fix order — raw field discovery
-with `fieldsummary` + `stats count(field)`, metadata-based sourcetype discovery,
-case-insensitive roles, and a concept map in the knowledge plane — is in
-[docs/MVP.md](MVP.md) §7.
+`scripts/live-bots-hunt.ts` now runs discovery, profiling, mapping, a real
+aggregate (hundreds of events), a real evidence retrieval, and a verdict on the
+live estate. The tested hypotheses end **`inconclusive`**: the analyzer requires
+a distinguishing indicator on at least two hosts, and the tested BOTSv1
+hypotheses did not meet that bar. No proposal was written, and none was
+fabricated.
+
+The remaining item is a product decision: choose a BOTSv1 scenario whose
+indicator is genuinely distributed, or record a lab threshold of one host.
 
 ---
 

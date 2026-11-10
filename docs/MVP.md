@@ -86,55 +86,63 @@ passed** against BOTSv1:
 The seven-day **ceiling** and the **absolute window** contract are real against a
 live server, not only against the fake.
 
-## 5. Live gaps found by the final audit
+## 5. Live path — fixed, and where it still stops
 
-These block a live BOTSv1 hunt. They are findings, not regressions:
+The four gaps from the first audit were fixed on 2026-11-09:
 
-1. **`profileFields` cannot discover raw fields.** With no field list
-   configured, it returns nothing; with a list, its tstats numerator sees only
-   indexed fields (`host`, `source`, `sourcetype`). Raw extracted fields
-   (`dest`, `src`, `Image`, `CommandLine`) report 0 coverage. Live field
-   mapping therefore has no usable coverage reading.
-2. **tstats sourcetype names are not raw-search sourcetype names.** Discovery
-   reports `XmlWinEventLog:Microsoft-Windows-Sysmon/Operational`; raw search
-   matches `sourcetype=XmlWinEventLog` (the full name lives in `source`). A hunt
-   built on the discovered name returns 0 rows. `| metadata type=sourcetypes`
-   returns the raw names and is the better discovery source.
-3. **Concept → sourcetype is a fixed candidate list.** The mapper resolves
-   `process creation` only against `acme:process`, `process`,
-   `endpoint:process`. A real estate's names need an enterprise mapping
-   mechanism — the knowledge plane does not currently carry a concept
-   association.
-4. **Role matching is case-sensitive.** Candidates are lowercase (`image`,
-   `command_line`); BOTS fields are capitalized (`Image`, `CommandLine`). The
-   observed spelling must win, matched case-insensitively.
+1. **Raw sourcetypes are discovered with `| metadata type=sourcetypes`**, with
+   `totalCount` and `lastTime`; the tstats names that raw search cannot match are
+   gone from discovery.
+2. **Fields are discovered with `fieldsummary`** and their coverage is measured
+   from the returned count over the measured population, with bounded sample
+   values. Raw fields (`Image`, `CommandLine`, `new_process_name`, `dest`) now
+   profile at their real coverage.
+3. **Role matching is case-insensitive and prefers the populated spelling**;
+   `coversConcepts` on `SourcetypeKnowledge` lets the enterprise name its own
+   layout (`WinEventLog` carries process creation), and the mapper uses the
+   observed field names (`new_process_name`, `Process_Command_Line`,
+   `ComputerName`).
+4. **Profiling and query windows anchor at the sourcetype's last event** when the
+   estate's end does not reach it, and raw-evidence projections are emitted as a
+   PIPED, deduped `| fields` command. The aggregate/evidence entity extraction
+   now uses the intent's physical group-by columns rather than the synthetic
+   `host_name` vocabulary.
 
-None of these is a silent failure: the hunt reports `inconclusive` /
-`insufficient-environment` rather than a false `refuted`. But a live BOTS hunt
-is not yet possible.
+With those, `scripts/live-bots-hunt.ts` runs the whole loop against BOTSv1:
+discovery, field profiling, mapping, a real aggregate (hundreds of events), a
+real evidence retrieval, and a verdict. The verdicts for the hypotheses tried
+were **`inconclusive`**, not `supported`: the analyzer requires a distinguishing
+indicator (download/concealment marker, populated file surface, or credential
+marker) on at least two hosts, and the tested BOTSv1 hypotheses did not meet
+that bar. **No proposal was written, and none was fabricated.** That is the
+analyzer working as designed.
+
+The remaining work is a product decision, not a plumbing defect: choose a
+BOTSv1 scenario whose indicator genuinely appears across hosts, or configure a
+lab analyzer with a documented single-host threshold. The offline proposal path
+is unchanged and fully tested.
 
 ## 6. Verified / unverified, stated plainly
 
 | Claim | Status |
 |---|---|
-| Offline suite | **1205 tests / 265 suites, 0 fail**; typecheck exit 0 |
+| Offline suite | **1210 tests / 268 suites, 0 fail**; typecheck exit 0 |
 | Hunt → proposal, program, baseline | verified offline, end-to-end |
 | Splunk MCP wire: ping, indexes, sourcetypes, aggregate, time contract, guard | **verified live against BOTSv1** |
-| Splunk MCP: `profileFields` usable live | **NO** — see §5.1 |
-| Splunk raw evidence through a mapped hunt | **NO** — §5.1–5.2 |
+| Splunk MCP: raw field discovery and coverage | **verified live** (BOTSv1 `WinEventLog`, 200 fields) |
+| Live autonomous hunt reaches aggregate + evidence | **verified live** |
+| Live autonomous hunt supported → proposal | **NO** — the tested hypotheses end `inconclusive`; no proposal is written |
 | Live NotebookLM / knowledge plane | **NO** — adapter implemented and offline-tested only |
 | Live DeepSeek model planner | **NO** — no key exercised |
 
-## 7. Next milestone to a live hunt
+## 7. Next milestone
 
-1. Discover raw sourcetypes with `| metadata type=sourcetypes`.
-2. Discover field names with `search … | fieldsummary maxvals=0 | fields field`,
-   then measure coverage with one raw
-   `… | stats count as total, count(f1) as f1, …` over the same window.
-3. Match role candidates case-insensitively and use the observed spelling.
-4. Carry concept → index/sourcetype associations in the knowledge plane, so an
-   enterprise names its own layout instead of the mapper guessing.
-5. Re-run a live hunt on BOTSv1 and record the proposal's backtest.
+1. Pick or configure a BOTSv1 scenario whose distinguishing indicator is
+   genuinely distributed across hosts, or record a lab decision for a
+   single-host threshold; then the live proposal/backtest path is the same one
+   the synthetic demo exercises.
+2. The frontend can be built now against the offline, tested product; the live
+   data commands and the live hunt script are the integration points.
 
-Until then, the MVP is the offline product above; the live wire is verified, the
-live hunt is not.
+Until then, the MVP is the offline product above; the live wire and live
+discovery are verified, the live *supported* hunt is not.
