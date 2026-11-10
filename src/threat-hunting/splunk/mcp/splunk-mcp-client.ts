@@ -285,24 +285,34 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
    */
   async listSourcetypes(index: string, window: SearchWindow): Promise<readonly RawSourcetype[]> {
     return await this.#call("listSourcetypes", async () => {
+      // METADATA, NOT TSTATS. tstats reports the sourcetype as the data model
+      // spells it (`XmlWinEventLog:Microsoft-Windows-Sysmon/Operational`),
+      // while a raw search matches the value on the event (`XmlWinEventLog`,
+      // with the channel in `source`). A hunt built on the tstats name returns
+      // zero rows, so discovery must report the name raw search uses.
+      //
+      // `totalCount` is the index-wide count and `lastTime` the newest event;
+      // both are measured by the metadata command. The rendered window is in
+      // the SPL so QueryGuard can see a bound — `metadata` is not an event scan,
+      // and the counts it reports are not windowed, which is what
+      // `LiveSourcetype.eventCount` has always meant for the fake estate too.
       const spl =
-        `| tstats count WHERE index=${index} ${renderWindow(window)} ` +
-        `BY sourcetype | table sourcetype count`
+        `| metadata type=sourcetypes index=${index} ${renderWindow(window)} ` +
+        `| stats sum(totalCount) as totalCount min(firstTime) as firstTime ` +
+        `max(lastTime) as lastTime by sourcetype`
       const raw = await this.#runComposed("listSourcetypes", spl, window)
       const rows = rowsOf(raw)
-      return dedupeSourcetypes(
-        rows.map((row) => {
+      return rows
+        .map((row) => {
           const entry: RawSourcetype = { name: String(row["sourcetype"] ?? "") }
           entry.index = index
-          // Absent stays absent: `numericOrUndefined` returns `undefined` for a
-          // count this parser could not read, and the provider's `?? 0` then
-          // applies only where nothing was claimed at all. Reporting a readable
-          // count as 0 would be the D10 defect in its other direction.
-          const counted = numericOrUndefined(row["count"])
+          const counted = numericOrUndefined(row["totalCount"])
           if (counted !== undefined) entry.eventCount = counted
+          const last = numericOrUndefined(row["lastTime"])
+          if (last !== undefined) entry.lastSeen = new Date(last * 1000).toISOString()
           return entry
-        }),
-      )
+        })
+        .filter((entry) => entry.name.length > 0)
     })
   }
 
@@ -350,35 +360,87 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
   ): Promise<readonly RawFieldProfile[]> {
     return await this.#call("profileFields", async () => {
       const wanted = fields.length > 0 ? fields : this.#defaultProfileFields
-      if (wanted.length === 0) return []
 
-      // ONE denominator for the whole slice, measured once. Re-measuring it per
-      // field would be N extra queries that must all agree — and any that did
-      // not would be a bug this design cannot express.
-      const denominatorSpl = denominatorQuery(index, sourcetype, window)
-      const population = await this.#countOf("profileFields", denominatorSpl, window)
+      // AN EXPLICIT FIELD LIST uses the tstats N+1 path. Those callers already
+      // know the names, so there is nothing to discover, and tstats is the
+      // cheaper measurement for the indexed fields it can see. Discovery — the
+      // `fields` array empty — is the case below, where tstats cannot help.
+      if (wanted.length > 0) {
+        const population = await this.#countOf(
+          "profileFields",
+          denominatorQuery(index, sourcetype, window),
+          window,
+        )
+        const profiles: RawFieldProfile[] = []
+        for (const field of wanted) {
+          if (!isBareFieldIdentifier(field)) continue
+          const presentCount = await this.#countOf(
+            "profileFields",
+            numeratorQuery(index, sourcetype, field, window),
+            window,
+          )
+          if (population === undefined || presentCount === undefined || population <= 0) {
+            profiles.push({ name: field })
+            continue
+          }
+          profiles.push({ name: field, presentCount, population })
+        }
+        return profiles
+      }
+
+      // FIELDSUMMARY, NOT TSTATS. tstats sees only indexed fields (`host`,
+      // `source`, `sourcetype`); the fields a hunt maps — `Image`, `CommandLine`,
+      // `dest`, `New_Process_Name` — are raw extractions, and a tstats numerator
+      // for them is zero even when the event carries them on every row. That
+      // made `profileFields` report a measured 0% for a field present on 100%
+      // of events, which the mapper reads as a coverage mismatch.
+      //
+      // `fieldsummary` returns, per field, the number of events carrying it and
+      // a bounded set of sample values. The population is the `sourcetype`
+      // row's count, measured over the same window; when that row is absent it
+      // is asked for once rather than assumed.
+      const discoverySpl =
+        `search index=${index} sourcetype=${sourcetype} ${renderWindow(window)} ` +
+        `| fieldsummary maxvals=3 | table field count values`
+      const raw = await this.#runComposed("profileFields:fields", discoverySpl, window)
+      const rows = rowsOf(raw)
+      if (rows.length === 0) return []
+
+      const selected =
+        wanted.length > 0
+          ? rows.filter((row) =>
+              wanted.some(
+                (name) => name.toLowerCase() === String(row["field"] ?? "").toLowerCase(),
+              ),
+            )
+          : rows
+
+      const populationRow = rows.find(
+        (row) => String(row["field"] ?? "").toLowerCase() === "sourcetype",
+      )
+      const population =
+        populationRow !== undefined
+          ? numericOrUndefined(populationRow["count"])
+          : await this.#countOf(
+              "profileFields:population",
+              `search index=${index} sourcetype=${sourcetype} ${renderWindow(window)} | stats count`,
+              window,
+            )
 
       const profiles: RawFieldProfile[] = []
-      for (const field of wanted) {
-        // A field name that is not a bare SPL identifier cannot be interpolated
-        // into a `tstats` predicate safely, and this is NOT a security refusal —
-        // the guard would catch an injected `index=*`. It is an honesty refusal:
-        // composing a predicate from an arbitrary string would produce a query
-        // that answers a different question than the caller asked, and reporting
-        // the result as that field's coverage would be wrong in a way no error
-        // message would surface.
-        if (!isBareFieldIdentifier(field)) continue
-
-        const numeratorSpl = numeratorQuery(index, sourcetype, field, window)
-        const presentCount = await this.#countOf("profileFields", numeratorSpl, window)
-
-        // §10: no denominator, no measurement. The field is still REPORTED —
-        // dropping it would read as "this field does not exist".
-        if (population === undefined || presentCount === undefined || population <= 0) {
-          profiles.push({ name: field })
-          continue
-        }
-        profiles.push({ name: field, presentCount, population })
+      for (const row of selected) {
+        const name = String(row["field"] ?? "")
+        // An arbitrary string cannot be interpolated into a predicate, and a
+        // fieldsummary row is not a licence to try.
+        if (name.length === 0 || !isBareFieldIdentifier(name)) continue
+        const presentCount = numericOrUndefined(row["count"])
+        const sampleValues = parseFieldSummaryValues(row["values"])
+        profiles.push({
+          name,
+          ...(presentCount !== undefined ? { presentCount } : {}),
+          ...(population !== undefined ? { population } : {}),
+          ...(sampleValues.length > 0 ? { sampleValues } : {}),
+        })
       }
       return profiles
     })
@@ -446,7 +508,7 @@ export class HttpSplunkMCPTransport implements SplunkMCPTransport {
    *
    * The list cannot be repaired by making it accurate, which is why it is gone
    * rather than corrected. A composed query's projection varies — `| table
-   * sourcetype` here, `| table count` in `denominatorQuery`/`numeratorQuery`, and
+   * sourcetype` here and whatever the planner's rule projects, and
    * whatever rule SPL the planner wrote — so any single list is wrong for some
    * query, and deriving the list from the projection means parsing SPL to GUESS
    * what columns a search will emit. A guess whose failure mode is a silently
@@ -638,6 +700,35 @@ function assertTstatsIdentifiers(index: string, sourcetype: string): void {
   }
   if (!isSafeIndexOrSourcetype(sourcetype)) {
     throw new Error(`refusing to compose tstats: "${sourcetype}" is not a bare sourcetype name`)
+  }
+}
+
+/**
+ * Bounded sample values from a `fieldsummary` row.
+ *
+ * `values` is a JSON array of `{ value, count }` objects when `maxvals` asks
+ * for them, and `[]` when the field carries nothing. A value that cannot be
+ * parsed is DROPPED rather than turned into prose: the caller's sample check
+ * treats a non-empty list as evidence the field carries values, and inventing
+ * one would make that check pass on a response nobody understood.
+ */
+function parseFieldSummaryValues(raw: unknown): string[] {
+  if (typeof raw !== "string") return []
+  const text = raw.trim()
+  if (!text.startsWith("[")) return []
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (!Array.isArray(parsed)) return []
+    const values: string[] = []
+    for (const entry of parsed) {
+      if (typeof entry !== "object" || entry === null) continue
+      const value = (entry as { value?: unknown }).value
+      if (typeof value === "string" && value.length > 0) values.push(value)
+      if (values.length >= 3) break
+    }
+    return values
+  } catch {
+    return []
   }
 }
 
@@ -874,26 +965,6 @@ function readRawQueryResult(operation: string, value: unknown): RawQueryResult {
 
 function rowsOf(raw: RawQueryResult): readonly RawRow[] {
   return raw.rows
-}
-
-/**
- * The same sourcetype answering under two scopes is one sourcetype.
- *
- * Kept because `SplunkMCPProvider.discoverSourcetypes` fans out one call per
- * allowed index and flattens the results; without this, an estate where the same
- * sourcetype appears in three indexes would triple-count it upstream.
- */
-function dedupeSourcetypes(entries: readonly RawSourcetype[]): readonly RawSourcetype[] {
-  const seen = new Set<string>()
-  const out: RawSourcetype[] = []
-  for (const entry of entries) {
-    if (entry.name === "") continue
-    const key = `${entry.index ?? ""}\u0000${entry.name}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(entry)
-  }
-  return out
 }
 
 function numericOrUndefined(value: string | number | undefined): number | undefined {

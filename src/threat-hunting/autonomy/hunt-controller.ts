@@ -147,7 +147,12 @@ import { TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { QueryPlanner } from "../planning/query-planner.ts"
 import { SplOptimizer } from "../planning/spl-optimizer.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
-import { estateWindowField } from "../planning/search-window.ts"
+import {
+  estateWindowField,
+  isRefusal,
+  trySearchWindow,
+  type SearchWindow,
+} from "../planning/search-window.ts"
 import { ResultReducer } from "../analysis/result-reducer.ts"
 import { EvidenceAnalyzer } from "../analysis/evidence-analyzer.ts"
 import { InMemoryEvidenceLedger, InMemoryQueryLedger } from "../analysis/evidence-ledger.ts"
@@ -1148,6 +1153,15 @@ export class HuntController {
         : this.#defaultLookbackSeconds
     const timeRangeSeconds = this.#clampTimeRange(requested, context.reconciled)
 
+    // ANCHOR AT THE SOURCETYPE'S LAST EVENT WHEN THE ESTATE'S END MISSES IT.
+    // BOTSv1's WinEventLog ends hours before the index's newest event (which is
+    // another sourcetype); a window ending at the estate's end contains no
+    // WinEventLog rows, so the aggregate returns 0 and the hunt is called
+    // inconclusive about data that is sitting there. When the last-seen instant
+    // is OLDER than the requested reach, the estate-anchored window cannot
+    // include this sourcetype, so the window ends at its last event instead.
+    const mappingWindow = this.#mappingWindow(mapping, context.profile, timeRangeSeconds)
+
     const intent: QueryIntent = {
       id: `intent-${stage === "AGGREGATION" ? "agg" : "ev"}-${this.queryLedger.all().length}`,
       hypothesisId: target.id,
@@ -1157,6 +1171,7 @@ export class HuntController {
       indexes: [mapping.index],
       ...(mapping.sourcetype !== undefined ? { sourcetypes: [mapping.sourcetype] } : {}),
       timeRangeSeconds,
+      ...(mappingWindow === undefined ? {} : { window: mappingWindow }),
       // §4/§18 (TH6C): the planner names group-by fields in the language the
       // CONCEPT uses (`host`, `user`), and the mapping translates those into the
       // environment's actual field names. Both `groupBy` and `requiredFields`
@@ -1266,7 +1281,14 @@ export class HuntController {
         throw new HuntCancelledError("the search was cancelled after the provider was called (§24)")
       }
 
-      const context_ = { queryId: candidate.id, hypothesisId: target.id, lookbackSeconds: timeRangeSeconds }
+      const context_ = {
+        queryId: candidate.id,
+        hypothesisId: target.id,
+        lookbackSeconds: timeRangeSeconds,
+        // The intent's groupBy is already translated to the estate's physical
+        // names; those are the identity dimensions the aggregate surfaced.
+        entityFields: intent.groupBy,
+      }
       const reduced: ReducedEvidence =
         "rows" in result
           ? this.reducer.reduceAggregate(result, this.#queryBudget, context_)
@@ -1515,6 +1537,60 @@ export class HuntController {
       maxTelemetryVerifications: this.#budget.limit.maxTelemetryVerifications,
       remaining: this.#budget.remaining(),
     }
+  }
+
+  /**
+   * The window the mapping's sourcetype can actually answer over, if the
+   * estate-anchored one cannot reach it.
+   *
+   * Absent means "the normal estate anchor is fine": either the sourcetype has
+   * no reported last-seen, or its last event is inside the reach the planner
+   * asked for. That keeps the synthetic and live-in-the-present paths unchanged.
+   */
+  #mappingWindow(
+    mapping: TelemetryMapping,
+    profile: SplunkEnvironmentProfile,
+    timeRangeSeconds: number,
+  ): SearchWindow | undefined {
+    if (mapping.sourcetype === undefined) return undefined
+    const lastSeen = profile.sourcetypes.find(
+      (candidate) =>
+        candidate.index === mapping.index &&
+        candidate.name.toLowerCase() === mapping.sourcetype!.toLowerCase(),
+    )?.lastSeen
+    if (lastSeen === undefined) return undefined
+    const lastMs = Date.parse(lastSeen)
+    if (!Number.isFinite(lastMs)) return undefined
+
+    const estate = profile.estateWindow
+    const estateLatest = estate === undefined ? undefined : Date.parse(estate.latest)
+    const estateEarliest = estate === undefined ? undefined : Date.parse(estate.earliest)
+    // Inside the estate-anchored reach: the default window already includes
+    // this sourcetype, and shifting it would change every existing fixture.
+    if (
+      estateLatest !== undefined &&
+      Number.isFinite(estateLatest) &&
+      estateLatest - lastMs < timeRangeSeconds * 1000
+    ) {
+      return undefined
+    }
+
+    const latestMs =
+      estateLatest !== undefined && Number.isFinite(estateLatest)
+        ? Math.min(lastMs, estateLatest)
+        : lastMs
+    const earliestMs = Math.max(
+      latestMs - timeRangeSeconds * 1000,
+      estateEarliest !== undefined && Number.isFinite(estateEarliest)
+        ? estateEarliest
+        : Number.NEGATIVE_INFINITY,
+    )
+    if (!(earliestMs < latestMs)) return undefined
+    const resolved = trySearchWindow(
+      new Date(earliestMs).toISOString(),
+      new Date(latestMs).toISOString(),
+    )
+    return isRefusal(resolved) ? undefined : resolved
   }
 
   #mappingResult(

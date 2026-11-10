@@ -189,7 +189,15 @@ function hypothesisIdOf(threat: ThreatInput): string {
 
 // ── provider selection ──────────────────────────────────────────────────────
 
-const DEFAULT_DISCOVERY_LOOKBACK_SECONDS = 24 * 60 * 60
+/**
+ * One hour, not a day.
+ *
+ * Profiling is anchored at each sourcetype's last event and scans that slice
+ * with `fieldsummary`; a 24h slice on a busy index exceeds the MCP tool's
+ * 60-second timeout. The count is a SAMPLE, and the profile reports the window
+ * it was measured over.
+ */
+const DEFAULT_DISCOVERY_LOOKBACK_SECONDS = 60 * 60
 
 export interface EvidencePlane {
   readonly splunk: SplunkProvider
@@ -257,6 +265,11 @@ export function evidencePlane(env: Readonly<Record<string, string | undefined>>)
     transport,
     discoveryIndexes,
     discoveryLookbackSeconds: DEFAULT_DISCOVERY_LOOKBACK_SECONDS,
+    // A Windows estate splits one raw sourcetype into 150+ fields; the default
+    // 100-field cap can cut the lowercase `new_process_name` (the basename) and
+    // leave only `New_Process_Name` (the full path), which a rule's actor never
+    // matches exactly.
+    maxProfiledFields: 200,
     ...(estateWindow === undefined ? {} : { estateWindow }),
   })
   return { splunk, label: `live MCP ${endpoint}` }

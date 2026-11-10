@@ -133,7 +133,19 @@ export class ResultReducer {
   reduceAggregate(
     result: AggregateSearchResult,
     budget: QueryBudget,
-    context: { queryId: string; hypothesisId: string; lookbackSeconds: number },
+    context: {
+      queryId: string
+      hypothesisId: string
+      lookbackSeconds: number
+      /**
+       * The PHYSICAL group-by columns, from the intent the controller built.
+       * `ENTITY_FIELDS` below is the synthetic vocabulary; a real estate groups
+       * by `ComputerName` / `new_process_name`, and without this the aggregate
+       * surfaces counts and NO candidate entities — so the evidence step can
+       * never become legal.
+       */
+      entityFields?: readonly string[]
+    },
   ): ReducedEvidence {
     const rows = result.rows
     const warnings: ReductionWarning[] = []
@@ -205,7 +217,10 @@ export class ResultReducer {
 
     // ── entities ────────────────────────────────────────────────────────────
     const entities: ObservedEntity[] = []
-    for (const field of ENTITY_FIELDS) {
+    const entityFields = [
+      ...new Set([...(context.entityFields ?? []), ...ENTITY_FIELDS]),
+    ]
+    for (const field of entityFields) {
       const distribution = distributions.find((candidate) => candidate.field === field)
       if (distribution === undefined) continue
       for (const entry of distribution.topValues.slice(0, 10)) {

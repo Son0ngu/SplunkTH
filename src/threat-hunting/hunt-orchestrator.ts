@@ -351,7 +351,11 @@ export interface ProfiledEnvironment {
  */
 export const DEFAULT_HUNT_BUDGET: QueryBudget = {
   maxLookbackSeconds: 30 * 24 * 60 * 60,
-  maxResultRows: 100,
+  // 250, not 100: field discovery for one Windows sourcetype returns 150+
+  // rows from `fieldsummary`, and a 100-row cap silently cut the lowercase
+  // `new_process_name` (the basename a rule's actor matches) while keeping the
+  // full-path `New_Process_Name`. Still a bound; QueryGuard enforces it.
+  maxResultRows: 250,
   maxRawEvents: 20,
   maxConcurrentSearches: 2,
   allowAllIndexes: false,

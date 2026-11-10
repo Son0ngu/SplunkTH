@@ -173,6 +173,14 @@ export class SplunkMCPProvider implements SplunkProvider {
   #maxSamples: number
   #now: () => Date
   #estateWindow: { earliest: string; latest: string } | undefined
+  /**
+   * The newest event each discovered sourcetype reported, keyed by
+   * `index\0sourcetype`. Profiling anchors its window here rather than at the
+   * estate's END: a sourcetype whose last event predates the estate's latest by
+   * hours would otherwise be profiled over an empty window and report no
+   * fields, which reads as "this sourcetype has none".
+   */
+  #sourcetypeLastSeen = new Map<string, string>()
 
   /**
    * §13/§14: execution metadata from the most recent searches, so the caller
@@ -313,6 +321,9 @@ export class SplunkMCPProvider implements SplunkProvider {
       // this field wrong against a historical estate without anything saying so.
       lastSeen: entry.lastSeen ?? window.earliest,
     }))
+    for (const entry of mapped) {
+      this.#sourcetypeLastSeen.set(`${scope}\u0000${entry.name}`, entry.lastSeen)
+    }
     return this.#dedupeSourcetypes(mapped)
   }
 
@@ -353,7 +364,7 @@ export class SplunkMCPProvider implements SplunkProvider {
     // anything. The denominator and every numerator are measured over this
     // interval, which is what makes `presentCount / population` a ratio of two
     // measurements of the same thing rather than of two different windows.
-    const window = this.#discoveryWindow()
+    const window = await this.#profilingWindow(sourcetype, index)
     const overSeconds = window.widthSeconds
     const raw = await this.#call("profileFields", () =>
       this.#transport.profileFields(index, sourcetype, window, fields),
@@ -532,6 +543,55 @@ export class SplunkMCPProvider implements SplunkProvider {
    * The cost bound is the ceiling alone — discovery is metadata, runs no hunt,
    * and holds no budget. It still cannot ask for more than 7 days.
    */
+  /**
+   * The window to profile one sourcetype over.
+   *
+   * ENDS AT THE SOURCETYPE'S LAST EVENT, not at the estate's latest. BOTSv1's
+   * `WinEventLog` ends hours before the index's newest event (which is another
+   * sourcetype), so a window anchored to the estate end contains no
+   * `WinEventLog` rows; fieldsummary then returns nothing and the sourcetype
+   * looks like it carries no fields.
+   *
+   * The width is the configured discovery lookback, clamped to the estate
+   * domain. If the last-seen instant is unknown, the discovery window is the
+   * honest fallback rather than an invented anchor.
+   */
+  async #profilingWindow(sourcetype: string, index: string): Promise<SearchWindow> {
+    const key = `${index}\u0000${sourcetype}`
+    let lastSeen = this.#sourcetypeLastSeen.get(key)
+    if (lastSeen === undefined) {
+      // One metadata query fills the cache; a failure here is the caller's to
+      // surface from the profile call, not a reason to invent an anchor.
+      try {
+        await this.discoverSourcetypes(index)
+      } catch {
+        // fall through to the discovery window
+      }
+      lastSeen = this.#sourcetypeLastSeen.get(key)
+    }
+    const end = lastSeen ?? this.#estateWindow?.latest
+    if (end === undefined || !Number.isFinite(Date.parse(end))) return this.#discoveryWindow()
+
+    const endMs = Date.parse(end)
+    const estateEarliest = this.#estateWindow
+      ? Date.parse(this.#estateWindow.earliest)
+      : Number.NEGATIVE_INFINITY
+    const estateLatest = this.#estateWindow
+      ? Date.parse(this.#estateWindow.latest)
+      : Number.POSITIVE_INFINITY
+    const latestMs = Math.min(endMs, estateLatest)
+    const earliestMs = Math.max(
+      latestMs - this.#discoveryLookbackSeconds * 1000,
+      estateEarliest,
+    )
+    if (!(earliestMs < latestMs)) return this.#discoveryWindow()
+    const resolved = trySearchWindow(
+      new Date(earliestMs).toISOString(),
+      new Date(latestMs).toISOString(),
+    )
+    return isRefusal(resolved) ? this.#discoveryWindow() : resolved
+  }
+
   #discoveryWindow(): SearchWindow {
     const resolved = windowFromLookback(
       this.#discoveryLookbackSeconds,

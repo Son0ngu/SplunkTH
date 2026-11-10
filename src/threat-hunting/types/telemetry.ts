@@ -86,6 +86,16 @@ export interface SourcetypeKnowledge {
   /** The index it normally lands in. */
   index: string
   description: string
+  /**
+   * Behaviour concepts this sourcetype is documented to carry.
+   *
+   * The mapper's candidate list (`acme:process`, `process`, …) is a guess about
+   * naming. An enterprise that records its own layout says here that
+   * `XmlWinEventLog` carries process creation, so the mapper does not have to
+   * match a synthetic spelling. Absent means the source says nothing about
+   * concepts, not that it carries none.
+   */
+  coversConcepts?: readonly string[]
   provenance: Provenance
 }
 

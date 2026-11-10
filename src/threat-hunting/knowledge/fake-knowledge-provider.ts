@@ -175,6 +175,9 @@ export class FakeKnowledgeProvider implements KnowledgeProvider {
       name: sourcetype.name,
       index: sourcetype.index,
       description: sourcetype.description,
+      ...(sourcetype.coversConcepts !== undefined
+        ? { coversConcepts: sourcetype.coversConcepts }
+        : {}),
       provenance: knowledge(
         `${this.sourceId}#sourcetype.${sourcetype.name}`,
         0.9,

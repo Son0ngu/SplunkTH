@@ -1170,7 +1170,7 @@ describe("HttpSplunkMCPTransport — listIndexes", () => {
 // ── 14. listSourcetypes ─────────────────────────────────────────────────────
 
 describe("HttpSplunkMCPTransport — listSourcetypes", () => {
-  it("composes an explicit-index, time-bounded tstats aggregation", async () => {
+  it("composes an explicit-index, time-bounded metadata discovery", async () => {
     const server = new ScriptedServer()
     server.results.set(
       "tools/call",
@@ -1192,8 +1192,9 @@ describe("HttpSplunkMCPTransport — listSourcetypes", () => {
     // index rather than as a wrong-window search).
     assert.ok(sent.includes(renderWindow(window)), "the caller's window is rendered into the SPL")
     assert.match(sent, /earliest=\d+ latest=\d+/, "and it is an absolute instant pair")
-    assert.match(sent, /BY sourcetype/, "it aggregates by sourcetype")
-    assert.match(sent, /\| tstats/, "it uses tstats, the cheapest sufficient stage")
+    assert.match(sent, /^\| metadata type=sourcetypes index=endpoint/, "it reads raw sourcetypes from index metadata")
+    assert.match(sent, /by sourcetype/, "it aggregates by sourcetype")
+    assert.doesNotMatch(sent, /\| tstats/, "tstats would report data-model names raw search cannot use")
   })
 
   it("never calls the tool that mints index=* inside the server", async () => {
@@ -1452,14 +1453,59 @@ describe("HttpSplunkMCPTransport — profileFields", () => {
     ])
   })
 
-  it("returns nothing when no field was named and none is configured", async () => {
+  it("discovers raw fields with fieldsummary when no field was named", async () => {
     const server = new ScriptedServer()
+    server.results.set("tools/call", {
+      content: [
+        {
+          type: "text",
+          text: [
+            "Splunk Search Results",
+            "Results:    3",
+            "",
+            "── Result 1 ──",
+            "  field                sourcetype",
+            "  count                100",
+            "  values               []",
+            "",
+            "── Result 2 ──",
+            "  field                Image",
+            "  count                100",
+            '  values               [{"value":"C:\\\\Windows\\\\System32\\\\dns.exe","count":100}]',
+            "",
+            "── Result 3 ──",
+            "  field                CommandLine",
+            "  count                90",
+            '  values               [{"value":"dns.exe -c","count":90}]',
+          ].join("\n"),
+        },
+      ],
+    })
     const transport = transportFor(server)
 
-    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(86_400), [])
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(3_600), [])
+
+    assert.match(server.queries[0] ?? "", /\| fieldsummary maxvals=3 /)
+    assert.deepEqual(
+      profiles.map((entry) => entry.name),
+      ["sourcetype", "Image", "CommandLine"],
+    )
+    const image = profiles.find((entry) => entry.name === "Image")
+    assert.equal(image?.presentCount, 100)
+    assert.equal(image?.population, 100)
+    assert.deepEqual(image?.sampleValues, ["C:\\Windows\\System32\\dns.exe"])
+  })
+
+  it("returns nothing when the discovery query found no fields", async () => {
+    const server = new ScriptedServer()
+    server.results.set("tools/call", {
+      content: [{ type: "text", text: "Splunk Search Results\nResults:    0\n" }],
+    })
+    const transport = transportFor(server)
+
+    const profiles = await transport.profileFields("endpoint", "acme:process", windowEndingAt(3_600), [])
 
     assert.deepEqual(profiles, [])
-    assert.equal(server.calls.length, 0, "nothing named means nothing asked")
   })
 
   it("falls back to the configured default fields when the caller names none", async () => {
@@ -1893,8 +1939,11 @@ describe("SplunkMCPProvider — argument order across the boundary", () => {
 
     await provider.profileFieldCoverage("acme:process", "endpoint", ["a_field"])
 
-    const composed = server.queries[0]
-    assert.ok(composed)
+    // Profiling now starts with a metadata query to learn the sourcetype's
+    // last event, so the first wire call is discovery, not the denominator.
+    // The argument-order contract is asserted on the denominator itself.
+    const composed = server.queries.find((query) => query.includes("| tstats count"))
+    assert.ok(composed, `no denominator query was composed: ${server.queries.join(" | ")}`)
     // The provider's own signature is `(sourcetype, index, fields)`; the
     // transport's is `(index, sourcetype, window, fields)`. This asserts
     // the flip actually happens, which is the one place it can be got wrong

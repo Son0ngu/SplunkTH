@@ -229,9 +229,12 @@ export class SplOptimizer {
     const head = `search ${terms.join(" ")}`
 
     if (intent.stage === "EVIDENCE" || intent.stage === "VALIDATION") {
-      // Raw retrieval: project only what is needed, then bound.
-      const projection =
-        requiredFields.length > 0 ? ` fields ${requiredFields.join(" ")}` : ""
+      // Raw retrieval: project only what is needed, then bound. `fields` is a
+      // PIPE COMMAND; without the pipe the word is a search term and the
+      // retrieval returns zero rows while looking well-formed in the ledger.
+      // Dedupe because two roles can resolve to the same physical field.
+      const projected = [...new Set(requiredFields)]
+      const projection = projected.length > 0 ? ` | fields ${projected.join(" ")}` : ""
       return `${head}${projection} | head ${this.#rawEventPreview}`
     }
 

@@ -90,12 +90,14 @@ const CONCEPT_FIELD_ROLES: Readonly<Record<string, readonly string[]>> = {
     "parent process",
     "user",
     "host",
+    // The same resolved field, under a bare name an aggregate may group by.
+    "process",
   ],
   "network connection": ["destination host", "source host", "host"],
   "payload download": ["destination host", "url", "host"],
   "file creation": ["file name", "file path", "host", "user"],
   authentication: ["user", "action", "source address"],
-  "credential access": ["user", "process name"],
+  "credential access": ["user", "process name", "process", "host"],
   "account modification": ["user", "action"],
 }
 
@@ -108,19 +110,34 @@ const CONCEPT_FIELD_ROLES: Readonly<Record<string, readonly string[]>> = {
  * enterprise's dictionary wins, and the choice is recorded in `reason`.
  */
 const ROLE_NAME_CANDIDATES: Readonly<Record<string, readonly string[]>> = {
-  "process name": ["process_name", "proc_name", "image", "process"],
-  "command line": ["process_command_line", "command_line", "cmdline", "process"],
+  // `new_process_name` / `newprocessname` are how Windows 4688 records the
+  // process: `New_Process_Name` (full path) and, in BOTSv1, a lowercase
+  // `new_process_name` (basename). The basename is preferred because a rule's
+  // actor is a basename; a full-path field would never match it exactly.
+  "process name": ["new_process_name", "process_name", "proc_name", "image", "process"],
+  // `process` is a BARE role the planner may group by (the action validator
+  // refuses a role containing a space). It resolves to the same field as
+  // `process name`, and exists so an aggregate can surface process entities.
+  process: ["new_process_name", "process_name", "proc_name", "image", "process"],
+  "command line": ["process_command_line", "command_line", "commandline", "cmdline", "process"],
   "parent process": ["parent_process_name", "parent_process", "ppid_name"],
   "signature status": ["signature_status", "signature", "signed_status"],
-  user: ["user_name", "user", "src_user", "account"],
-  host: ["host_name", "host", "dest", "computer_name"],
-  "destination host": ["dest_host", "dest", "destination", "url"],
-  "source host": ["src_host", "src", "source"],
+  user: ["user_name", "user", "src_user", "account", "account_name"],
+  host: ["host_name", "host", "dest", "computer_name", "computername", "computer"],
+  "destination host": [
+    "dest_host",
+    "dest",
+    "destination",
+    "destinationhostname",
+    "destinationip",
+    "url",
+  ],
+  "source host": ["src_host", "src", "source", "sourcehostname", "sourceip"],
   url: ["url", "uri", "request_url"],
   "file name": ["file_name", "filename", "name"],
   "file path": ["file_path", "filepath", "path"],
   action: ["action", "event_type", "signature"],
-  "source address": ["src_ip", "src", "source_address"],
+  "source address": ["src_ip", "src", "source_address", "sourceip"],
 }
 
 /** Concept -> sourcetype name candidates, same reasoning as the field roles. */
@@ -421,6 +438,16 @@ export class TelemetryMapper {
       ) {
         candidates.add(sourcetype.index)
       }
+      // The enterprise may name a sourcetype this vocabulary never guessed.
+      // Its own statement that the sourcetype carries the concept is the
+      // authority; the candidate list is only a fallback.
+      if (
+        sourcetype.coversConcepts?.some(
+          (name) => name.toLowerCase() === concept.toLowerCase(),
+        )
+      ) {
+        candidates.add(sourcetype.index)
+      }
     }
 
     // Live second, so an index that exists but was never documented is usable.
@@ -488,7 +515,29 @@ export class TelemetryMapper {
         sourcetype.index === index &&
         candidates.some((name) => name.toLowerCase() === sourcetype.name.toLowerCase()),
     )
-    return documented?.name
+    if (documented !== undefined) return documented.name
+
+    // The vocabulary above is a guess about naming. A knowledge source that
+    // says "this sourcetype carries that concept" is the enterprise naming its
+    // own layout, and it wins over a guess that matched nothing. Prefer the
+    // LIVE spelling when the documented name is present, because the live name
+    // is the one a query must use.
+    const byConcept = knowledge.sourcetypes.filter(
+      (sourcetype) =>
+        sourcetype.index === index &&
+        sourcetype.coversConcepts?.some(
+          (name) => name.toLowerCase() === concept.toLowerCase(),
+        ),
+    )
+    for (const entry of byConcept) {
+      const live = environment.sourcetypes.find(
+        (sourcetype) =>
+          sourcetype.index === index &&
+          sourcetype.name.toLowerCase() === entry.name.toLowerCase(),
+      )
+      if (live !== undefined) return live.name
+    }
+    return byConcept[0]?.name
   }
 
   #resolveDataModel(
@@ -650,20 +699,60 @@ export class TelemetryMapper {
         disagreement?: Disagreement
       }
     | undefined {
-    // The single name this role resolves to: the first candidate either plane
-    // knows about. Preference order is the candidate list, so a preferred
-    // spelling wins over an incidental one.
+    // The single name this role resolves to. LIVE IS PREFERRED ACROSS THE WHOLE
+    // candidate list: a documented name that is absent must not shadow a later
+    // candidate the estate actually observed. Matching is case-insensitive
+    // because an enterprise's field dictionary says `image` while the event
+    // carries `Image`; the OBSERVED spelling is what a query must use.
+    const liveByLower = new Map<string, FieldProfile>()
+    for (const [fieldName, profile] of liveProfiles) {
+      liveByLower.set(fieldName.toLowerCase(), profile)
+    }
+    const documentedByLower = new Map<string, FieldKnowledge>()
+    for (const [fieldName, claim] of documented) {
+      documentedByLower.set(fieldName.toLowerCase(), claim)
+    }
+
+    // Among the live fields a role's candidate list names, prefer one that
+    // CARRIES VALUES over one that merely exists. `Host_Name` was present at 0%
+    // and `Process_Name` at 66% with no samples; either would have beaten the
+    // 26%-covered `ComputerName` / `new_process_name` that the estate actually
+    // populates. Samples first, then coverage, then the candidate order.
+    const liveMatches: { name: string; profile: FieldProfile; rank: number }[] = []
+    for (const [rank, candidate] of candidates.entries()) {
+      const hit = liveProfiles.get(candidate) ?? liveByLower.get(candidate.toLowerCase())
+      if (hit === undefined) continue
+      if (liveMatches.some((entry) => entry.profile.name === hit.name)) continue
+      liveMatches.push({ name: hit.name, profile: hit, rank })
+    }
     let name: string | undefined
-    for (const candidate of candidates) {
-      if (liveProfiles.has(candidate) || documented.has(candidate)) {
-        name = candidate
-        break
+    let profile: FieldProfile | undefined
+    const best = liveMatches.sort(
+      (left, right) =>
+        Number(right.profile.sampleValues.length > 0) -
+          Number(left.profile.sampleValues.length > 0) ||
+        right.profile.coverage - left.profile.coverage ||
+        left.rank - right.rank,
+    )[0]
+    if (best !== undefined) {
+      name = best.name
+      profile = best.profile
+    }
+
+    let claim: FieldKnowledge | undefined
+    if (name === undefined) {
+      for (const candidate of candidates) {
+        const hit = documented.get(candidate) ?? documentedByLower.get(candidate.toLowerCase())
+        if (hit !== undefined) {
+          name = hit.name
+          claim = hit
+          break
+        }
       }
     }
     if (name === undefined) return undefined
 
-    const profile = liveProfiles.get(name)
-    const claim = documented.get(name)
+    claim ??= documented.get(name) ?? documentedByLower.get(name.toLowerCase())
 
     // DOCUMENTED, NOT OBSERVED — §10's `absent` case. A query naming a field
     // that does not exist returns zero rows and reads as a negative finding, so
