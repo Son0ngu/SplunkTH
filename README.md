@@ -171,7 +171,7 @@ devDependencies.
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit — strict, noUncheckedIndexedAccess
-npm test               # 1205 offline tests, no network, no credentials
+npm test               # 1210 offline tests, no network, no credentials
 npm start              # the CLI
 ```
 
@@ -385,13 +385,14 @@ src/
   util/           glob, walk, secret redaction
   threat-hunting/ Planning, analysis, detection, knowledge, splunk, reconciliation,
                   autonomy, program, baseline
-tests/            Offline test suite (node:test), 1205 tests
+tests/            Offline test suite (node:test), 1210 tests
 scripts/          Opt-in live provider smoke test; review-demo.ts builds a real
                   proposal document offline (no live Splunk, no decision recorded)
 design/           Independent harness design documents
 docs/             IMPLEMENTATION.md — what actually runs
 docs/milestones/  Frozen milestone checkpoints (TH6C-RECONCILIATION.md)
 docs/BACKLOG.md   Not-started work — LIVE-01, LIVE-02 (TH7, DET-01, PEAK-01 and PEAK-02 delivered)
+docs/FRONTEND.md  Frontend implementation guide — Minimalism + Bento Grid + Dark Mode
 ```
 
 `design/` documents describe the generic harness layer: goals, architecture, message model, agent
