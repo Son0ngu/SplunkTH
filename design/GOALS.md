@@ -64,7 +64,7 @@ DeepSeek sạch sẽ — không phải để chứng minh tính tổng quát.
 | N9 | **GUI/TUI bóng bẩy** | CLI + đầu ra terminal |
 | N10 | **auto-mode classifier** | không có phân loại an toàn tự động |
 
-⚠️ Mục **N7** khác biệt tinh tế: `ToolRegistry` **phải** hỗ trợ lazy factory (E7) để sau này
+⚠️ Mục **N7** khác biệt tinh tế: `ToolRegistry` **phải** hỗ trợ lazy factory để sau này
 gắn MCP — nhưng **MVP không cài đặt** MCP.
 
 ---
@@ -78,7 +78,7 @@ gắn MCP — nhưng **MVP không cài đặt** MCP.
 | **Linux kernel/eBPF** | cần `Grep` nhanh trên cây nguồn lớn; cần đọc log kernel |
 | **reverse-engineering** | cần đọc nhị phân từng phần; cần ghi lại phát hiện có provenance |
 | **VS Code terminal** | đầu ra phải sạch, không ký tự điều khiển lạ; phải resize được |
-| **repository-oriented** | `workingDirectory` là khái niệm hạng nhất (E11) |
+| **repository-oriented** | `workingDirectory` là khái niệm hạng nhất |
 
 ⭐⭐ **Reverse-engineering là workflow chính, không phải phụ.** Nghĩa là:
 - Cần `Read` với **khoảng byte/dòng** chính xác, không chỉ đọc file.
@@ -97,7 +97,7 @@ gắn MCP — nhưng **MVP không cài đặt** MCP.
 | C3 | Có **prompt cache** nhưng cơ chế khác nhà cung cấp | không dùng cache hint đặc thù |
 | C4 | Chạy **cục bộ**, một tiến trình, không server | N6 |
 | C5 | Thao tác file phải **an toàn** — không phá dữ liệu người dùng | G5 |
-| C6 | Không phụ thuộc dịch vụ ngoài cho test lõi | E16 |
+| C6 | Không phụ thuộc dịch vụ ngoài cho test lõi | |
 
 ---
 
@@ -118,8 +118,8 @@ gắn MCP — nhưng **MVP không cài đặt** MCP.
 
 | # | câu hỏi | chặn gì |
 |---|---|---|
-| O1 | Ngôn ngữ cài đặt | E13 |
-| O2 | Prompt hệ thống cho DeepSeek | E10 — **prompt riêng, prompt của tham chiếu là DEFERRED** |
-| O3 | Cửa sổ context chính xác của DeepSeek 4.1 Flash | E10 — ngưỡng compaction |
-| O4 | Cơ chế prompt cache của DeepSeek | ảnh hưởng thứ tự lắp ghép (E9) |
-| O5 | Định dạng tool-call của DeepSeek | E6, E7 |
+| O1 | Ngôn ngữ cài đặt | |
+| O2 | Prompt hệ thống cho DeepSeek | **prompt riêng, prompt của tham chiếu là DEFERRED** |
+| O3 | Cửa sổ context chính xác của DeepSeek 4.1 Flash | ngưỡng compaction |
+| O4 | Cơ chế prompt cache của DeepSeek | ảnh hưởng thứ tự lắp ghép |
+| O5 | Định dạng tool-call của DeepSeek | |

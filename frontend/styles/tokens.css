@@ -1,0 +1,124 @@
+/* SplunkTH frontend tokens — dark-first, minimal Bento with an Aurora tint. */
+:root {
+  color-scheme: dark;
+
+  --bg-canvas: #07100f;
+  --bg-base: #091312;
+  --surface-1: #0d1918;
+  --surface-2: #12211f;
+  --surface-hover: #172a27;
+  --surface-inset: #08110f;
+
+  --border: rgba(208, 255, 240, 0.09);
+  --border-strong: rgba(208, 255, 240, 0.16);
+  --divider: rgba(208, 255, 240, 0.065);
+
+  --text-primary: #f0f7f5;
+  --text-secondary: #a7bbb5;
+  --text-muted: #8ba39c;
+  --text-inverse: #0b0d10;
+
+  --accent: #48dfad;
+  --accent-strong: #79f2ca;
+  --accent-soft: rgba(72, 223, 173, 0.13);
+  --accent-contrast: #0b0d10;
+  --accent-blue: #74a8ff;
+  --accent-blue-soft: rgba(116, 168, 255, 0.12);
+  --aurora-glow: rgba(63, 221, 170, 0.22);
+  --aurora-blue-glow: rgba(77, 137, 255, 0.18);
+  --aurora-violet-glow: rgba(150, 110, 255, 0.12);
+  --glass: rgba(15, 28, 26, 0.72);
+  --tile-highlight: rgba(230, 255, 248, 0.07);
+  --scrim: rgba(2, 8, 7, 0.62);
+
+  --status-supported: #4ade80;
+  --status-refuted: #f87171;
+  --status-open: #fbbf24;
+  --status-env: #94a3b8;
+  --status-info: #60a5fa;
+  --status-supported-soft: rgba(74, 222, 128, 0.12);
+  --status-refuted-soft: rgba(248, 113, 113, 0.12);
+  --status-open-soft: rgba(251, 191, 36, 0.12);
+  --status-env-soft: rgba(148, 163, 184, 0.12);
+  --status-info-soft: rgba(96, 165, 250, 0.12);
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  --radius-sm: 8px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-pill: 999px;
+
+  --shadow-1: 0 1px 0 var(--tile-highlight) inset, 0 12px 32px rgba(0, 0, 0, 0.22);
+  --shadow-2: 0 18px 46px rgba(0, 0, 0, 0.28);
+
+  --font-ui: "Inter", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 24px;
+  --text-2xl: 30px;
+  --text-3xl: 40px;
+  --leading-tight: 1.2;
+  --leading-body: 1.5;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 240ms;
+
+  --rail-width: 248px;
+  --content-max: 1440px;
+  --bento-gap: 18px;
+  --page-pad: 28px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #eaf2ef;
+  --bg-base: #ffffff;
+  --surface-1: #ffffff;
+  --surface-2: #edf5f3;
+  --surface-hover: #e4f0ed;
+  --surface-inset: #f6faf9;
+  --border: rgba(26, 68, 58, 0.1);
+  --border-strong: rgba(26, 68, 58, 0.18);
+  --divider: rgba(26, 68, 58, 0.07);
+  --text-primary: #13231f;
+  --text-secondary: #4b625c;
+  --text-muted: #556863;
+  --text-inverse: #ffffff;
+  --accent: #1fc58e;
+  --accent-strong: #056a4a;
+  --accent-soft: rgba(31, 197, 142, 0.11);
+  --accent-contrast: #06231a;
+  --accent-blue: #4d8cf4;
+  --accent-blue-soft: rgba(77, 140, 244, 0.1);
+  --aurora-glow: rgba(31, 197, 142, 0.20);
+  --aurora-blue-glow: rgba(77, 140, 244, 0.14);
+  --aurora-violet-glow: rgba(140, 100, 240, 0.08);
+  --glass: rgba(255, 255, 255, 0.78);
+  --tile-highlight: rgba(255, 255, 255, 0.9);
+  --scrim: rgba(19, 35, 31, 0.38);
+  --status-supported: #15803d;
+  --status-refuted: #b91c1c;
+  --status-open: #b45309;
+  --status-env: #475569;
+  --status-info: #1d4ed8;
+  --status-supported-soft: rgba(21, 128, 61, 0.1);
+  --status-refuted-soft: rgba(185, 28, 28, 0.1);
+  --status-open-soft: rgba(180, 83, 9, 0.1);
+  --status-env-soft: rgba(71, 85, 105, 0.1);
+  --status-info-soft: rgba(29, 78, 216, 0.1);
+  --shadow-1: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 14px 35px rgba(36, 91, 75, 0.05);
+  --shadow-2: 0 16px 36px rgba(36, 91, 75, 0.10);
+}

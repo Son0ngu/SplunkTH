@@ -1,0 +1,1145 @@
+/**
+ * The local frontend API — REST/JSON over loopback.
+ *
+ * WHY REST AND NOT gRPC
+ *
+ * The browser is the client. gRPC in a browser requires grpc-web plus a proxy
+ * (Envoy or equivalent), protobuf codegen and a second protocol to debug; this
+ * app is a local, single-user, command-oriented UI where every operation is
+ * one request with a JSON body. REST over HTTP is native, debuggable with curl,
+ * and needs no dependency. If the API ever becomes a service-to-service
+ * contract, gRPC can sit behind it; the browser edge stays REST.
+ *
+ * WHAT THIS SERVER IS ALLOWED TO DO
+ *
+ * It calls the SAME functions the CLI calls — `runHunt`, `runProgram`,
+ * `runBaseline`, `runDataAll`, `runDataCollect`, `readProposalDocument`,
+ * `reviewProposal` — and returns their lines plus a small structured reading.
+ * It adds no query path, no model call and no publish route. Every line is
+ * passed through `redactSecrets`; the browser never receives a credential.
+ *
+ * Loopback only, per-run token, static assets from `frontend/`, JSON bodies
+ * capped at 1 MiB.
+ */
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import { randomBytes, timingSafeEqual } from "node:crypto"
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, extname, join, resolve, sep } from "node:path"
+
+import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
+import type { KnowledgeProvider } from "../threat-hunting/knowledge/knowledge-provider.ts"
+import type { SplunkProvider } from "../threat-hunting/splunk/splunk-provider.ts"
+import { readProposalDocument } from "./proposal-document.ts"
+import { reviewProposal } from "./review-proposal.ts"
+import {
+  evidencePlane,
+  knowledgePlane,
+  readThreatInput,
+  runHunt,
+  type HuntRunDependencies,
+} from "./hunt-run.ts"
+import { runProgram } from "./program-run.ts"
+import { runBaseline } from "./baseline-run.ts"
+import { runDataAll, runDataCollect } from "./data-collect.ts"
+import { redactSecrets } from "../util/redact.ts"
+const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version
+import { HuntJobService } from "../threat-hunting/runtime/job-service.ts"
+import { StaleRunRevisionError } from "../threat-hunting/runtime/run-store.ts"
+import type { ThreatHuntActionBoundary } from "../threat-hunting/runtime/action-executor.ts"
+import type {
+  HuntApprovalDecision,
+  HuntApprovalStatus,
+  HuntRunRecord,
+} from "../threat-hunting/runtime/types.ts"
+import type { ThreatInput } from "../threat-hunting/types/threat.ts"
+import { executionFromOutcome, HuntProgram } from "../threat-hunting/program/hunt-program.ts"
+import { JsonFileHuntProgramStore } from "../threat-hunting/program/store.ts"
+
+export interface FrontendDependencies {
+  readonly splunk?: SplunkProvider
+  readonly knowledge?: KnowledgeProvider
+  readonly planner?: HuntPlanner
+  readonly now?: () => Date
+}
+
+export interface FrontendServerOptions {
+  readonly projectRoot: string
+  readonly frontendRoot?: string
+  readonly host?: string
+  readonly port?: number
+  readonly token?: string
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly proposalsDir?: string
+  readonly programStore?: string
+  readonly dependencies?: FrontendDependencies
+  /** Injectable for deterministic decision timestamps in tests. */
+  readonly clock?: () => Date
+}
+
+export interface RunningFrontendServer {
+  readonly server: Server
+  readonly url: string
+  readonly token: string
+  close(): Promise<void>
+}
+
+type Json = Record<string, unknown>
+
+class RequestBodyError extends Error {
+  override readonly name = "RequestBodyError"
+}
+
+const MAX_BODY_BYTES = 1_048_576
+const DEFAULT_PORT = 4718
+
+const MIME: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+}
+
+export async function startFrontendServer(
+  options: FrontendServerOptions,
+): Promise<RunningFrontendServer> {
+  const env = options.env ?? process.env
+  const frontendRoot = resolve(
+    options.frontendRoot ?? join(options.projectRoot, "frontend"),
+  )
+  const proposalsDir = resolve(
+    options.proposalsDir ?? join(options.projectRoot, ".splunkth", "proposals"),
+  )
+  const programStore = resolve(
+    options.programStore ?? join(options.projectRoot, ".splunkth", "program.json"),
+  )
+  const stateRoot = dirname(proposalsDir)
+  const reviewsDir = join(stateRoot, "reviews")
+  const clock = options.clock ?? (() => new Date())
+  const now = options.dependencies?.now ?? clock
+  const token = options.token ?? randomBytes(24).toString("hex")
+  const host = options.host ?? "127.0.0.1"
+  if (!isLoopbackHost(host)) {
+    throw new Error(`frontend host must be loopback; refused ${JSON.stringify(host)}`)
+  }
+  if (token.trim().length < 16) {
+    throw new Error("frontend token must contain at least 16 non-whitespace characters")
+  }
+  mkdirSync(proposalsDir, { recursive: true })
+  mkdirSync(reviewsDir, { recursive: true })
+
+  const dependencies = options.dependencies
+  let programMutationQueue: Promise<void> = Promise.resolve()
+  const planIndexes = (env["SPLUNK_MCP_INDEXES"] ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "")
+  const huntJobs = new HuntJobService({
+    rootDirectory: stateRoot,
+    workingDirectory: options.projectRoot,
+    planIndexes,
+    now: clock,
+    runner: async ({ run, signal, actionExecutor, write }) => {
+      const proposalName = `${safeId(run.threat.id)}.json`
+      const reservation = reserveProposalPath(proposalsDir, proposalName)
+      const lines: string[] = []
+      let programExecution: HuntRunRecord["programExecution"]
+      try {
+        const code = await withThreatFile(run.threat, async (threatPath) => {
+          return await runHunt({
+            threatPath,
+            proposalPath: reservation.path,
+            providerId: "deepseek",
+            env,
+            ...(run.noExclusionsJustification === undefined
+              ? {}
+              : { noExclusionsJustification: run.noExclusionsJustification }),
+            write: (line) => {
+              lines.push(line)
+              write(line)
+            },
+            dependencies: huntDependencies(
+              dependencies,
+              now,
+              env,
+              signal,
+              actionExecutor,
+              ({ outcome, controller, startedAt, finishedAt }) => {
+                programExecution = executionFromOutcome(outcome, controller, {
+                  huntId: run.runId,
+                  startedAt,
+                  finishedAt,
+                })
+              },
+            ),
+          })
+        })
+        const proposal = readableProposalName(reservation.path)
+        return {
+          exitCode: code,
+          status: huntStatus(lines, code),
+          ...(proposal === undefined ? {} : { proposal }),
+          ...(programExecution === undefined ? {} : { programExecution }),
+        }
+      } finally {
+        reservation.release()
+      }
+    },
+  })
+
+  const server = createServer((req, res) => {
+    void handle(req, res).catch((error: unknown) => {
+      sendJson(res, error instanceof RequestBodyError ? 400 : 500, {
+        ok: false,
+        error: redactSecrets(error instanceof Error ? error.message : String(error)),
+      })
+    })
+  })
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
+    securityHeaders(res)
+
+    if (url.pathname.startsWith("/api/")) {
+      if (!tokenMatches(req.headers["x-splunkth-token"], token)) {
+        sendJson(res, 401, { ok: false, error: "missing or invalid X-SplunkTH-Token" })
+        return
+      }
+      await routeApi(req, res, url)
+      return
+    }
+
+    serveStatic(res, url.pathname, frontendRoot, token)
+  }
+
+  async function routeApi(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+  ): Promise<void> {
+    const path = url.pathname
+    const method = req.method ?? "GET"
+
+    if (method === "GET" && path === "/api/status") {
+      sendJson(res, 200, { ok: true, data: await statusData(env, token, dependencies) })
+      return
+    }
+
+    if (method === "GET" && path === "/api/data/all") {
+      const lines = linesCollector()
+      const code = await runDataAll({
+        env,
+        write: lines.write,
+        dependencies: {
+          ...(dependencies?.splunk === undefined ? {} : { splunk: dependencies.splunk }),
+          ...(dependencies?.knowledge === undefined ? {} : { knowledge: dependencies.knowledge }),
+        },
+      })
+      sendJson(res, 200, { ok: code === 0, exitCode: code, lines: lines.value() })
+      return
+    }
+
+    if (method === "GET" && path === "/api/data/collect") {
+      const field = url.searchParams.get("field")?.trim() ?? ""
+      const index = url.searchParams.get("index")?.trim() || undefined
+      if (field === "") {
+        sendJson(res, 400, { ok: false, error: "`field` is required" })
+        return
+      }
+      const lines = linesCollector()
+      const code = await runDataCollect({
+        field,
+        ...(index === undefined ? {} : { index }),
+        env,
+        write: lines.write,
+        dependencies: {
+          ...(dependencies?.splunk === undefined ? {} : { splunk: dependencies.splunk }),
+          ...(dependencies?.knowledge === undefined ? {} : { knowledge: dependencies.knowledge }),
+        },
+      })
+      sendJson(res, 200, { ok: code === 0, exitCode: code, lines: lines.value() })
+      return
+    }
+
+    if (method === "GET" && path === "/api/program") {
+      if (url.searchParams.has("store")) {
+        sendJson(res, 400, { ok: false, error: "the frontend uses its configured program store; custom paths are not accepted" })
+        return
+      }
+      const lines = linesCollector()
+      const code = await runProgram({
+        mode: "report",
+        storePath: programStore,
+        providerId: "deepseek",
+        env,
+        write: lines.write,
+        dependencies: { now, ...(dependencies?.knowledge === undefined ? {} : { knowledge: dependencies.knowledge }) },
+      })
+      sendJson(res, 200, { ok: code === 0, exitCode: code, lines: lines.value() })
+      return
+    }
+
+    if (method === "POST" && path === "/api/program/record") {
+      const body = await readJson(req)
+      if (body["store"] !== undefined) {
+        sendJson(res, 400, { ok: false, error: "the frontend uses its configured program store; custom paths are not accepted" })
+        return
+      }
+      const threat = parseThreat(body["threat"])
+      if (threat === undefined) {
+        sendJson(res, 400, { ok: false, error: "`threat` must be { id, kind, title, text }" })
+        return
+      }
+      const providerId = providerOf(body["providerId"])
+      if (providerId === undefined) {
+        sendJson(res, 400, { ok: false, error: "`providerId` must be deepseek" })
+        return
+      }
+      const lines = linesCollector()
+      const request = requestSignal(req, res)
+      let code: number
+      try {
+        code = await serializeProgramMutation(async () => {
+          return await withThreatFile(threat, async (threatPath) => {
+            return await runProgram({
+              mode: "record",
+              storePath: programStore,
+              threatPath,
+              providerId,
+              env,
+              write: lines.write,
+              dependencies: programDependencies(dependencies, now, env, request.signal),
+            })
+          })
+        })
+      } finally {
+        request.cleanup()
+      }
+      sendJson(res, 200, { ok: code === 0, exitCode: code, lines: lines.value() })
+      return
+    }
+
+    if (method === "GET" && path === "/api/proposals") {
+      sendJson(res, 200, { ok: true, data: listProposals(proposalsDir, reviewsDir) })
+      return
+    }
+
+    if (method === "GET" && path === "/api/proposal") {
+      const name = url.searchParams.get("name") ?? ""
+      const file = proposalFile(proposalsDir, name)
+      if (file === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such proposal" })
+        return
+      }
+      try {
+        const document = readProposalDocument(readFileSync(file, "utf8"))
+        sendJson(res, 200, {
+          ok: true,
+          data: { name, document, review: readReviewSummary(reviewsDir, name) },
+        })
+      } catch (error) {
+        sendJson(res, 422, {
+          ok: false,
+          error: redactSecrets(error instanceof Error ? error.message : String(error)),
+        })
+      }
+      return
+    }
+
+    if (method === "POST" && path === "/api/reviews") {
+      const body = await readJson(req)
+      const name = typeof body["name"] === "string" ? body["name"] : ""
+      const file = proposalFile(proposalsDir, name)
+      const reviewer = typeof body["reviewer"] === "string" ? body["reviewer"].trim() : ""
+      const decision = typeof body["decision"] === "string" ? body["decision"].trim() : ""
+      if (file === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such proposal" })
+        return
+      }
+      if (reviewer === "") {
+        sendJson(res, 400, { ok: false, error: "`reviewer` is required; never inferred" })
+        return
+      }
+      if (!["approve", "reject", "needs-work"].includes(decision)) {
+        sendJson(res, 400, { ok: false, error: "`decision` must be approve, reject or needs-work" })
+        return
+      }
+      const reviewPath = reviewFile(reviewsDir, name)
+      if (reviewPath === undefined) {
+        sendJson(res, 400, { ok: false, error: "invalid proposal name" })
+        return
+      }
+      if (!reserveFile(reviewPath)) {
+        sendJson(res, 409, { ok: false, error: "this proposal already has an immutable review decision" })
+        return
+      }
+      const proposal = readProposalDocument(readFileSync(file, "utf8"))
+      const lines = linesCollector()
+      let outcome
+      try {
+        outcome = await reviewProposal({
+          proposal,
+          prompt: {
+            ask: async () => decision,
+            close: () => {},
+          },
+          write: lines.write,
+          reviewerId: reviewer,
+          now: () => clock().toISOString(),
+        })
+        if (outcome.kind !== "recorded") {
+          unlinkIfExists(reviewPath)
+        } else {
+          writeJsonAtomic(reviewPath, {
+            version: 1,
+            proposalName: name,
+            decision: outcome.decision,
+            ...(outcome.approved === undefined ? {} : { approved: outcome.approved }),
+          })
+        }
+      } catch (error) {
+        unlinkIfExists(reviewPath)
+        throw error
+      }
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          kind: outcome.kind,
+          ...(outcome.kind === "recorded" ? { decision: outcome.decision.decision } : {}),
+          ...(outcome.kind === "recorded" && outcome.approved !== undefined
+            ? { approved: outcome.approved }
+            : {}),
+          ...(outcome.kind === "declined" ? { reason: outcome.reason } : {}),
+        },
+        lines: lines.value(),
+      })
+      return
+    }
+
+    if (method === "POST" && path === "/api/baselines") {
+      const body = await readJson(req)
+      const index = typeof body["index"] === "string" ? body["index"].trim() : ""
+      const concept = typeof body["concept"] === "string" ? body["concept"].trim() : ""
+      if (index === "" || concept === "") {
+        sendJson(res, 400, { ok: false, error: "`index` and `concept` are required" })
+        return
+      }
+      const lookbackDays =
+        typeof body["lookbackDays"] === "number" ? body["lookbackDays"] : undefined
+      const lines = linesCollector()
+      const code = await runBaseline({
+        index,
+        concept,
+        ...(typeof body["sourcetype"] === "string" && body["sourcetype"].trim() !== ""
+          ? { sourcetype: String(body["sourcetype"]).trim() }
+          : {}),
+        ...(typeof body["entityField"] === "string" && body["entityField"].trim() !== ""
+          ? { entityField: String(body["entityField"]).trim() }
+          : {}),
+        ...(typeof body["valueField"] === "string" && body["valueField"].trim() !== ""
+          ? { valueField: String(body["valueField"]).trim() }
+          : {}),
+        ...(lookbackDays === undefined ? {} : { lookbackDays }),
+        env,
+        write: lines.write,
+        dependencies: {
+          ...(dependencies?.splunk === undefined ? {} : { splunk: dependencies.splunk }),
+          now,
+        },
+      })
+      sendJson(res, 200, { ok: code === 0, exitCode: code, lines: lines.value() })
+      return
+    }
+
+    if (method === "POST" && path === "/api/hunts") {
+      const body = await readJson(req)
+      const threat = parseThreat(body["threat"])
+      if (threat === undefined) {
+        sendJson(res, 400, { ok: false, error: "`threat` must be { id, kind, title, text }" })
+        return
+      }
+      const providerId = providerOf(body["providerId"])
+      if (providerId === undefined) {
+        sendJson(res, 400, { ok: false, error: "`providerId` must be deepseek" })
+        return
+      }
+      const justification =
+        typeof body["noExclusionsJustification"] === "string" &&
+        body["noExclusionsJustification"].trim() !== ""
+          ? body["noExclusionsJustification"].trim()
+          : undefined
+      const run = huntJobs.submit({
+        threat,
+        startedBy:
+          typeof body["operatorId"] === "string" && body["operatorId"].trim() !== ""
+            ? body["operatorId"].trim()
+            : "local-soc",
+        planner: providerId,
+        ...(justification === undefined ? {} : { noExclusionsJustification: justification }),
+      })
+      sendJson(res, 202, {
+        ok: true,
+        data: publicRun(run),
+      })
+      return
+    }
+
+    if (method === "GET" && path === "/api/hunts") {
+      sendJson(res, 200, { ok: true, data: huntJobs.runs.list().map((run) => publicRun(run, false)) })
+      return
+    }
+
+    const huntEvents = /^\/api\/hunts\/([^/]+)\/events$/.exec(path)
+    if (method === "GET" && huntEvents !== null) {
+      const runId = decodeURIComponent(huntEvents[1] ?? "")
+      const after = Number(url.searchParams.get("after") ?? "0")
+      if (huntJobs.runs.get(runId) === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        data: huntJobs.events.list(runId, Number.isFinite(after) ? after : 0),
+      })
+      return
+    }
+
+    const huntCancel = /^\/api\/hunts\/([^/]+)\/cancel$/.exec(path)
+    if (method === "POST" && huntCancel !== null) {
+      const body = await readJson(req)
+      const operatorId = requiredString(body["operatorId"], "operatorId")
+      const comment = requiredString(body["comment"], "comment")
+      try {
+        const run = huntJobs.cancel(
+          decodeURIComponent(huntCancel[1] ?? ""),
+          requiredNumber(body["expectedRevision"], "expectedRevision"),
+          operatorId,
+          comment,
+        )
+        sendJson(res, 200, { ok: true, data: publicRun(run) })
+      } catch (error) {
+        if (error instanceof StaleRunRevisionError) {
+          sendJson(res, 409, { ok: false, error: error.message, currentRevision: error.actual })
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    const huntContext = /^\/api\/hunts\/([^/]+)\/(?:context|replan)$/.exec(path)
+    if (method === "POST" && huntContext !== null) {
+      const body = await readJson(req)
+      try {
+        const run = huntJobs.addContext({
+          runId: decodeURIComponent(huntContext[1] ?? ""),
+          expectedRevision: requiredNumber(body["expectedRevision"], "expectedRevision"),
+          operatorId: requiredString(body["operatorId"], "operatorId"),
+          text: requiredString(body["text"], "text"),
+        })
+        sendJson(res, 200, { ok: true, data: publicRun(run) })
+      } catch (error) {
+        if (error instanceof StaleRunRevisionError) {
+          sendJson(res, 409, { ok: false, error: error.message, currentRevision: error.actual })
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    const huntProgram = /^\/api\/hunts\/([^/]+)\/program$/.exec(path)
+    if (method === "POST" && huntProgram !== null) {
+      const body = await readJson(req)
+      const runId = decodeURIComponent(huntProgram[1] ?? "")
+      const expectedRevision = requiredNumber(body["expectedRevision"], "expectedRevision")
+      const operatorId = requiredString(body["operatorId"], "operatorId")
+      const disposition = requiredString(body["disposition"], "disposition")
+      const run = huntJobs.runs.get(runId)
+      if (run === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      if (run.revision !== expectedRevision) {
+        sendJson(res, 409, { ok: false, error: "stale hunt run revision", currentRevision: run.revision })
+        return
+      }
+      if (run.programExecution === undefined) {
+        sendJson(res, 409, { ok: false, error: "hunt has not produced a program execution" })
+        return
+      }
+      await serializeProgramMutation(async () => {
+        const store = new JsonFileHuntProgramStore({ path: programStore })
+        const program = new HuntProgram({ store, now: () => clock().toISOString() })
+        if (!store.executions().some((entry) => entry.huntId === run.programExecution!.huntId)) {
+          program.record(run.programExecution!)
+        }
+      })
+      try {
+        const recorded = huntJobs.recordProgramHandoff({
+          runId,
+          expectedRevision,
+          operatorId,
+          disposition,
+        })
+        sendJson(res, 200, { ok: true, data: publicRun(recorded) })
+      } catch (error) {
+        if (error instanceof StaleRunRevisionError) {
+          sendJson(res, 409, { ok: false, error: error.message, currentRevision: error.actual })
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    if (method === "GET" && path === "/api/approvals") {
+      const status = url.searchParams.get("status")
+      if (status !== null && !isApprovalStatus(status)) {
+        sendJson(res, 400, { ok: false, error: "invalid approval status" })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        data: huntJobs.approvals.list(status ?? undefined),
+      })
+      return
+    }
+
+    const approvalRoute = /^\/api\/approvals\/([^/]+)$/.exec(path)
+    if (method === "GET" && approvalRoute !== null) {
+      const approval = huntJobs.approvals.getById(decodeURIComponent(approvalRoute[1] ?? ""))
+      if (approval === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such approval" })
+        return
+      }
+      sendJson(res, 200, { ok: true, data: approval })
+      return
+    }
+
+    const approvalDecision = /^\/api\/approvals\/([^/]+)\/decision$/.exec(path)
+    if (method === "POST" && approvalDecision !== null) {
+      const body = await readJson(req)
+      const decision = parseApprovalDecision(body, req.headers["idempotency-key"], clock)
+      try {
+        const run = await huntJobs.decideApproval({
+          approvalId: decodeURIComponent(approvalDecision[1] ?? ""),
+          expectedRevision: requiredNumber(body["expectedRevision"], "expectedRevision"),
+          decision,
+        })
+        sendJson(res, 200, { ok: true, data: run })
+      } catch (error) {
+        if (error instanceof StaleRunRevisionError) {
+          sendJson(res, 409, { ok: false, error: error.message, currentRevision: error.actual })
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    const huntDetail = /^\/api\/hunts\/([^/]+)$/.exec(path)
+    if (method === "GET" && huntDetail !== null) {
+      const runId = decodeURIComponent(huntDetail[1] ?? "")
+      const artifact = huntJobs.runs.get(runId)
+      if (artifact === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          ...publicRun(artifact),
+          executionReceipts:
+            huntJobs.checkpoints.get(runId)?.executionReceipts ?? [],
+          pendingApproval:
+            artifact.pendingApprovalId === undefined
+              ? undefined
+              : huntJobs.approvals.get(runId, artifact.pendingApprovalId),
+        },
+      })
+      return
+    }
+
+    sendJson(res, 404, { ok: false, error: "unknown API route" })
+  }
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen)
+    server.listen(options.port ?? Number(env["SPLUNKTH_UI_PORT"] ?? DEFAULT_PORT), host, () => {
+      server.off("error", rejectListen)
+      resolveListen()
+    })
+  })
+
+  const address = server.address()
+  const port = typeof address === "object" && address !== null ? address.port : (options.port ?? DEFAULT_PORT)
+  const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
+  huntJobs.recover()
+  return {
+    server,
+    token,
+    url: `http://${urlHost}:${port}/`,
+    close: async () => {
+      await new Promise<void>((resolveClose, rejectClose) => {
+        server.close((error) => (error === undefined ? resolveClose() : rejectClose(error)))
+      })
+      await huntJobs.close()
+    },
+  }
+
+  async function serializeProgramMutation<T>(run: () => Promise<T>): Promise<T> {
+    const previous = programMutationQueue
+    let release = (): void => {}
+    programMutationQueue = new Promise<void>((resolveQueue) => {
+      release = resolveQueue
+    })
+    await previous
+    try {
+      return await run()
+    } finally {
+      release()
+    }
+  }
+}
+
+// ── helpers ─────────────────────────────────────────────────────────────────
+
+async function statusData(
+  env: Readonly<Record<string, string | undefined>>,
+  token: string,
+  dependencies: FrontendDependencies | undefined,
+): Promise<Json> {
+  const endpoint = env["SPLUNK_MCP_ENDPOINT"]?.trim()
+  const indexes = env["SPLUNK_MCP_INDEXES"]
+    ?.split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "") ?? []
+  const endpointConfigured = endpoint !== undefined && endpoint !== ""
+  const modelReady = dependencies?.planner !== undefined
+  const modelConfigured = modelReady || (env["DEEPSEEK_API_KEY"]?.trim().length ?? 0) > 0
+
+  let evidence: "ready" | "not-configured" | "misconfigured" | "unreachable"
+  if (dependencies?.splunk !== undefined) {
+    evidence = "ready"
+  } else if (!endpointConfigured) {
+    evidence = "not-configured"
+  } else if (indexes.length === 0) {
+    evidence = "misconfigured"
+  } else {
+    try {
+      await evidencePlane(env).ping(AbortSignal.timeout(5_000))
+      evidence = "ready"
+    } catch {
+      evidence = "unreachable"
+    }
+  }
+
+  const knowledge = dependencies?.knowledge ?? knowledgePlane(env).knowledge
+  return {
+    environment: evidence === "ready" ? "live" : "unavailable",
+    evidence,
+    indexes,
+    model: modelReady ? "ready" : modelConfigured ? "configured" : "not-configured",
+    knowledge: knowledge.sourceId === "knowledge-unavailable" ? "unavailable" : knowledge.sourceId,
+    ready: evidence === "ready" && modelConfigured,
+    tokenPresent: token.trim().length >= 16,
+    version: PACKAGE_VERSION,
+    features: ["agent-hunts", "evidence", "proposals", "human-review", "program", "baseline"],
+  }
+}
+
+function huntDependencies(
+  dependencies: FrontendDependencies | undefined,
+  now: () => Date,
+  env: Readonly<Record<string, string | undefined>>,
+  signal: AbortSignal,
+  actionExecutor: ThreatHuntActionBoundary,
+  onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>,
+): {
+  splunk?: SplunkProvider
+  knowledge?: KnowledgeProvider
+  planner?: HuntPlanner
+  signal: AbortSignal
+  now: () => Date
+  actionExecutor: ThreatHuntActionBoundary
+  onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>
+} {
+  return {
+    ...(dependencies?.splunk === undefined ? {} : { splunk: dependencies.splunk }),
+    knowledge: dependencies?.knowledge ?? knowledgePlane(env).knowledge,
+    ...(dependencies?.planner === undefined ? {} : { planner: dependencies.planner }),
+    signal,
+    now: dependencies?.now ?? now,
+    actionExecutor,
+    onOutcome,
+  }
+}
+
+function programDependencies(
+  dependencies: FrontendDependencies | undefined,
+  now: () => Date,
+  env: Readonly<Record<string, string | undefined>>,
+  signal: AbortSignal,
+): {
+  splunk?: SplunkProvider
+  knowledge?: KnowledgeProvider
+  planner?: HuntPlanner
+  signal: AbortSignal
+  now: () => Date
+} {
+  return {
+    ...(dependencies?.splunk === undefined ? {} : { splunk: dependencies.splunk }),
+    knowledge: dependencies?.knowledge ?? knowledgePlane(env).knowledge,
+    ...(dependencies?.planner === undefined ? {} : { planner: dependencies.planner }),
+    signal,
+    now: dependencies?.now ?? now,
+  }
+}
+
+/** Keep the program bundle server-side; the browser only needs eligibility. */
+function publicRun(run: HuntRunRecord, includeLines = true): Json {
+  const { programExecution, lines, ...summary } = run
+  return {
+    ...summary,
+    ...(includeLines && lines !== undefined ? { lines } : {}),
+    programEligible: programExecution !== undefined,
+  }
+}
+
+function parseThreat(value: unknown): ThreatInput | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  try {
+    const threat = readThreatInput(JSON.stringify(record), "request")
+    return threat
+  } catch {
+    return undefined
+  }
+}
+
+function providerOf(value: unknown): "deepseek" | undefined {
+  if (value === undefined) return "deepseek"
+  return value === "deepseek" ? value : undefined
+}
+
+function requiredString(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new RequestBodyError(`\`${field}\` is required`)
+  }
+  return value.trim()
+}
+
+function requiredNumber(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new RequestBodyError(`\`${field}\` must be a non-negative integer`)
+  }
+  return value
+}
+
+function parseApprovalDecision(
+  body: Json,
+  header: string | string[] | undefined,
+  clock: () => Date,
+): HuntApprovalDecision {
+  const kind = requiredString(body["decision"], "decision")
+  if (!["allow-once", "allow-scope", "deny", "request-revision"].includes(kind)) {
+    throw new RequestBodyError(
+      "`decision` must be allow-once, allow-scope, deny or request-revision",
+    )
+  }
+  const headerValue = Array.isArray(header) ? header[0] : header
+  const idempotencyKey =
+    typeof headerValue === "string" && headerValue.trim() !== ""
+      ? headerValue.trim()
+      : requiredString(body["idempotencyKey"], "idempotencyKey")
+  return {
+    kind: kind as HuntApprovalDecision["kind"],
+    operatorId: requiredString(body["operatorId"], "operatorId"),
+    comment: requiredString(body["comment"], "comment"),
+    decidedAt: clock().toISOString(),
+    idempotencyKey,
+  }
+}
+
+function isApprovalStatus(value: string): value is HuntApprovalStatus {
+  return ["pending", "approved", "denied", "expired", "superseded"].includes(value)
+}
+
+async function withThreatFile<T>(
+  threat: ThreatInput,
+  run: (path: string) => Promise<T>,
+): Promise<T> {
+  const directory = mkdtempSync(join(tmpdir(), "splunkth-ui-threat-"))
+  const path = join(directory, "threat.json")
+  writeFileSync(path, JSON.stringify(threat), "utf8")
+  try {
+    return await run(path)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+function safeId(value: string): string {
+  const cleaned = value.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80)
+  return cleaned === "" || cleaned.startsWith(".") ? "threat" : cleaned
+}
+
+function reserveProposalPath(directory: string, name: string): { path: string; release: () => void } {
+  const base = name.endsWith(".json") ? name.slice(0, -5) : name
+  let candidate = join(directory, `${base}.json`)
+  let counter = 2
+  while (existsSync(candidate) || !reserveFile(`${candidate}.lock`)) {
+    candidate = join(directory, `${base}-${counter}.json`)
+    counter += 1
+  }
+  const lock = `${candidate}.lock`
+  return { path: candidate, release: () => unlinkIfExists(lock) }
+}
+
+function proposalFile(directory: string, name: string): string | undefined {
+  if (name === "" || name.includes("/") || name.includes("\\")) return undefined
+  if (!name.endsWith(".json")) return undefined
+  const file = resolve(directory, name)
+  return file.startsWith(`${resolve(directory)}${sep}`) ? file : undefined
+}
+
+function listProposals(directory: string, reviewsDirectory: string): Json[] {
+  const entries: Json[] = []
+  const names = readdirSync(directory)
+    .filter((entry) => entry.endsWith(".json"))
+    .sort((left, right) => right.localeCompare(left))
+    .slice(0, 100)
+  for (const name of names) {
+    try {
+      const document = readProposalDocument(readFileSync(join(directory, name), "utf8"))
+      const review = readReviewSummary(reviewsDirectory, name)
+      entries.push({
+        name,
+        status: review?.["decision"] ?? document.status,
+        candidateId: document.candidateId,
+        createdAt: document.createdAt,
+        reviewedAt: review?.["decidedAt"],
+      })
+    } catch {
+      // A file that is not a proposal is skipped, never presented as one.
+    }
+  }
+  return entries
+}
+
+function reviewFile(directory: string, proposalName: string): string | undefined {
+  if (proposalName === "" || proposalName.includes("/") || proposalName.includes("\\")) return undefined
+  if (!proposalName.endsWith(".json")) return undefined
+  return join(directory, `${proposalName.slice(0, -5)}.review.json`)
+}
+
+function readReviewSummary(directory: string, proposalName: string): Json | undefined {
+  const path = reviewFile(directory, proposalName)
+  if (path === undefined || !existsSync(path)) return undefined
+  try {
+    const raw: unknown = JSON.parse(readFileSync(path, "utf8"))
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
+    const artifact = raw as Record<string, unknown>
+    const decision = artifact["decision"]
+    if (typeof decision !== "object" || decision === null || Array.isArray(decision)) return undefined
+    const record = decision as Record<string, unknown>
+    const reviewer = record["reviewer"]
+    return {
+      decision: record["decision"],
+      decidedAt: record["decidedAt"],
+      proposalDigest: record["proposalDigest"],
+      reviewer:
+        typeof reviewer === "object" && reviewer !== null && !Array.isArray(reviewer)
+          ? (reviewer as Record<string, unknown>)["id"]
+          : undefined,
+      approved: artifact["approved"] !== undefined,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function huntStatus(lines: readonly string[], exitCode: number): string {
+  const verdict = lines.find((line) => /^verdict\s+/.test(line))
+  if (verdict !== undefined) return verdict.replace(/^verdict\s+/, "")
+  return exitCode === 0 ? "completed" : "failed"
+}
+
+function readableProposalName(path: string): string | undefined {
+  if (!existsSync(path)) return undefined
+  try {
+    readProposalDocument(readFileSync(path, "utf8"))
+    return path.split(sep).at(-1)
+  } catch {
+    return undefined
+  }
+}
+
+function reserveFile(path: string): boolean {
+  try {
+    const descriptor = openSync(path, "wx", 0o600)
+    closeSync(descriptor)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false
+    throw error
+  }
+}
+
+function unlinkIfExists(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+  }
+}
+
+function writeJsonAtomic(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true })
+  const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
+  renameSync(temporary, path)
+}
+
+function requestSignal(
+  req: IncomingMessage,
+  res: ServerResponse,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController()
+  const abort = (): void => controller.abort()
+  const close = (): void => {
+    if (!res.writableEnded) controller.abort()
+  }
+  req.once("aborted", abort)
+  res.once("close", close)
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      req.off("aborted", abort)
+      res.off("close", close)
+    },
+  }
+}
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, "")
+  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1"
+}
+
+function linesCollector(
+  onChange?: () => void,
+): { write: (line: string) => void; value: () => string[] } {
+  const lines: string[] = []
+  return {
+    write: (line) => {
+      lines.push(redactSecrets(line))
+      onChange?.()
+    },
+    value: () => [...lines],
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  // Long-running commands may legitimately finish after their initiating
+  // browser connection has gone away. Their durable artifacts are still
+  // written; there is simply no response socket left to receive this payload.
+  if (res.headersSent || res.writableEnded || res.destroyed) return
+  const body = `${JSON.stringify(payload, null, 2)}\n`
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+function securityHeaders(res: ServerResponse): void {
+  res.setHeader("X-Content-Type-Options", "nosniff")
+  res.setHeader("Referrer-Policy", "no-referrer")
+  res.setHeader("X-Frame-Options", "DENY")
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'",
+  )
+}
+
+function tokenMatches(provided: string | string[] | undefined, expected: string): boolean {
+  const value = Array.isArray(provided) ? provided[0] : provided
+  if (value === undefined || expected.trim().length < 16) return false
+  const left = Buffer.from(value)
+  const right = Buffer.from(expected)
+  return left.length === right.length && timingSafeEqual(left, right)
+}
+
+async function readJson(req: IncomingMessage): Promise<Json> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+    size += buffer.length
+    if (size > MAX_BODY_BYTES) throw new RequestBodyError("request body exceeds 1 MiB")
+    chunks.push(buffer)
+  }
+  if (chunks.length === 0) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+  } catch {
+    throw new RequestBodyError("request body must be valid JSON")
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new RequestBodyError("request body must be a JSON object")
+  }
+  return parsed as Json
+}
+
+function serveStatic(
+  res: ServerResponse,
+  pathname: string,
+  frontendRoot: string,
+  token: string,
+): void {
+  const relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "")
+  const candidate = resolve(frontendRoot, relative)
+  if (candidate !== frontendRoot && !candidate.startsWith(`${frontendRoot}${sep}`)) {
+    sendJson(res, 404, { ok: false, error: "not found" })
+    return
+  }
+  if (!existsSync(candidate)) {
+    sendJson(res, 404, { ok: false, error: "not found" })
+    return
+  }
+  const extension = extname(candidate)
+  const contentType = MIME[extension] ?? "application/octet-stream"
+  let body = readFileSync(candidate)
+  if (relative === "index.html") {
+    body = Buffer.from(
+      body.toString("utf8").replaceAll("__SPLUNKTH_TOKEN__", token),
+      "utf8",
+    )
+  }
+  res.writeHead(200, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store",
+    "Content-Length": body.length,
+  })
+  res.end(body)
+}

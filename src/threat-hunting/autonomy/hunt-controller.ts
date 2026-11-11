@@ -1,0 +1,2623 @@
+/**
+ * TH7 §6: the hunt controller.
+ *
+ * §6: "It must NOT duplicate ReconciliationEngine, QueryPlanner, SPLOptimizer,
+ * QueryGuard, TelemetryMapper, EvidenceAnalyzer. It orchestrates them."
+ *
+ * WHAT THIS IS
+ *
+ * A deterministic state machine that owns the autonomous hunt loop. Each turn:
+ *
+ *   1. build `PlannerHuntState` from ledgers it owns        (§8)
+ *   2. compute `allowedNextActions` deterministically       (§9)
+ *   3. call the planner ONCE                                (§7)
+ *   4. validate the returned action                         (§10)
+ *   5. apply the transition policy and delegate             (§16–§21)
+ *   6. update ledgers and decide whether to continue        (§13)
+ *
+ * WHAT THIS IS NOT
+ *
+ * It is not a tool-call dispatcher. §2 forbids the shape
+ * `model → arbitrary tool_use → ToolRuntime` for TH7, and the way that is
+ * prevented here is that the controller never consults a tool registry: it
+ * switches on a closed union it owns, and each branch calls a specific
+ * deterministic subsystem with arguments the controller constructed.
+ *
+ * The model's output influences WHICH branch runs and the SEMANTIC arguments to
+ * it. It cannot influence how the branch works, because that code is not
+ * reachable from anything the planner can emit.
+ *
+ * AUTHORITY, RESTATED AS CODE
+ *
+ *   planner              → chooses the next investigation action (the switch)
+ *   HuntController       → validates the transition and orchestrates (this file)
+ *   ReconciliationEngine → environment truth                (called, never reimplemented)
+ *   QueryGuard           → whether generated SPL may execute (called, never bypassed)
+ *   QueryBudget          → Splunk execution limits          (passed through, never widened)
+ *   EvidenceAnalyzer     → the verdict                      (called, never overridden)
+ *   ledgers              → audit history                    (appended, never rewritten)
+ *
+ * §21 IN PARTICULAR: the planner may CLAIM a conclusion. It cannot produce one.
+ * `CONCLUDE_HUNT` is validated against the analyzer's verdict, and on every exit
+ * path — including the ones where the planner never concluded at all — the final
+ * status is settled from evidence and availability by `#settleStatus`.
+ */
+
+import {
+  actionFingerprint,
+  type HuntAction,
+  type HuntActionType,
+  type HuntConclusion,
+} from "./actions.ts"
+import {
+  BudgetLedger,
+  DEFAULT_HUNT_BUDGET,
+  type BudgetRemaining,
+  type HuntBudget,
+} from "./budget.ts"
+import {
+  allowedActions,
+  explainAllowList,
+  type AllowedActionInput,
+} from "./allowed-actions.ts"
+import { validateAction, validateAgainstState, type Violation } from "./action-validator.ts"
+import {
+  InMemoryPlannerLedger,
+  LoopDetector,
+  type PlannerLedger,
+  type PlannerLedgerEntry,
+  type TerminationReason,
+} from "./planner-ledger.ts"
+import type { HuntPlanner, PlannerOutcome } from "./planner.ts"
+import { plannerStateBytes, type PlannerConceptMapping, type PlannerHuntState } from "./planner-state.ts"
+import { selectConcept } from "./concept-selection.ts"
+import { isAbortError } from "./model/errors.ts"
+
+/**
+ * §24: cancellation, raised from inside an awaited step.
+ *
+ * A distinct class rather than a sentinel value because the search path's
+ * `catch` cannot otherwise tell "the operator aborted us" from "the provider
+ * broke" — and those two must not share a ledger record. `isAbortError` also
+ * recognises a provider's own `AbortError`, so a signal passed through to a
+ * provider that honours it lands in the same branch.
+ */
+export class HuntCancelledError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "HuntCancelledError"
+  }
+}
+
+import type { KnowledgeProvider } from "../knowledge/knowledge-provider.ts"
+import {
+  InMemoryKnowledgeLedger,
+  type KnowledgeLedger,
+  type KnowledgeRetrievalDraft,
+} from "../knowledge/knowledge-ledger.ts"
+import {
+  requestKey,
+  type KnowledgeOperation,
+  type KnowledgeRequest,
+} from "../knowledge/notebooklm/transport.ts"
+import type {
+  AggregateSearchResult,
+  EvidenceSearchResult,
+  GuardedSearch,
+  SplunkProvider,
+} from "../splunk/splunk-provider.ts"
+import { guardedSearch } from "../splunk/splunk-provider.ts"
+import type {
+  DataModelKnowledge,
+  EnterpriseKnowledge,
+  EvidenceAvailability,
+  FieldKnowledge,
+  FieldProfile,
+  KnowledgeAvailability,
+  LiveIndex,
+  LiveSourcetype,
+  SearchGuideline,
+  SplunkEnvironmentProfile,
+  TelemetryMapping,
+  TelemetryMappingResult,
+} from "../types/telemetry.ts"
+import type { HuntingHypothesis, HypothesisTransition } from "../types/hypothesis.ts"
+import { transition } from "../types/hypothesis.ts"
+import type { ThreatInput } from "../types/threat.ts"
+import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
+import type {
+  GuardDecision,
+  QueryBudget,
+  QueryIntent,
+  QueryRecord,
+  SPLCandidate,
+  SearchStage,
+} from "../types/query.ts"
+import type {
+  EvidenceLedger,
+  EvidenceLedgerEntry,
+  HypothesisAssessment,
+  ObservedEntity,
+  ReducedEvidence,
+} from "../types/evidence.ts"
+import type { DetectionCandidate } from "../types/detection.ts"
+import { derived } from "../types/provenance.ts"
+
+import { ThreatInterpreter } from "../planning/threat-interpreter.ts"
+import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
+import { TelemetryMapper } from "../planning/telemetry-mapper.ts"
+import { QueryPlanner } from "../planning/query-planner.ts"
+import { SplOptimizer } from "../planning/spl-optimizer.ts"
+import { QueryGuard } from "../planning/query-guard.ts"
+import {
+  estateWindowField,
+  isRefusal,
+  trySearchWindow,
+  type SearchWindow,
+} from "../planning/search-window.ts"
+import { ResultReducer } from "../analysis/result-reducer.ts"
+import { EvidenceAnalyzer } from "../analysis/evidence-analyzer.ts"
+import { InMemoryEvidenceLedger, InMemoryQueryLedger } from "../analysis/evidence-ledger.ts"
+import { ReconciliationEngine } from "../reconciliation/engine.ts"
+import type { ReconciledEnvironment, ReconciliationRecord } from "../reconciliation/types.ts"
+import { InMemoryReconciliationLedger } from "../reconciliation/ledger.ts"
+import { InMemorySnapshotStore } from "../reconciliation/snapshot.ts"
+import { DetectionBuilder } from "../detection/detection-builder.ts"
+import { DetectionOverlapAnalyzer } from "../detection/overlap-analyzer.ts"
+import type {
+  ThreatHuntActionBoundary,
+  ThreatHuntSearchAuthorization,
+  ThreatHuntSearchRequest,
+} from "../runtime/action-executor.ts"
+
+// ── options and result ──────────────────────────────────────────────────────
+
+export interface HuntControllerOptions {
+  knowledge: KnowledgeProvider
+  splunk: SplunkProvider
+  planner: HuntPlanner
+  /** §12: Splunk execution limits. SEPARATE from `huntBudget`, never merged. */
+  queryBudget: QueryBudget
+  /** §11: reasoning/action limits. The model cannot expand it. */
+  huntBudget?: HuntBudget
+  /** Overridable so tests pin short windows. */
+  defaultLookbackSeconds?: number
+  /** §29: how long a planner call may take before it is a timeout. */
+  plannerTimeoutMs?: number
+  /** Injectable clock, so ledger timestamps are deterministic in tests. */
+  now?: () => Date
+  /** Shared generic permission boundary below accepted domain actions. */
+  actionExecutor?: ThreatHuntActionBoundary
+}
+
+/**
+ * §26: one hop of the explainability walk, materialised.
+ *
+ * The walk itself is `DetectionCandidate → Hypothesis → PlannerAction →
+ * QueryIntent → QueryRecord → Evidence → Reconciliation → Snapshot`; this
+ * records what each hop resolved to for THIS hunt, so a reader does not have to
+ * re-derive it by replaying the ledgers.
+ *
+ * It carries ids, never prose. §26 forbids storing chain-of-thought, and this
+ * structure is why the prohibition costs nothing: every claim the planner made
+ * is reachable through a typed record.
+ */
+export interface HuntTraceHop {
+  from: string
+  to: string
+  ids: readonly string[]
+}
+
+export interface HuntOutcome {
+  huntId: string
+  objective: string
+  /** §13: why the loop stopped. Always set — there is no "still running" state. */
+  termination: TerminationReason
+  /** One line, report-ready. */
+  terminationDetail: string
+  hypotheses: readonly HuntingHypothesis[]
+  transitions: readonly HypothesisTransition[]
+  /**
+   * §21: the status the CONTROLLER settled on, never merely the planner's claim.
+   *
+   * `insufficient-environment` is its own value, not folded into
+   * `inconclusive`. §32 lists it separately for a reason: "we could not verify
+   * this here" is a finding about the ENVIRONMENT, and it is the only one of the
+   * two a reader can act on — the remedy is to widen collection or reach another
+   * index, whereas `inconclusive` says the evidence itself was ambiguous and no
+   * infrastructure change would help. Collapsing them loses exactly the part
+   * that tells an operator what to do next. The action union has carried the
+   * distinction since §32; it was only the exit status that dropped it.
+   */
+  finalStatus: "open" | "supported" | "refuted" | "inconclusive" | "insufficient-environment"
+  plannerTurns: number
+  allowedActionsByTurn: readonly (readonly HuntActionType[])[]
+  /** §25: the ids of this hunt's planner-ledger records. */
+  plannerRecordIds: readonly string[]
+  /** §21: conclusions the planner proposed and the controller refused. */
+  rejectedConclusions: readonly { conclusion: HuntConclusion; reason: string }[]
+  knowledgeAvailability: KnowledgeAvailability
+  evidenceAvailability: EvidenceAvailability
+  snapshotId: string
+  reconciliationRecordIds: readonly string[]
+  /** §37: present only when the deterministic builder produced one. */
+  detection?: DetectionCandidate
+  /**
+   * §32: the largest planner state serialized during the hunt. A test asserts
+   * this stays bounded; it is reported so a regression is diagnosable rather
+   * than merely failing.
+   */
+  maxPlannerStateBytes: number
+  /** §26: the resolved explainability walk. */
+  trace: readonly HuntTraceHop[]
+}
+
+// ── the controller ──────────────────────────────────────────────────────────
+
+export class HuntController {
+  readonly #knowledge: KnowledgeProvider
+  readonly #splunk: SplunkProvider
+  readonly #planner: HuntPlanner
+  readonly #queryBudget: QueryBudget
+  readonly #budget: BudgetLedger
+  readonly #defaultLookbackSeconds: number
+  readonly #plannerTimeoutMs: number
+  readonly #now: () => Date
+  readonly #actionExecutor: ThreatHuntActionBoundary | undefined
+
+  // Deterministic subsystems — orchestrated, never duplicated (§6).
+  readonly interpreter = new ThreatInterpreter()
+  readonly hypothesisBuilder = new HypothesisBuilder()
+  readonly mapper = new TelemetryMapper()
+  readonly queryPlanner = new QueryPlanner()
+  readonly optimizer: SplOptimizer
+  readonly guard = new QueryGuard()
+  readonly reducer = new ResultReducer()
+  readonly analyzer = new EvidenceAnalyzer()
+  readonly detectionBuilder = new DetectionBuilder()
+  readonly overlapAnalyzer = new DetectionOverlapAnalyzer()
+  readonly reconciliation = new ReconciliationEngine()
+
+  // Ledgers — the audit surface (§25, §26). The controller owns all of them;
+  // nothing else in TH7 writes to them.
+  readonly evidenceLedger: EvidenceLedger = new InMemoryEvidenceLedger()
+  readonly queryLedger = new InMemoryQueryLedger()
+  readonly knowledgeLedger: KnowledgeLedger = new InMemoryKnowledgeLedger()
+  readonly reconciliationLedger = new InMemoryReconciliationLedger()
+  readonly snapshots = new InMemorySnapshotStore()
+  readonly plannerLedger: PlannerLedger
+
+  #currentKnowledge: EnterpriseKnowledge = blankKnowledge()
+  #currentProfile: SplunkEnvironmentProfile = blankProfile()
+  #lastReductionWarnings: readonly string[] = []
+  /**
+   * The conclusion the planner proposed and validation accepted, kept for the
+   * final settle. `HypothesisStatus` cannot carry `insufficient-environment`,
+   * so without this the conclusion is flattened to `inconclusive` before the
+   * status is decided (§32).
+   */
+  #settledConclusion: HuntConclusion | undefined
+
+  /**
+   * §24: the signal for the run in progress, held as a field.
+   *
+   * Cancellation used to reach the planner call and nothing else: the
+   * between-turns check at the top of the loop, and `#callPlanner`, were the
+   * only two places that looked at it. So an abort landing during a knowledge
+   * lookup, a telemetry profile or a search left that await to run to
+   * completion — real provider work, and sometimes a real SPL execution, AFTER
+   * the hunt had been cancelled. §24's five phases require the check to be
+   * *after each await*, and the phases are reached through helpers
+   * (`#retrieve`, `#runSearch`, `#profileEnvironment`) that do not take a
+   * signal.
+   *
+   * Threading it through those signatures would mean every caller could forget
+   * it — a call site that omits the argument still compiles. A per-run field
+   * cannot be forgotten: `#retrieve` and `#runSearch` read `this.#signal`, so a
+   * new call path is covered the moment it exists. The field is reset at the
+   * top of every `run`, and the default never-aborting signal is used when the
+   * caller passes none, so a controller run without cancellation behaves
+   * exactly as before.
+   */
+  #signal: AbortSignal = new AbortController().signal
+  #currentHuntId = "hunt-unstarted"
+
+  constructor(options: HuntControllerOptions) {
+    this.#knowledge = options.knowledge
+    this.#splunk = options.splunk
+    this.#planner = options.planner
+    this.#queryBudget = options.queryBudget
+    this.#budget = new BudgetLedger(options.huntBudget ?? DEFAULT_HUNT_BUDGET)
+    this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
+    this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
+    this.#now = options.now ?? (() => new Date())
+    this.#actionExecutor = options.actionExecutor
+    this.plannerLedger = new InMemoryPlannerLedger(
+      options.now !== undefined ? { now: options.now } : {},
+    )
+    this.optimizer = new SplOptimizer({ rawEventPreview: options.queryBudget.maxEvidenceSamples })
+  }
+
+  /** §12: exposed so a caller can see the two budgets are separate objects. */
+  get queryBudget(): QueryBudget {
+    return this.#queryBudget
+  }
+
+  get huntBudget(): HuntBudget {
+    return this.#budget.limit
+  }
+
+  get budgetRemaining(): BudgetRemaining {
+    return this.#budget.remaining()
+  }
+
+  /**
+   * §6/§24: run the autonomous hunt.
+   *
+   * Returns an outcome for EVERY exit path. Nothing throws on the normal paths —
+   * §13 requires deterministic termination, and an exception escaping the loop
+   * would make the termination reason a property of the caller's `try/catch`
+   * rather than a recorded fact.
+   */
+  async run(input: ThreatInput, options: { signal?: AbortSignal } = {}): Promise<HuntOutcome> {
+    const signal = options.signal ?? new AbortController().signal
+    this.#signal = signal
+    // Per-run, like the signal: a conclusion from an earlier run must not settle
+    // this one's status.
+    this.#settledConclusion = undefined
+    const huntId = `hunt-${input.id}`
+    this.#currentHuntId = huntId
+
+    // ── 1. interpret + first hypothesis (deterministic, not planner-driven) ──
+    const behavior = this.interpreter.interpret(input)
+    const hypotheses: HuntingHypothesis[] = [this.hypothesisBuilder.build(input, behavior)]
+    // §15: the baseline the FIRST turn's progress is measured against. Captured
+    // here, before any turn runs, because a baseline taken after the turn would
+    // make the opening turn look like it changed nothing.
+    const transitions: HypothesisTransition[] = []
+    const priorStatements = new Map<string, string[]>()
+    const candidateEntities = new Map<string, CandidateEntity>()
+    const rejectedConclusions: { conclusion: HuntConclusion; reason: string }[] = []
+    const recentActions: PlannerHuntState["recentActions"][number][] = []
+
+    // ── 2. knowledge + evidence planes (deterministic, §16/§17) ─────────────
+    //
+    // §24 covers the pre-loop phases too: an operator who gives up during the
+    // opening profile must not have the hunt run to the turn budget first. The
+    // plane loaders read `this.#signal` and throw, so the whole prologue is
+    // wrapped rather than each call checked.
+    let loaded: LoadedKnowledge
+    let profiled: { profile: SplunkEnvironmentProfile; availability: EvidenceAvailability }
+    try {
+      loaded = await this.#loadKnowledge(hypotheses[0]!)
+      const loadedKnowledge = loaded.knowledge
+      profiled = await this.#profileEnvironment(loadedKnowledge)
+    } catch (error) {
+      if (!(error instanceof HuntCancelledError) && !isAbortError(error)) throw error
+      // §25: no turn is recorded, because no turn ran. The planner was never
+      // called before the prologue, so a ledger entry here would claim a
+      // planner call that never happened — the opposite of completeness. The
+      // outcome carries the cancellation instead.
+      return this.#outcome({
+        huntId,
+        input,
+        hypotheses,
+        termination: "cancelled",
+        terminationDetail:
+          error instanceof Error ? error.message : "the hunt was cancelled before the first turn (§24)",
+        knowledgeAvailability: "unavailable",
+        evidenceAvailability: "unavailable",
+        // §26: a hunt cancelled before its first turn has no reconciled
+        // environment and no reconciliation records. The id is minted anyway so
+        // the outcome keeps ONE shape — a reader never has to branch on whether
+        // a snapshot exists to know which fields are present.
+        snapshotId: `snap-cancelled-${huntId}`,
+        reconciliationRecordIds: [],
+      })
+    }
+    let knowledge = loaded.knowledge
+    let profile = profiled.profile
+    let reconciled = this.#reconcile(knowledge, profile, loaded.availability, profiled.availability)
+
+    const loopDetector = new LoopDetector(this.#budget.limit.maxRepeatedActions)
+    let invalidStreak = 0
+    let plannerErrorStreak = 0
+    let termination: TerminationReason = "internal-error"
+    let terminationDetail = "the loop exited without recording a reason"
+    let maxPlannerStateBytes = 0
+    let detection: DetectionCandidate | undefined
+    let lastAssessment: HypothesisAssessment | undefined
+
+    // ── 3. the autonomous loop (§6) ─────────────────────────────────────────
+    for (;;) {
+      if (signal.aborted) {
+        termination = "cancelled"
+        terminationDetail = "the hunt was cancelled between turns (§36)"
+        break
+      }
+      if (this.#budget.turnsExhausted) {
+        termination = "planner-budget-exhausted"
+        terminationDetail = `planner turn limit reached (${this.#budget.limit.maxPlannerTurns})`
+        break
+      }
+      // §22: both planes blind is an explicit result, not a hunt that runs and
+      // finds nothing — "we could not look" is not "we looked and saw nothing".
+      if (loaded.availability === "unavailable" && profiled.availability === "unavailable") {
+        termination = "environment-unavailable"
+        terminationDetail =
+          "both the knowledge plane and the evidence plane were unavailable, so no claim about the environment could be made (§22)"
+        break
+      }
+
+      const mappingResult = this.#mappingResult(hypotheses[0]!, knowledge, profile, reconciled)
+      const mappings = this.#conceptMappings(mappingResult, reconciled)
+      const allowedInput = this.#allowListInput({
+        hypotheses,
+        mappings,
+        candidateEntities: [...candidateEntities.values()],
+        evidenceAvailability: profiled.availability,
+        knowledgeAvailability: loaded.availability,
+      })
+      const allowed = allowedActions(allowedInput)
+      const relevance = explainAllowList(allowedInput, allowed)
+
+      if (allowed.length === 0) {
+        termination = "no-valid-actions"
+        terminationDetail = relevance
+        break
+      }
+
+      // ── 3a. build the planner-visible state (§8/§32) ─────────────────────
+      const state = this.#plannerState({
+        huntId,
+        input,
+        hypotheses,
+        priorStatements,
+        mappingResult,
+        mappings,
+        allowed,
+        reconciled,
+        candidateEntities: [...candidateEntities.values()],
+        recentActions,
+        rejectedConclusions,
+        knowledge,
+        loaded,
+        evidenceAvailability: profiled.availability,
+        lastAssessment,
+      })
+      maxPlannerStateBytes = Math.max(maxPlannerStateBytes, plannerStateBytes(state))
+
+      // ── 3b. call the planner ONCE (§7) ───────────────────────────────────
+      this.#budget.spendTurn()
+      const turn = this.#budget.turnsUsed
+      const plannerOutcome = await this.#callPlanner(state, signal)
+
+      // ── 3c. a failed call is recorded, never synthesised (§29) ───────────
+      if (plannerOutcome.status !== "ok") {
+        const recordId = this.#recordFailedCall({
+          huntId,
+          turn,
+          allowed,
+          relevance,
+          outcome: plannerOutcome,
+        })
+        if (plannerOutcome.status === "cancelled") {
+          termination = "cancelled"
+          terminationDetail = "the planner call was cancelled (§36)"
+          this.#markTermination(recordId, termination)
+          break
+        }
+        if (plannerOutcome.status === "provider-error" || plannerOutcome.status === "timeout") {
+          // §29: a provider outage is `planner-error`. ONE retry is allowed so a
+          // transient blip does not end the hunt; a second ends it. The retry
+          // still costs a turn, so it cannot become an unbounded spin.
+          plannerErrorStreak += 1
+          if (plannerErrorStreak >= 2) {
+            termination = "planner-error"
+            terminationDetail = `planner failed twice consecutively (${plannerOutcome.status}: ${failureDetail(plannerOutcome)})`
+            this.#markTermination(recordId, termination)
+            break
+          }
+          recentActions.push(
+            recent(turn, "(planner call failed)", `${plannerOutcome.status} — retrying once`),
+          )
+          trim(recentActions)
+          continue
+        }
+        // malformed: §29 corrective feedback. The violations go into the next
+        // turn's state, and the planner gets `maxInvalidActions` chances.
+        invalidStreak += 1
+        if (invalidStreak >= this.#budget.limit.maxInvalidActions) {
+          termination = "repeated-invalid-actions"
+          terminationDetail = `planner produced ${invalidStreak} unusable responses in a row`
+          this.#markTermination(recordId, termination)
+          break
+        }
+        recentActions.push(
+          recent(turn, "(planner response unusable)", `${plannerOutcome.status} — corrective feedback sent`),
+        )
+        trim(recentActions)
+        continue
+      }
+
+      plannerErrorStreak = 0
+      const proposed = plannerOutcome.action
+
+      // ── 3d. validate the SHAPE (§10) ─────────────────────────────────────
+      const shape = validateAction(proposed)
+      if (!shape.ok) {
+        invalidStreak += 1
+        const recordId = this.#recordInvalid({
+          huntId,
+          turn,
+          allowed,
+          relevance,
+          action: proposed,
+          violations: shape.violations,
+          elapsedMs: plannerOutcome.elapsedMs,
+          streak: invalidStreak,
+        })
+        if (invalidStreak >= this.#budget.limit.maxInvalidActions) {
+          termination = "repeated-invalid-actions"
+          terminationDetail = `planner produced ${invalidStreak} invalid actions in a row`
+          this.#markTermination(recordId, termination)
+          break
+        }
+        continue
+      }
+
+      // ── 3e. validate the TRANSITION (§9/§10/§21) ─────────────────────────
+      const stateCheck = validateAgainstState(shape.action, {
+        allowed,
+        hypothesisIds: hypotheses.map((hypothesis) => hypothesis.id),
+        candidateEntityIds: [...candidateEntities.keys()],
+        allowListInput: allowedInput,
+        ...(lastAssessment !== undefined ? { analyzerVerdict: lastAssessment.verdict } : {}),
+        hasSupportingEvidence: this.#supportingEvidence(hypotheses[0]!.id) > 0,
+        evidenceAvailability: profiled.availability,
+      })
+
+      if (!stateCheck.ok) {
+        invalidStreak += 1
+        const rejected =
+          shape.action.type === "CONCLUDE_HUNT"
+            ? {
+                conclusion: shape.action.conclusion,
+                reason: stateCheck.violations.map((violation) => violation.message).join(" "),
+              }
+            : undefined
+        if (rejected !== undefined) rejectedConclusions.push(rejected)
+        const recordId = this.#recordInvalid({
+          huntId,
+          turn,
+          allowed,
+          relevance,
+          action: shape.action,
+          violations: stateCheck.violations,
+          elapsedMs: plannerOutcome.elapsedMs,
+          streak: invalidStreak,
+          ...(rejected !== undefined ? { rejectedConclusion: rejected } : {}),
+        })
+        if (invalidStreak >= this.#budget.limit.maxInvalidActions) {
+          termination = "repeated-invalid-actions"
+          terminationDetail = `planner produced ${invalidStreak} invalid actions in a row`
+          this.#markTermination(recordId, termination)
+          break
+        }
+        continue
+      }
+
+      invalidStreak = 0
+      const action = stateCheck.action
+
+      // ── 3f. apply the transition (§16–§21) ───────────────────────────────
+      const before = this.#facts(hypotheses, candidateEntities)
+      let applied: AppliedAction
+      try {
+        applied = await this.#apply({
+          action,
+          hypotheses,
+          transitions,
+          priorStatements,
+          candidateEntities,
+          knowledge,
+          profile,
+          reconciled,
+          lastAssessment,
+          resolve: (next) => {
+            knowledge = next.knowledge
+            profile = next.profile
+            reconciled = next.reconciled
+          },
+        })
+      } catch (error) {
+        // §24: a cancellation raised from inside an awaited phase — a knowledge
+        // lookup, an environment profile, a search — lands here. §25 still wants
+        // the turn on the ledger, so the refusal is recorded as a turn that was
+        // chosen and NOT executed, and then the loop stops.
+        if (!(error instanceof HuntCancelledError) && !isAbortError(error)) throw error
+        const cancelledRecordId = this.plannerLedger.record({
+          huntId,
+          plannerTurn: turn,
+          stateSnapshotId: reconciled.snapshotId,
+          allowedActions: allowed,
+          allowListReason: relevance,
+          plannerCall: { status: "ok", elapsedMs: plannerOutcome.elapsedMs },
+          chosenAction: {
+            type: action.type,
+            ...("hypothesisId" in action && action.hypothesisId !== undefined
+              ? { hypothesisId: action.hypothesisId }
+              : {}),
+            reason: action.reason,
+            fingerprint: actionFingerprint(action),
+          },
+          validation: { accepted: true, violations: [] },
+          execution: execution("not-executed", "the hunt was cancelled during this action (§24)"),
+          materialProgress: false,
+          progressDetail: "cancelled before the action completed",
+          repetitionCount: 0,
+        })
+        termination = "cancelled"
+        terminationDetail =
+          error instanceof Error
+            ? error.message
+            : `the hunt was cancelled during \`${action.type}\` (§24)`
+        this.#markTermination(cancelledRecordId, termination)
+        break
+      }
+      if (applied.assessment !== undefined) lastAssessment = applied.assessment
+
+      // ── 3g. progress, loop detection, ledger (§14/§15/§25) ───────────────
+      const progress = diffFacts(before, this.#facts(hypotheses, candidateEntities))
+      const repetition = loopDetector.observe(applied.fingerprint, progress.material)
+
+      const recordId = this.plannerLedger.record({
+        huntId,
+        plannerTurn: turn,
+        stateSnapshotId: reconciled.snapshotId,
+        allowedActions: allowed,
+        allowListReason: relevance,
+        plannerCall: { status: "ok", elapsedMs: plannerOutcome.elapsedMs },
+        chosenAction: {
+          type: action.type,
+          ...(applied.hypothesisId !== undefined ? { hypothesisId: applied.hypothesisId } : {}),
+          reason: action.reason,
+          ...(action.expectedInformationGain !== undefined
+            ? { expectedInformationGain: action.expectedInformationGain }
+            : {}),
+          ...(action.uncertainty !== undefined ? { uncertainty: action.uncertainty } : {}),
+          fingerprint: applied.fingerprint,
+        },
+        validation: { accepted: true, violations: [] },
+        execution: applied.execution,
+        materialProgress: progress.material,
+        progressDetail: progress.detail,
+        repetitionCount: repetition,
+      })
+
+      recentActions.push({
+        turn,
+        type: action.type,
+        ...(applied.hypothesisId !== undefined ? { hypothesisId: applied.hypothesisId } : {}),
+        summary: applied.summary,
+        materialProgress: progress.material,
+        outcome: applied.outcomeLine,
+      })
+      trim(recentActions)
+
+      // §14: a loop is a PROGRESS failure, not a cost one. The count rises only
+      // when nothing material changed, so a follow-up query that learned
+      // something new is a legitimate next step, not a repeat.
+      if (loopDetector.isLoop(repetition)) {
+        termination = "loop-detected"
+        terminationDetail = `the planner repeated \`${action.type}\` ${repetition} times with no material progress`
+        this.#markTermination(recordId, termination)
+        break
+      }
+
+      // ── 3h. an accepted conclusion ends the hunt ─────────────────────────
+      if (action.type === "CONCLUDE_HUNT") {
+        termination = "concluded"
+        terminationDetail = `the planner concluded \`${action.conclusion}\``
+        this.#markTermination(recordId, termination)
+        break
+      }
+    }
+
+    // ── 4. settle the hypothesis status deterministically (§21) ─────────────
+    const finalStatus = this.#settleStatus(hypotheses, transitions, termination, {
+      evidenceAvailability: profiled.availability,
+      ...(lastAssessment !== undefined ? { assessment: lastAssessment } : {}),
+      ...(this.#settledConclusion !== undefined
+        ? { settledConclusion: this.#settledConclusion }
+        : {}),
+    })
+
+    // ── 5. reconciliation, then snapshot (TH6C §13/§14/§26) ─────────────────
+    const snapshotIds = this.#fileReconciliations(hypotheses[0]!, reconciled.snapshotId)
+    const evidenceIds = this.evidenceLedger
+      .forHypothesis(hypotheses[0]!.id)
+      .map((entry) => entry.id)
+    this.snapshots.record({
+      hypothesisId: hypotheses[0]!.id,
+      knowledgeAvailability: loaded.availability,
+      evidenceAvailability: profiled.availability,
+      knowledgeRecordIds: loaded.recordIds,
+      reconciliationRecordIds: snapshotIds,
+      queryRecordIds: this.queryLedger.all().map((record) => record.id),
+      evidenceRecordIds: evidenceIds,
+      scope: {
+        indexes: profile.indexes.map((index) => index.name),
+        lookbackSeconds: reconciled.planningBoundSeconds ?? this.#queryBudget.maxLookbackSeconds,
+      },
+      ...(reconciled.planningBoundSeconds !== undefined
+        ? { planningBoundSeconds: reconciled.planningBoundSeconds }
+        : {}),
+      environment: reconciled,
+    })
+
+    // ── 6. detection candidate, only via the deterministic builder (§37) ────
+    if (finalStatus === "supported" && this.#supportingEvidence(hypotheses[0]!.id) > 0) {
+      const executable = this.#mappingResult(hypotheses[0]!, knowledge, profile, reconciled)
+        .mappings.filter((mapping) => mapping.verification !== "absent")
+        .at(0)
+      const lastQuery = this.queryLedger
+        .forHypothesis(hypotheses[0]!.id)
+        .filter((record) => record.executionStatus === "ok")
+        .at(-1)
+      if (executable !== undefined && lastQuery !== undefined) {
+        detection = this.detectionBuilder.build({
+          hypothesis: hypotheses[0]!,
+          mapping: executable,
+          huntIntent: lastQuery.intent,
+          huntCandidate: candidateFromRecord(lastQuery),
+          evidence: this.evidenceLedger.forHypothesis(hypotheses[0]!.id),
+          existingDetection: this.overlapAnalyzer.analyze({
+            hypothesis: hypotheses[0]!,
+            mapping: executable,
+            existing: knowledge.existingDetections,
+            existingDetectionsUnavailable: knowledge.existingDetectionsUnavailable === true,
+          }),
+          snapshotId: reconciled.snapshotId,
+        })
+      }
+    }
+
+    return this.#outcome({
+      huntId,
+      input,
+      hypotheses,
+      termination,
+      terminationDetail,
+      finalStatus,
+      transitions,
+      rejectedConclusions,
+      knowledgeAvailability: loaded.availability,
+      evidenceAvailability: profiled.availability,
+      snapshotId: reconciled.snapshotId,
+      reconciliationRecordIds: snapshotIds,
+      maxPlannerStateBytes,
+      ...(detection !== undefined ? { detection } : {}),
+    })
+  }
+
+  /**
+   * §26: assemble the outcome, deriving the trace from the ledger.
+   *
+   * Shared with the pre-turn cancellation path, which has no profile, no
+   * snapshot and no detection to report. The trace is built HERE rather than at
+   * the call sites so a hunt that stopped early still yields the same shape: a
+   * reader walking `PlannerAction → QueryRecord → Evidence` gets the partial
+   * chain up to where the hunt actually got, instead of a differently-shaped
+   * object that a strict consumer would have to special-case.
+   */
+  #outcome(input: {
+    huntId: string
+    input: ThreatInput
+    hypotheses: readonly HuntingHypothesis[]
+    termination: TerminationReason
+    terminationDetail: string
+    finalStatus?: HuntOutcome["finalStatus"]
+    transitions?: readonly HypothesisTransition[]
+    rejectedConclusions?: readonly { conclusion: HuntConclusion; reason: string }[]
+    knowledgeAvailability: KnowledgeAvailability
+    evidenceAvailability: EvidenceAvailability
+    snapshotId: string
+    reconciliationRecordIds: readonly string[]
+    detection?: DetectionCandidate
+    maxPlannerStateBytes?: number
+  }): HuntOutcome {
+    const plannerRecords = this.plannerLedger.forHunt(input.huntId)
+    const finalStatus =
+      input.finalStatus ??
+      this.#settleStatus([...input.hypotheses], [], input.termination, {
+        evidenceAvailability: input.evidenceAvailability,
+      })
+    const snapshotIds = input.reconciliationRecordIds ?? []
+    return {
+      huntId: input.huntId,
+      objective: `${input.input.kind}: ${input.input.title}`,
+      termination: input.termination,
+      terminationDetail: input.terminationDetail,
+      hypotheses: [...input.hypotheses],
+      transitions: [...(input.transitions ?? [])],
+      finalStatus,
+      plannerTurns: this.#budget.turnsUsed,
+      allowedActionsByTurn: plannerRecords.map((record) => record.allowedActions),
+      plannerRecordIds: plannerRecords.map((record) => record.id),
+      rejectedConclusions: [...(input.rejectedConclusions ?? [])],
+      knowledgeAvailability: input.knowledgeAvailability,
+      evidenceAvailability: input.evidenceAvailability,
+      snapshotId: input.snapshotId,
+      reconciliationRecordIds: snapshotIds,
+      ...(input.detection !== undefined ? { detection: input.detection } : {}),
+      maxPlannerStateBytes: input.maxPlannerStateBytes ?? 0,
+      trace: [
+        { from: "Hypothesis", to: "PlannerAction", ids: plannerRecords.map((record) => record.id) },
+        {
+          from: "PlannerAction",
+          to: "QueryRecord",
+          ids: plannerRecords.flatMap((record) => record.execution.causedQueryRecordIds),
+        },
+        {
+          from: "QueryRecord",
+          to: "Evidence",
+          ids: plannerRecords.flatMap((record) => record.execution.causedEvidenceEntryIds),
+        },
+        { from: "Evidence", to: "Reconciliation", ids: snapshotIds },
+        { from: "Reconciliation", to: "EnvironmentSnapshot", ids: [input.snapshotId] },
+      ],
+    }
+  }
+
+  // ── the per-action delegation (§16–§21) ───────────────────────────────────
+
+  /**
+   * One `switch` over the closed union, which is the whole security argument.
+   *
+   * There is no `default:` branch, so adding an eighth action type is a compile
+   * error here — the inferred return type stops being assignable. That is what
+   * makes "the model cannot make the controller do something not on this list"
+   * a property the compiler enforces rather than a claim a reviewer re-verifies.
+   */
+  async #apply(context: ApplyContext): Promise<AppliedAction> {
+    switch (context.action.type) {
+      case "FORM_HYPOTHESIS":
+        return this.#formHypothesis(context.action, context)
+      case "REFINE_HYPOTHESIS":
+        return this.#refineHypothesis(context.action, context)
+      case "LOOKUP_KNOWLEDGE":
+        return this.#lookupKnowledge(context.action, context)
+      case "VERIFY_TELEMETRY":
+        return this.#verifyTelemetry(context.action, context)
+      case "RUN_AGGREGATE_SEARCH":
+        return this.#runSearch(context.action, "AGGREGATION", context)
+      case "RUN_EVIDENCE_SEARCH":
+        return this.#runSearch(context.action, "EVIDENCE", context)
+      case "CONCLUDE_HUNT":
+        return this.#conclude(context.action, context)
+    }
+  }
+
+  /**
+   * §4/§23: the planner's opening act — stating the claim it will test.
+   *
+   * `FORM_HYPOTHESIS` carries no `hypothesisId`, and that is deliberate: an
+   * action that names an id would let the planner address a hypothesis that does
+   * not exist yet. So "adopt the seeded hypothesis" is decided by IDENTITY of
+   * the claim rather than by an id the planner supplies — if the planner states
+   * the same behaviour goal the interpreter already derived, that is the same
+   * hypothesis and it is revised, not duplicated. A genuinely different claim
+   * becomes a new entry on the chain, which the hypothesis budget bounds.
+   *
+   * The comparison is on the behaviour, not the wording: a planner that phrases
+   * the same claim differently still lands on the seeded hypothesis, because
+   * comparing prose would make the outcome depend on the model's vocabulary.
+   */
+  #formHypothesis(
+    action: Extract<HuntAction, { type: "FORM_HYPOTHESIS" }>,
+    context: ApplyContext,
+  ): AppliedAction {
+    const fingerprint = actionFingerprint(action)
+    if (!this.#budget.spendHypothesis()) {
+      return refused(fingerprint, context.hypotheses[0]!.id, "maxHypotheses reached; no state changed")
+    }
+
+    const seeded = context.hypotheses[0]!
+    if (action.statement === seeded.statement) {
+      context.hypotheses[0] = {
+        ...seeded,
+        alternativeExplanations: action.alternativeExplanations,
+      }
+      return {
+        summary: `form hypothesis ${seeded.id}`,
+        outcomeLine: "the planner restated the seeded hypothesis; observables and alternatives adopted",
+        execution: execution("ok", `adopted ${seeded.id}`),
+        fingerprint,
+        hypothesisId: seeded.id,
+      }
+    }
+
+    const next: HuntingHypothesis = {
+      ...seeded,
+      id: `${seeded.id}-r${context.hypotheses.length + 1}`,
+      statement: action.statement,
+      expectedObservables: action.observables,
+      alternativeExplanations: action.alternativeExplanations,
+      status: "open",
+    }
+    context.hypotheses.push(next)
+    context.priorStatements.set(next.id, [seeded.statement])
+    return {
+      summary: `form hypothesis ${next.id}`,
+      outcomeLine: `hypothesis ${next.id} opened`,
+      execution: execution("ok", `formed ${next.id}`),
+      fingerprint,
+      hypothesisId: next.id,
+    }
+  }
+
+  /**
+   * §20: refinement produces a NEW revision.
+   *
+   * The prior statement is pushed onto a chain the planner state carries, so the
+   * edit is VISIBLE. The hypothesis object is replaced wholesale rather than
+   * mutated in place, and the historical ledgers are untouched — a hunt that
+   * narrowed its claim still shows what it originally claimed.
+   */
+  #refineHypothesis(
+    action: Extract<HuntAction, { type: "REFINE_HYPOTHESIS" }>,
+    context: ApplyContext,
+  ): AppliedAction {
+    const fingerprint = actionFingerprint(action)
+    const index = context.hypotheses.findIndex((hypothesis) => hypothesis.id === action.hypothesisId)
+    const target = context.hypotheses[index]
+    if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
+    if (!this.#budget.spendRefinement()) {
+      return refused(fingerprint, target.id, "maxRefinements reached")
+    }
+    const chain = [...(context.priorStatements.get(target.id) ?? []), target.statement]
+    context.priorStatements.set(target.id, chain)
+    context.hypotheses[index] = {
+      ...target,
+      statement: action.revisedStatement,
+      ...(action.revisedObservables !== undefined
+        ? { expectedObservables: action.revisedObservables }
+        : {}),
+    }
+    return {
+      summary: `refine ${target.id}`,
+      outcomeLine: `statement revised (revision ${chain.length + 1})`,
+      execution: execution("ok", `revised ${target.id}`),
+      fingerprint,
+      hypothesisId: target.id,
+    }
+  }
+
+  /** §16: knowledge retrieval, through the bounded provider contract only. */
+  async #lookupKnowledge(
+    action: Extract<HuntAction, { type: "LOOKUP_KNOWLEDGE" }>,
+    context: ApplyContext,
+  ): Promise<AppliedAction> {
+    const fingerprint = actionFingerprint(action)
+    const target = context.hypotheses.find((hypothesis) => hypothesis.id === action.hypothesisId)
+    if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
+    if (!this.#budget.spendKnowledgeLookup()) {
+      return refused(fingerprint, target.id, "maxKnowledgeLookups reached")
+    }
+
+    const recordIds: string[] = []
+    const fields: FieldKnowledge[] = []
+    const dataModels: DataModelKnowledge[] = []
+    let factCount = 0
+
+    if (action.knowledgeKinds.includes("fields")) {
+      for (const subject of action.subjects) {
+        const retrieval = await this.#retrieveFields(target.id, subject)
+        fields.push(...retrieval.value)
+        factCount += retrieval.value.length
+        recordIds.push(retrieval.recordId)
+      }
+    }
+    if (action.knowledgeKinds.includes("data-models")) {
+      for (const subject of action.subjects) {
+        const retrieval = await this.#retrieveDataModels(target.id, subject)
+        dataModels.push(...retrieval.value)
+        factCount += retrieval.value.length
+        recordIds.push(retrieval.recordId)
+      }
+    }
+    if (fields.length > 0 || dataModels.length > 0) {
+      context.resolve({
+        ...context,
+        knowledge: mergeKnowledge(context.knowledge, fields, dataModels),
+      })
+    }
+
+    return {
+      summary: `lookup ${action.subjects.join(", ")}`,
+      outcomeLine:
+        factCount > 0
+          ? `${factCount} knowledge fact(s) retrieved`
+          : "no new knowledge facts — the lookup answered nothing, which is an answer, not a failure (§1)",
+      execution: execution("ok", `${recordIds.length} retrieval record(s)`, [], recordIds),
+      fingerprint,
+      hypothesisId: target.id,
+    }
+  }
+
+  /**
+   * §17: telemetry verification.
+   *
+   * "Verified" means the LIVE environment was asked, not that a document was
+   * read. Step 2 answered the documentation question; this reaches
+   * `SplunkProvider` discovery and re-reconciles against what the running system
+   * actually reports.
+   */
+  async #verifyTelemetry(
+    action: Extract<HuntAction, { type: "VERIFY_TELEMETRY" }>,
+    context: ApplyContext,
+  ): Promise<AppliedAction> {
+    const fingerprint = actionFingerprint(action)
+    const target = context.hypotheses.find((hypothesis) => hypothesis.id === action.hypothesisId)
+    if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
+    if (!this.#budget.spendTelemetryVerification()) {
+      return refused(fingerprint, target.id, "maxTelemetryVerifications reached")
+    }
+    const reprofiled = await this.#profileEnvironment(context.knowledge)
+    context.resolve({
+      ...context,
+      profile: reprofiled.profile,
+      reconciled: this.#reconcile(
+        context.knowledge,
+        reprofiled.profile,
+        context.knowledge.availability ?? "available",
+        reprofiled.availability,
+      ),
+    })
+    const populated = reprofiled.profile.fields.filter((field) => field.coverage > 0).length
+    return {
+      summary: `verify ${action.concepts.join(", ")}`,
+      outcomeLine: `${populated} populated field(s) across ${reprofiled.profile.indexes.length} index(es), re-reconciled against live observation`,
+      execution: execution(
+        "ok",
+        `profiled ${reprofiled.profile.sourcetypes.length} sourcetype(s)`,
+      ),
+      fingerprint,
+      hypothesisId: target.id,
+    }
+  }
+
+  /**
+   * §18/§19: the guarded search path — the ONLY place the controller reaches
+   * Splunk, and it reaches it exactly as `HuntOrchestrator` does.
+   *
+   * intent → planner → optimizer → guard → provider. No stage is skippable: the
+   * guard call is not conditional, and the provider's argument is derived from
+   * the guard's decision.
+   */
+  async #runSearch(
+    action: Extract<HuntAction, { type: "RUN_AGGREGATE_SEARCH" | "RUN_EVIDENCE_SEARCH" }>,
+    stage: Extract<SearchStage, "AGGREGATION" | "EVIDENCE">,
+    context: ApplyContext,
+  ): Promise<AppliedAction> {
+    const fingerprint = actionFingerprint(action)
+    const target = context.hypotheses.find((hypothesis) => hypothesis.id === action.hypothesisId)
+    if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
+
+    const spent =
+      stage === "AGGREGATION"
+        ? this.#budget.spendAggregateSearch()
+        : this.#budget.spendEvidenceSearch()
+    if (!spent) {
+      return refused(
+        fingerprint,
+        target.id,
+        `no ${stage === "AGGREGATION" ? "aggregate" : "evidence"} search budget remains`,
+      )
+    }
+
+    const mappingResult = this.#mappingResult(
+      target,
+      context.knowledge,
+      context.profile,
+      context.reconciled,
+    )
+    // Both search kinds may narrow to surfaced entities: evidence always, an
+    // aggregate when the planner is drilling into one outlier.
+    const entities = (action.candidateEntityIds ?? [])
+      .map((id) => context.candidateEntities.get(id))
+      .filter((entity): entity is CandidateEntity => entity !== undefined)
+      .map((entity) => ({ field: entity.field, value: entity.value }))
+
+    // §1/§19 (TH7C): the concept is chosen by the named policy, never inline.
+    //
+    // The planner NAMES the concepts it wants observed on an aggregate, so the
+    // mapping is selected by that name rather than by position. An EVIDENCE
+    // search carries no concepts of its own — it narrows from a candidate an
+    // aggregate already surfaced — so its concept is resolved by what the
+    // BEHAVIOUR says the indicator needs.
+    //
+    // Both wrong rules this replaced (entity-field membership, then
+    // `requiredTelemetry` order) are documented in `concept-selection.ts`, along
+    // with the passing-but-wrong hunt each produced. The policy is where that
+    // reasoning now lives, and it is tested there in isolation.
+    const requestedConcepts =
+      action.type === "RUN_AGGREGATE_SEARCH" ? action.concepts : []
+    const selection = selectConcept(target.behavior, mappingResult.mappings, requestedConcepts)
+    const mapping = selection?.selected
+    if (mapping === undefined) {
+      return {
+        summary: action.objective,
+        outcomeLine: "no executable telemetry mapping exists for this hypothesis",
+        execution: execution("refused", "telemetry mapping is not executable (TH6C §11)"),
+        fingerprint,
+        hypothesisId: target.id,
+      }
+    }
+
+    if (action.type === "RUN_AGGREGATE_SEARCH") {
+      const roles = new Set(Object.keys(mapping.fieldMapping))
+      const fields = new Set(Object.values(mapping.fieldMapping))
+      const unknown = action.groupBy.filter(
+        (group) => !roles.has(group) && !fields.has(group),
+      )
+      if (unknown.length > 0) {
+        return refused(
+          fingerprint,
+          target.id,
+          `groupBy field(s) are not exposed by the ${mapping.concept} mapping: ${unknown.join(", ")}`,
+        )
+      }
+    }
+
+    // §11/§18 (TH6C): the REQUEST is clamped, never trusted. What the planner
+    // asked for and what it gets are different numbers, and the clamping lives
+    // here rather than in the planner's arithmetic.
+    const requested =
+      action.type === "RUN_AGGREGATE_SEARCH" && action.desiredTimeRangeSeconds !== undefined
+        ? action.desiredTimeRangeSeconds
+        : this.#defaultLookbackSeconds
+    const timeRangeSeconds = this.#clampTimeRange(requested, context.reconciled)
+
+    // ANCHOR AT THE SOURCETYPE'S LAST EVENT WHEN THE ESTATE'S END MISSES IT.
+    // BOTSv1's WinEventLog ends hours before the index's newest event (which is
+    // another sourcetype); a window ending at the estate's end contains no
+    // WinEventLog rows, so the aggregate returns 0 and the hunt is called
+    // inconclusive about data that is sitting there. When the last-seen instant
+    // is OLDER than the requested reach, the estate-anchored window cannot
+    // include this sourcetype, so the window ends at its last event instead.
+    const mappingWindow =
+      this.#offsetWindow(context.profile, timeRangeSeconds, action.windowEndOffsetSeconds ?? 0) ??
+      this.#mappingWindow(mapping, context.profile, timeRangeSeconds)
+
+    const intent: QueryIntent = {
+      id: `intent-${stage === "AGGREGATION" ? "agg" : "ev"}-${this.queryLedger.all().length}`,
+      hypothesisId: target.id,
+      purpose: action.objective,
+      concept: mapping.concept,
+      stage,
+      indexes: [mapping.index],
+      ...(mapping.sourcetype !== undefined ? { sourcetypes: [mapping.sourcetype] } : {}),
+      timeRangeSeconds,
+      ...(mappingWindow === undefined ? {} : { window: mappingWindow }),
+      // §4/§18 (TH6C): the planner names group-by fields in the language the
+      // CONCEPT uses (`host`, `user`), and the mapping translates those into the
+      // environment's actual field names. Both `groupBy` and `requiredFields`
+      // carry the TRANSLATED names, because those are what the optimizer renders
+      // into `stats count by ...` and therefore what the result rows are keyed
+      // by. Emitting the raw name produced `stats count by host`, which the
+      // environment answers with a `host`-less projection — the aggregate came
+      // back full of counts and empty of entities, so no candidate was ever
+      // surfaced and `RUN_EVIDENCE_SEARCH` (§19) could never become legal.
+      groupBy:
+        action.type === "RUN_AGGREGATE_SEARCH"
+          ? action.groupBy.map((group) => mapping.fieldMapping[group] ?? group)
+          : [],
+      requiredFields:
+        action.type === "RUN_AGGREGATE_SEARCH"
+          ? action.groupBy.map((group) => mapping.fieldMapping[group] ?? group)
+          : Object.values(mapping.fieldMapping).slice(0, 8),
+      ...(entities.length > 0 ? { entities } : {}),
+      provenance: derived(`planner:${target.id}`, mapping.confidence),
+    }
+
+    const candidate = this.optimizer.optimize(intent, mapping, context.profile, context.reconciled)
+    const decision: GuardDecision = this.guard.evaluate(
+      candidate,
+      intent,
+      this.#queryBudget,
+      context.profile,
+    )
+    const recordId = `query-${candidate.id}-${this.queryLedger.all().length}`
+
+    if (decision.status === "DENY") {
+      // §16: the guard is authoritative and is NOT re-implemented here. A DENY
+      // ends the action; it never falls through to an execution.
+      this.queryLedger.append({
+        id: recordId,
+        hypothesisId: target.id,
+        intentId: intent.id,
+        stage,
+        intent,
+        generatedSPL: candidate.spl,
+        window: candidate.window,
+        guardDecision: decision,
+        executionStatus: "not-run",
+        timestamp: this.#timestamp(),
+      })
+      return {
+        summary: action.objective,
+        outcomeLine: `query denied by the guard: ${decision.reasons.map((reason) => reason.code).join(", ")}`,
+        execution: execution(
+          "refused",
+          `guard DENY: ${decision.reasons.map((reason) => reason.message).join("; ")}`,
+          [recordId],
+        ),
+        fingerprint,
+        hypothesisId: target.id,
+      }
+    }
+
+    // §16 (TH6C): this site takes its DECISION from the `QueryGuard.evaluate`
+    // call above, so a `DENY` never reaches `guardedSearch`. It is NOT the only
+    // call site — there are five, and the model-facing tool module was the one
+    // that asserted `"ALLOW"` until GUARD-01 fixed it (see docs/BACKLOG.md).
+    //
+    // TW-01 turned that per-site discipline into a type: `guardedSearch` now
+    // takes the decision rather than a status string, so "this status came from
+    // a real evaluation" is no longer a property each caller must remember.
+    // TW-01: the window comes from the CANDIDATE, which is the object the
+    // optimizer resolved the interval on before it wrote the SPL. Reading it
+    // from anywhere else — re-resolving the intent here, say — would be a second
+    // resolution, and a second resolution is a second chance to disagree with
+    // the interval the guard just checked containment for.
+    const search: GuardedSearch = guardedSearch(
+      decision.rewrittenSpl ?? candidate.spl,
+      this.#queryBudget,
+      decision,
+      candidate.window,
+    )
+
+    const executableSpl = decision.rewrittenSpl ?? candidate.spl
+    const authorization = await this.#authorizeSearch({
+      runId: this.#currentHuntId,
+      stepId: recordId,
+      operation: stage === "AGGREGATION" ? "aggregate" : "evidence",
+      indexes: intent.indexes,
+      ...(intent.sourcetypes === undefined ? {} : { sourcetypes: intent.sourcetypes }),
+      lookbackSeconds: timeRangeSeconds,
+      guardedSpl: executableSpl,
+      ...(stage === "EVIDENCE" ? { maxRawEvents: this.#queryBudget.maxRawEvents } : {}),
+      ...(stage === "AGGREGATION" ? { maxResultRows: this.#queryBudget.maxResultRows } : {}),
+      remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+      reason: action.reason,
+    })
+    if (authorization.kind === "denied") {
+      this.queryLedger.append({
+        id: recordId,
+        hypothesisId: target.id,
+        intentId: intent.id,
+        stage,
+        intent,
+        generatedSPL: candidate.spl,
+        window: candidate.window,
+        guardDecision: decision,
+        executionStatus: "not-run",
+        ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
+        timestamp: this.#timestamp(),
+      })
+      return {
+        summary: action.objective,
+        outcomeLine: `query was not authorized: ${authorization.reason}`,
+        execution: execution("refused", `permission denied: ${authorization.reason}`, [recordId]),
+        fingerprint,
+        hypothesisId: target.id,
+      }
+    }
+
+    this.queryLedger.append({
+      id: recordId,
+      hypothesisId: target.id,
+      intentId: intent.id,
+      stage,
+      intent,
+      generatedSPL: candidate.spl,
+      window: candidate.window,
+      guardDecision: decision,
+      executionStatus: "pending",
+      ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
+      timestamp: this.#timestamp(),
+    })
+
+    const started = Date.now()
+    let transportSettled = false
+    try {
+      const result: AggregateSearchResult | EvidenceSearchResult =
+        stage === "AGGREGATION"
+          ? await this.#splunk.runAggregateSearch(search)
+          : await this.#splunk.runEvidenceSearch(search)
+      this.#completeSearch(authorization, "completed")
+      transportSettled = true
+
+      // §24: the abort may have landed while the provider was working. The
+      // query DID reach Splunk — that part cannot be undone — but nothing may
+      // be built on it, and no record may transition to successful completion
+      // after cancellation. So this throws before reduction, which is what
+      // closes the record and which is where evidence entries, assessments and
+      // detection candidates are created.
+      if (this.#signal.aborted) {
+        throw new HuntCancelledError("the search was cancelled after the provider was called (§24)")
+      }
+
+      const context_ = {
+        queryId: candidate.id,
+        hypothesisId: target.id,
+        lookbackSeconds: timeRangeSeconds,
+        // The intent's groupBy is already translated to the estate's physical
+        // names; those are the identity dimensions the aggregate surfaced.
+        entityFields: intent.groupBy,
+      }
+      const reduced: ReducedEvidence =
+        "rows" in result
+          ? this.reducer.reduceAggregate(result, this.#queryBudget, context_)
+          : this.reducer.reduceEvidence(result, this.#queryBudget, context_)
+
+      this.#lastReductionWarnings = reduced.warnings.map((warning) => warning.message)
+      this.queryLedger.complete?.(recordId, {
+        executionStatus: decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok",
+        ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
+        resultSummary: {
+          totalEvents: reduced.totalEvents,
+          returnedRows: reduced.returnedRows,
+          elapsedMs: Date.now() - started,
+        },
+      })
+
+      if (stage === "AGGREGATION") {
+        // §19/§34.C: the aggregate's job is to surface CANDIDATES. It records no
+        // evidence entry — an aggregate is prevalence, not a finding.
+        for (const entity of reduced.entities) {
+          const id = `${entity.field}:${entity.value}`
+          if (!context.candidateEntities.has(id)) {
+            context.candidateEntities.set(id, {
+              id,
+              field: entity.field,
+              value: entity.value,
+              count: entity.count,
+              // The standings travel WITH the entity so the planner receives
+              // them on the same object it names in `candidateEntityIds`. Any
+              // other arrangement — a parallel ranking list, a summary line —
+              // is one more thing a caller can forget to populate, and the
+              // planner would then rank by position in an array.
+              ...(entity.standing !== undefined ? { standing: entity.standing } : {}),
+            })
+          }
+        }
+        return {
+          summary: action.objective,
+          outcomeLine: `${reduced.totalEvents} event(s) across ${reduced.entities.length} candidate entit(ies)`,
+          execution: execution("ok", `aggregate returned ${reduced.totalEvents} event(s)`, [recordId]),
+          fingerprint,
+          hypothesisId: target.id,
+        }
+      }
+
+      // §21: the VERDICT is the analyzer's. The controller reads it; it never
+      // forms one of its own from the row counts.
+      const assessment = this.analyzer.analyze(
+        {
+          hypothesis: target,
+          intent,
+          evidence: reduced,
+          mapping: this.#mappingResult(target, context.knowledge, context.profile, context.reconciled),
+        },
+        this.evidenceLedger.forHypothesis(target.id),
+      )
+      const entry: EvidenceLedgerEntry = {
+        id: `ev-${this.evidenceLedger.all().length}`,
+        hypothesisId: target.id,
+        queryId: candidate.id,
+        finding: firstSentence(assessment.reasoning),
+        stance: stanceFor(assessment.verdict),
+        confidence: assessment.confidence,
+        provenance: derived(`planner:${target.id}`, assessment.confidence),
+        supportingValues: reduced.topValues.slice(0, 5),
+        sampleReferences: reduced.representativeSamples.slice(0, 3),
+        timestamp: this.#timestamp(),
+      }
+      this.evidenceLedger.append(entry)
+
+      return {
+        summary: action.objective,
+        outcomeLine: `${reduced.totalEvents} event(s); the analyzer returned \`${assessment.verdict}\``,
+        execution: execution(
+          "ok",
+          `evidence returned ${reduced.totalEvents} event(s)`,
+          [recordId],
+          [],
+          [entry.id],
+        ),
+        fingerprint,
+        hypothesisId: target.id,
+        assessment,
+      }
+    } catch (error) {
+      if (!transportSettled) this.#completeSearch(authorization, "failed")
+      const message = error instanceof Error ? error.message : String(error)
+      // §24: an abort is NOT a provider outage. The controller's own
+      // `HuntCancelledError` and an `AbortError` escaping a slow provider are
+      // both cancellation; classifying either as `provider-error` would record
+      // the operator's decision as the environment failing, and would leave the
+      // ledger claiming a search that was abandoned had errored on its own.
+      if (error instanceof HuntCancelledError || isAbortError(error)) {
+        this.queryLedger.complete?.(recordId, {
+          executionStatus: "error",
+          failure: { category: "cancelled", recoverable: false, message },
+        })
+        return {
+          summary: action.objective,
+          outcomeLine: "search cancelled",
+          execution: execution("error", "cancelled (§24)", [recordId]),
+          fingerprint,
+          hypothesisId: target.id,
+        }
+      }
+      this.queryLedger.complete?.(recordId, {
+        executionStatus: "error",
+        failure: { category: "provider-error", recoverable: true, message },
+      })
+      // §2 (TH6C): a FAILED search is not an ABSENT environment. The failure is
+      // recorded and nothing is fabricated from it — no empty evidence entry,
+      // and no `refuted` verdict from a query that never returned.
+      return {
+        summary: action.objective,
+        outcomeLine: `search failed: ${message}`,
+        execution: execution("error", `provider error: ${message}`, [recordId]),
+        fingerprint,
+        hypothesisId: target.id,
+      }
+    }
+  }
+
+  /**
+   * §21: the planner may PROPOSE a conclusion; the controller records it.
+   *
+   * Note what this does NOT do: it does not decide the verdict. Validation has
+   * already checked the claim against the analyzer and availability, and the
+   * final status is settled again at loop exit. This branch exists so the
+   * conclusion is attributed to the turn that made it — the authority is
+   * elsewhere.
+   */
+  #conclude(
+    action: Extract<HuntAction, { type: "CONCLUDE_HUNT" }>,
+    context: ApplyContext,
+  ): AppliedAction {
+    const fingerprint = actionFingerprint(action)
+    const index = context.hypotheses.findIndex((hypothesis) => hypothesis.id === action.hypothesisId)
+    const target = context.hypotheses[index]
+    if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
+    context.hypotheses[index] = { ...target, status: conclusionToStatus(action.conclusion) }
+    // §32: keep the planner's own conclusion, so `insufficient-environment`
+    // survives to the outcome instead of being flattened by the status mapping.
+    context.settledConclusion = action.conclusion
+    // The same value, held where the final settle can see it. `context` is the
+    // per-action apply context and is discarded when the action completes.
+    this.#settledConclusion = action.conclusion
+    return {
+      summary: `conclude ${action.conclusion}`,
+      outcomeLine: `hypothesis status set to \`${conclusionToStatus(action.conclusion)}\``,
+      execution: execution("ok", `concluded ${action.conclusion}`),
+      fingerprint,
+      hypothesisId: target.id,
+    }
+  }
+
+  // ── planner-visible state (§8/§32) ────────────────────────────────────────
+
+  #plannerState(input: {
+    huntId: string
+    input: ThreatInput
+    hypotheses: readonly HuntingHypothesis[]
+    priorStatements: Map<string, string[]>
+    mappingResult: TelemetryMappingResult
+    mappings: readonly PlannerConceptMapping[]
+    allowed: readonly HuntActionType[]
+    reconciled: ReconciledEnvironment
+    candidateEntities: readonly CandidateEntity[]
+    recentActions: readonly PlannerHuntState["recentActions"][number][]
+    rejectedConclusions: readonly { conclusion: HuntConclusion; reason: string }[]
+    knowledge: EnterpriseKnowledge
+    loaded: LoadedKnowledge
+    evidenceAvailability: EvidenceAvailability
+    lastAssessment: HypothesisAssessment | undefined
+  }): PlannerHuntState {
+    const entries = this.evidenceLedger.forHypothesis(input.hypotheses[0]!.id)
+    return {
+      huntId: input.huntId,
+      objective: `${input.input.kind}: ${input.input.title}`,
+      turn: this.#budget.turnsUsed,
+      currentHypotheses: input.hypotheses.map((hypothesis) => ({
+        id: hypothesis.id,
+        statement: hypothesis.statement,
+        status: hypothesis.status,
+        revision: (input.priorStatements.get(hypothesis.id)?.length ?? 0) + 1,
+        requiredTelemetry: hypothesis.requiredTelemetry,
+        expectedObservables: hypothesis.expectedObservables,
+        priorStatements: input.priorStatements.get(hypothesis.id) ?? [],
+      })),
+      environment: {
+        snapshotId: input.reconciled.snapshotId,
+        indexes: input.reconciled.profile.indexes.map((index) => index.name),
+        ...(input.reconciled.planningBoundSeconds !== undefined
+          ? { planningBoundSeconds: input.reconciled.planningBoundSeconds }
+          : {}),
+        searchWindowMaxSeconds: this.#clampTimeRange(MAX_SEARCH_WINDOW_SECONDS, input.reconciled),
+        ...(estateSpanSeconds(input.reconciled.profile) !== undefined
+          ? { estateSpanSeconds: estateSpanSeconds(input.reconciled.profile)! }
+          : {}),
+        hasVerifiedAcceleration: (input.reconciled.profile.dataModelCapabilities ?? []).some(
+          (capability) => capability.accelerated,
+        ),
+      },
+      knowledge: {
+        availability: input.loaded.availability,
+        documentedConcepts: input.mappingResult.mappings.map((mapping) => mapping.concept),
+        existingDetectionNames: input.knowledge.existingDetections.map(
+          (detection) => detection.name,
+        ),
+        detectionsUnavailable: input.knowledge.existingDetectionsUnavailable === true,
+      },
+      knowledgeAvailability: input.loaded.availability,
+      evidenceAvailability: input.evidenceAvailability,
+      reconciliation: {
+        aligned: countState(input.reconciled.records, "aligned"),
+        liveOnly: countState(input.reconciled.records, "live-only"),
+        knowledgeOnly: countState(input.reconciled.records, "knowledge-only"),
+        schemaDrift: subjectsInState(input.reconciled.records, "schema-drift"),
+        coverageDrift: subjectsInState(input.reconciled.records, "coverage-drift"),
+        records: input.reconciled.records.length,
+      },
+      mappings: input.mappings,
+      budgetRemaining: this.#budget.remaining(),
+      recentActions: input.recentActions,
+      evidence: {
+        entries: entries.length,
+        supporting: entries.filter((entry) => entry.stance === "supporting").length,
+        refuting: entries.filter((entry) => entry.stance === "refuting").length,
+        neutral: entries.filter((entry) => entry.stance === "neutral").length,
+        ...(input.lastAssessment !== undefined
+          ? {
+              lastVerdict: input.lastAssessment.verdict,
+              // The analyzer's WHY, bounded. The verdict word alone left the
+              // planner guessing what to ask next; the reasoning already says.
+              lastVerdictReason: input.lastAssessment.reasoning.slice(0, 500),
+            }
+          : {}),
+        candidateEntities: input.candidateEntities,
+        lastReductionWarnings: this.#lastReductionWarnings,
+      },
+      unresolvedQuestions: input.mappingResult.unmappedConcepts.map(
+        (concept) => `${concept.concept}: ${concept.reason}`,
+      ),
+      rejectedConclusions: input.rejectedConclusions,
+      allowedNextActions: input.allowed,
+    }
+  }
+
+  #allowListInput(input: {
+    hypotheses: readonly HuntingHypothesis[]
+    mappings: readonly PlannerConceptMapping[]
+    candidateEntities: readonly CandidateEntity[]
+    evidenceAvailability: EvidenceAvailability
+    knowledgeAvailability: KnowledgeAvailability
+  }): AllowedActionInput {
+    return {
+      hypothesisCount: input.hypotheses.length,
+      openHypotheses: input.hypotheses.filter((hypothesis) => hypothesis.status === "open").length,
+      hasExecutableMapping: input.mappings.some((mapping) => mapping.executable),
+      hasLiveVerification: input.mappings.some((mapping) => mapping.verification === "verified"),
+      hasCandidateEntities: input.candidateEntities.length > 0,
+      hasEvidence: this.evidenceLedger.all().length > 0,
+      knowledgeAvailability: input.knowledgeAvailability,
+      evidenceAvailability: input.evidenceAvailability,
+      maxTelemetryVerifications: this.#budget.limit.maxTelemetryVerifications,
+      remaining: this.#budget.remaining(),
+    }
+  }
+
+  /**
+   * The window the mapping's sourcetype can actually answer over, if the
+   * estate-anchored one cannot reach it.
+   *
+   * Absent means "the normal estate anchor is fine": either the sourcetype has
+   * no reported last-seen, or its last event is inside the reach the planner
+   * asked for. That keeps the synthetic and live-in-the-present paths unchanged.
+   */
+  #mappingWindow(
+    mapping: TelemetryMapping,
+    profile: SplunkEnvironmentProfile,
+    timeRangeSeconds: number,
+  ): SearchWindow | undefined {
+    if (mapping.sourcetype === undefined) return undefined
+    const lastSeen = profile.sourcetypes.find(
+      (candidate) =>
+        candidate.index === mapping.index &&
+        candidate.name.toLowerCase() === mapping.sourcetype!.toLowerCase(),
+    )?.lastSeen
+    if (lastSeen === undefined) return undefined
+    const lastMs = Date.parse(lastSeen)
+    if (!Number.isFinite(lastMs)) return undefined
+
+    const estate = profile.estateWindow
+    const estateLatest = estate === undefined ? undefined : Date.parse(estate.latest)
+    const estateEarliest = estate === undefined ? undefined : Date.parse(estate.earliest)
+    // Inside the estate-anchored reach: the default window already includes
+    // this sourcetype, and shifting it would change every existing fixture.
+    if (
+      estateLatest !== undefined &&
+      Number.isFinite(estateLatest) &&
+      estateLatest - lastMs < timeRangeSeconds * 1000
+    ) {
+      return undefined
+    }
+
+    const latestMs =
+      estateLatest !== undefined && Number.isFinite(estateLatest)
+        ? Math.min(lastMs, estateLatest)
+        : lastMs
+    const earliestMs = Math.max(
+      latestMs - timeRangeSeconds * 1000,
+      estateEarliest !== undefined && Number.isFinite(estateEarliest)
+        ? estateEarliest
+        : Number.NEGATIVE_INFINITY,
+    )
+    if (!(earliestMs < latestMs)) return undefined
+    const resolved = trySearchWindow(
+      new Date(earliestMs).toISOString(),
+      new Date(latestMs).toISOString(),
+    )
+    return isRefusal(resolved) ? undefined : resolved
+  }
+
+  /** A window ending `offsetSeconds` before the estate's newest event, clamped to the estate. */
+  #offsetWindow(
+    profile: SplunkEnvironmentProfile,
+    timeRangeSeconds: number,
+    offsetSeconds: number,
+  ): SearchWindow | undefined {
+    const estate = profile.estateWindow
+    if (offsetSeconds <= 0 || estate === undefined) return undefined
+    const earliestBound = Date.parse(estate.earliest)
+    const latestMs = Date.parse(estate.latest) - offsetSeconds * 1000
+    // The hard ceiling applies here too: this window is explicit, so the
+    // optimizer will not clamp it and the guard would deny it instead.
+    const width = Math.min(timeRangeSeconds, MAX_SEARCH_WINDOW_SECONDS)
+    const earliestMs = Math.max(latestMs - width * 1000, earliestBound)
+    if (!Number.isFinite(latestMs) || !(earliestMs < latestMs)) return undefined
+    const resolved = trySearchWindow(new Date(earliestMs).toISOString(), new Date(latestMs).toISOString())
+    return isRefusal(resolved) ? undefined : resolved
+  }
+
+  #mappingResult(
+    hypothesis: HuntingHypothesis,
+    knowledge: EnterpriseKnowledge,
+    profile: SplunkEnvironmentProfile,
+    reconciled: ReconciledEnvironment,
+  ): TelemetryMappingResult {
+    return this.mapper.map(hypothesis, knowledge, profile, reconciled)
+  }
+
+  /**
+   * §9: the mapping as the PLANNER sees it.
+   *
+   * `executable` comes from the reconciliation record when one exists — §17 of
+   * TH6C makes the engine the single authority on whether a subject may be named
+   * in a query — and falls back to the mapper's own verdict only when
+   * reconciliation has nothing to say about that field.
+   */
+  #conceptMappings(
+    result: TelemetryMappingResult,
+    reconciled: ReconciledEnvironment,
+  ): readonly PlannerConceptMapping[] {
+    return result.mappings.map((mapping) => {
+      const firstField = Object.values(mapping.fieldMapping)[0]
+      const record = reconciled.fields.find((field) => field.name === firstField)
+      return {
+        concept: mapping.concept,
+        index: mapping.index,
+        ...(mapping.sourcetype !== undefined ? { sourcetype: mapping.sourcetype } : {}),
+        usableFields: Object.values(mapping.fieldMapping),
+        verification: mapping.verification,
+        executable: record?.executionAllowed ?? mapping.verification !== "absent",
+        notes: [
+          ...(mapping.disagreements ?? []).map((disagreement) => disagreement.reason),
+          ...(record !== undefined && !record.executionAllowed
+            ? [`not executable: ${record.state} (TH6C §11)`]
+            : []),
+        ],
+      }
+    })
+  }
+
+  // ── deterministic helpers ─────────────────────────────────────────────────
+
+  /**
+   * §29/§36: call the planner exactly once, with a timeout and a signal.
+   *
+   * `Promise.race` deliberately does NOT cancel the losing branch — a planner is
+   * responsible for honouring its own `AbortSignal`, which is why `nextAction`
+   * takes one. What the race guarantees is that the CONTROLLER is never blocked
+   * past its timeout, which is the property §36 needs to hold.
+   */
+  async #callPlanner(state: PlannerHuntState, signal: AbortSignal): Promise<PlannerOutcome> {
+    const started = Date.now()
+    if (signal.aborted) return { status: "cancelled", elapsedMs: 0 }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<PlannerOutcome>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          status: "timeout",
+          detail: `planner exceeded ${this.#plannerTimeoutMs}ms`,
+          elapsedMs: Date.now() - started,
+        })
+      }, this.#plannerTimeoutMs)
+    })
+    try {
+      const outcome = await Promise.race([this.#planner.nextAction(state, signal), timeout])
+      return { ...outcome, elapsedMs: outcome.elapsedMs > 0 ? outcome.elapsedMs : Date.now() - started }
+    } catch (error) {
+      // §29: an untyped throw is a provider failure, never a synthesised action.
+      return {
+        status: "provider-error",
+        detail: error instanceof Error ? error.message : String(error),
+        elapsedMs: Date.now() - started,
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  /**
+   * §11/§18 (TH6C): clamp a requested window to what the environment permits.
+   *
+   * The planner's number is an INPUT to this function, never its result. A
+   * planner that asks for 90 days against a 30-day bound gets 30 days, and the
+   * ledger records the window that actually ran.
+   */
+  #clampTimeRange(requested: number, reconciled: ReconciledEnvironment): number {
+    const bounds = [requested, this.#queryBudget.maxLookbackSeconds, this.#defaultLookbackSeconds]
+    if (reconciled.planningBoundSeconds !== undefined) bounds.push(reconciled.planningBoundSeconds)
+    return Math.max(60, Math.min(...bounds))
+  }
+
+  #reconcile(
+    knowledge: EnterpriseKnowledge,
+    profile: SplunkEnvironmentProfile,
+    knowledgeAvailability: KnowledgeAvailability,
+    evidenceAvailability: EvidenceAvailability,
+  ): ReconciledEnvironment {
+    // The engine is pure and writes nothing; the caller owns the write. This is
+    // that caller. Filing the drafts here is what makes the snapshot's
+    // `reconciliationRecordIds` non-empty — the ledger used to be appended to
+    // nowhere, so every outcome named zero records and `sources.reconciliation`
+    // claimed a reading that did not exist.
+    //
+    // Every reconcile in one run shares `snap-${snapshots.length}` deliberately:
+    // only ONE environment snapshot is written per run, at the end, and the
+    // intermediate reconciliations (after VERIFY_TELEMETRY) are observations
+    // that led to it. The second RUN gets a different id because the snapshot
+    // count has advanced.
+    const result = this.reconciliation.reconcile({
+      knowledge,
+      profile,
+      knowledgeAvailability,
+      evidenceAvailability,
+      snapshotId: `snap-${this.snapshots.length}`,
+    })
+    const snapshotId = result.environment.snapshotId
+    for (const draft of result.drafts) {
+      this.reconciliationLedger.record(snapshotId, draft)
+    }
+    this.#currentReconciledSnapshotId = snapshotId
+    return result.environment
+  }
+
+  /** §17/§1: a bounded retrieval, recorded whichever way it goes. */
+  async #retrieveFields(
+    hypothesisId: string,
+    subject: string,
+  ): Promise<{ value: readonly FieldKnowledge[]; recordId: string }> {
+    return this.#retrieve(
+      hypothesisId,
+      "fields",
+      { operation: "fields", subject },
+      () => this.#knowledge.lookupFields(subject),
+      (value) => value.length,
+      [],
+    )
+  }
+
+  async #retrieveDataModels(
+    hypothesisId: string,
+    subject: string,
+  ): Promise<{ value: readonly DataModelKnowledge[]; recordId: string }> {
+    return this.#retrieve(
+      hypothesisId,
+      "data-models",
+      { operation: "data-models", subject },
+      () => this.#knowledge.lookupDataModels(subject),
+      (value) => value.length,
+      [],
+    )
+  }
+
+  async #retrieve<T>(
+    hypothesisId: string,
+    operation: KnowledgeOperation,
+    request: KnowledgeRequest,
+    run: () => Promise<T>,
+    count: (value: T) => number,
+    fallback: T,
+  ): Promise<{ value: T; recordId: string }> {
+    try {
+      const value = await run()
+
+      // §24: name the cancellation BEFORE the knowledge availability is derived.
+      // A cancelled lookup recorded as `provider-error` would make a live plane
+      // look dead, and §22's whole point is that an outage and a gap are
+      // different findings. Throwing here means the run's outer handler — not
+      // this function's catch — decides what a cancellation is.
+      if (this.#signal.aborted) {
+        throw new HuntCancelledError(`the ${operation} lookup was cancelled after the provider was called (§24)`)
+      }
+
+      const found = count(value)
+      return {
+        value,
+        recordId: this.knowledgeLedger.record(
+          draft(
+            operation,
+            hypothesisId,
+            request,
+            found > 0 ? "success" : "not-found",
+            this.#knowledge.sourceId,
+            found,
+          ),
+        ),
+      }
+    } catch (error) {
+      // §24: an abort is not a provider fault. Re-thrown so it reaches the
+      // run's handler, which terminates the hunt as `cancelled` rather than
+      // recording a knowledge outage the environment never had.
+      if (error instanceof HuntCancelledError || isAbortError(error)) throw error
+
+      // §17 (TH6B): a knowledge FAILURE resolves to EMPTY and is recorded. It
+      // never becomes a negative finding — absence of knowledge is not evidence
+      // of absence.
+      return {
+        value: fallback,
+        recordId: this.knowledgeLedger.record(
+          draft(
+            operation,
+            hypothesisId,
+            request,
+            "provider-error",
+            this.#knowledge.sourceId,
+            0,
+            error instanceof Error ? error.message : String(error),
+          ),
+        ),
+      }
+    }
+  }
+
+  /**
+   * §1: load the knowledge plane, then derive availability from THE LEDGER.
+   *
+   * Deriving from records captured locally is the point: a provider that never
+   * sets `hypothesisId` looks perfectly healthy to a `forHypothesis` query, and
+   * reporting `available` for a dead plane is the exact defect this replaces.
+   * `not-found` counts as ANSWERED — a lookup that succeeded and found nothing
+   * has answered.
+   */
+  async #loadKnowledge(hypothesis: HuntingHypothesis): Promise<LoadedKnowledge> {
+    const concepts = hypothesis.requiredTelemetry
+    const recordIds: string[] = []
+
+    const telemetry = await this.#retrieve(
+      hypothesis.id,
+      "telemetry",
+      { operation: "telemetry", concepts },
+      () => this.#knowledge.lookupTelemetry(concepts),
+      (value) => value.indexes.length + value.sourcetypes.length,
+      { indexes: [], sourcetypes: [] },
+    )
+    recordIds.push(telemetry.recordId)
+    const guidelines = await this.#retrieve(
+      hypothesis.id,
+      "guidelines",
+      { operation: "guidelines" },
+      () => this.#knowledge.lookupSearchGuidelines(),
+      (value) => value.length,
+      [],
+    )
+    recordIds.push(guidelines.recordId)
+    const detections = await this.#retrieve(
+      hypothesis.id,
+      "detections",
+      { operation: "detections", concepts },
+      () => this.#knowledge.lookupExistingDetections(concepts),
+      (value) => value.length,
+      [],
+    )
+    recordIds.push(detections.recordId)
+
+    const telemetryValue = telemetry.value as unknown as {
+      indexes?: readonly EnterpriseKnowledge["indexes"][number][]
+      sourcetypes?: readonly EnterpriseKnowledge["sourcetypes"][number][]
+      fields?: readonly FieldKnowledge[]
+      dataModels?: readonly DataModelKnowledge[]
+    }
+    const availability = deriveAvailability(recordIds, this.knowledgeLedger)
+    const detectionsFailed = this.knowledgeLedger
+      .all()
+      .some((record) => record.id === detections.recordId && isFailure(record.status))
+
+    const knowledge: EnterpriseKnowledge = {
+      indexes: telemetryValue.indexes ?? [],
+      sourcetypes: telemetryValue.sourcetypes ?? [],
+      fields: telemetryValue.fields ?? [],
+      dataModels: telemetryValue.dataModels ?? [],
+      guidelines: guidelines.value as readonly SearchGuideline[],
+      existingDetections:
+        detections.value as unknown as EnterpriseKnowledge["existingDetections"],
+      sourceId: this.#knowledge.sourceId,
+      retrievedAt: this.#timestamp(),
+      availability,
+      ...(detectionsFailed ? { existingDetectionsUnavailable: true } : {}),
+    }
+    this.#currentKnowledge = knowledge
+
+    return {
+      knowledge,
+      availability,
+      recordIds,
+      factCount:
+        (telemetryValue.indexes?.length ?? 0) +
+        (telemetryValue.sourcetypes?.length ?? 0) +
+        (telemetryValue.fields?.length ?? 0) +
+        (telemetryValue.dataModels?.length ?? 0),
+    }
+  }
+
+  /**
+   * §17: profile the live environment.
+   *
+   * Every call is individually guarded, because availability is per-OPERATION,
+   * not per-plane: discovering indexes but failing to profile one sourcetype is
+   * `partial`, and a partial evidence plane still hunts.
+   */
+  async #profileEnvironment(
+    knowledge: EnterpriseKnowledge,
+  ): Promise<{ profile: SplunkEnvironmentProfile; availability: EvidenceAvailability }> {
+    // The initial profile and a later VERIFY_TELEMETRY action are distinct
+    // executions. The turn number makes their receipt keys stable on replay
+    // without incorrectly treating a deliberate re-profile as a duplicate.
+    const profileCycle = this.#budget.turnsUsed
+    const safely = async <T>(
+      request: ThreatHuntSearchRequest,
+      run: () => Promise<T>,
+      fallback: T,
+    ): Promise<{ value: T; ok: boolean }> => {
+      const authorization = await this.#authorizeSearch(request)
+      if (authorization.kind === "denied") return { value: fallback, ok: false }
+      try {
+        const value = await run()
+        this.#completeSearch(authorization, "completed")
+        return { value, ok: true }
+      } catch {
+        this.#completeSearch(authorization, "failed")
+        return { value: fallback, ok: false }
+      }
+    }
+
+    const indexes = await safely<readonly LiveIndex[]>(
+      {
+        runId: this.#currentHuntId,
+        stepId: `profile-${profileCycle}-indexes`,
+        operation: "metadata",
+        indexes: ["*"],
+        remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+        reason: "discover live Splunk indexes",
+      },
+      () => this.#splunk.discoverIndexes(),
+      [],
+    )
+    const sourcetypes = await safely<readonly LiveSourcetype[]>(
+      {
+        runId: this.#currentHuntId,
+        stepId: `profile-${profileCycle}-sourcetypes`,
+        operation: "metadata",
+        indexes: ["*"],
+        remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+        reason: "discover live Splunk sourcetypes",
+      },
+      () => this.#splunk.discoverSourcetypes(),
+      [],
+    )
+
+    // §24: profiling is the phase most likely to be mid-flight when an operator
+    // gives up — it is one discovery call per sourcetype against the search
+    // head. The checks are here rather than in `safely` because `safely` maps
+    // EVERY throw to `ok: false`, which is right for a provider fault and wrong
+    // for an abort: a cancelled profile swallowed as a failed one would report
+    // the environment as `unavailable` and drive §22's "we could not look"
+    // termination for what was really "we stopped looking".
+    if (this.#signal.aborted) {
+      throw new HuntCancelledError("the environment profile was cancelled during discovery (§24)")
+    }
+
+    const fields: FieldProfile[] = []
+    let fieldFailures = 0
+    for (const [profileIndex, sourcetype] of sourcetypes.value.entries()) {
+      // Not `continue`: a cancelled run must not keep profiling the remaining
+      // sourcetypes one discovery call at a time.
+      if (this.#signal.aborted) {
+        throw new HuntCancelledError("the environment profile was cancelled during field profiling (§24)")
+      }
+      const profiled = await safely<readonly FieldProfile[]>(
+        {
+          runId: this.#currentHuntId,
+          stepId: `profile-${profileCycle}-fields-${profileIndex}`,
+          operation: "metadata",
+          indexes: [sourcetype.index],
+          sourcetypes: [sourcetype.name],
+          remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+          reason: `profile fields for ${sourcetype.index}/${sourcetype.name}`,
+        },
+        () => this.#splunk.profileFields(sourcetype.name, sourcetype.index),
+        [],
+      )
+      if (!profiled.ok) fieldFailures += 1
+      fields.push(...profiled.value)
+    }
+
+    const availability: EvidenceAvailability =
+      !indexes.ok || !sourcetypes.ok ? "unavailable" : fieldFailures > 0 ? "partial" : "available"
+
+    const profile: SplunkEnvironmentProfile = {
+      indexes: indexes.value,
+      sourcetypes: sourcetypes.value,
+      fields,
+      dataModels: knowledge.dataModels,
+      // TW-01: the domain comes from the provider that read the extents — see
+      // `estateWindowField`. Without it every window in an autonomous hunt is
+      // anchored to wall-clock now.
+      ...estateWindowField(this.#splunk),
+      guidelines: knowledge.guidelines,
+      disagreements: [],
+      lastVerifiedAt: this.#timestamp(),
+    }
+    this.#currentProfile = profile
+    return { profile, availability }
+  }
+
+  async #authorizeSearch(
+    request: ThreatHuntSearchRequest,
+  ): Promise<ThreatHuntSearchAuthorization> {
+    if (this.#actionExecutor === undefined) {
+      return {
+        kind: "allowed",
+        requestDigest: "legacy-controller-path",
+        decision: { kind: "allow", reason: "no action executor configured" },
+        facts: {
+          toolName: "legacy-controller-path",
+          readOnly: request.operation !== "evidence",
+          resources: [],
+        },
+      }
+    }
+    return this.#actionExecutor.authorize(request)
+  }
+
+  #completeSearch(
+    authorization: Extract<ThreatHuntSearchAuthorization, { kind: "allowed" }>,
+    outcome: "completed" | "failed",
+  ): void {
+    this.#actionExecutor?.completeExecution?.(authorization.requestDigest, outcome)
+  }
+
+  /** §25/§26: the records the snapshot will reference, from this snapshot's shard. */
+  #fileReconciliations(
+    hypothesis: HuntingHypothesis,
+    snapshotId: string,
+  ): readonly string[] {
+    void hypothesis
+    return this.reconciliationLedger
+      .forSnapshot(snapshotId)
+      .map((record: ReconciliationRecord) => record.id)
+  }
+
+  #recordFailedCall(input: {
+    huntId: string
+    turn: number
+    allowed: readonly HuntActionType[]
+    relevance: string
+    outcome: PlannerOutcome
+  }): string {
+    return this.plannerLedger.record({
+      huntId: input.huntId,
+      plannerTurn: input.turn,
+      stateSnapshotId: this.#currentReconciledSnapshotId,
+      allowedActions: input.allowed,
+      allowListReason: input.relevance,
+      plannerCall: {
+        status: input.outcome.status,
+        elapsedMs: input.outcome.elapsedMs,
+        failure: failureDetail(input.outcome),
+      },
+      validation: { accepted: false, violations: [] },
+      execution: execution(
+        "not-executed",
+        `planner call did not return an action (${input.outcome.status})`,
+      ),
+      materialProgress: false,
+      progressDetail: "",
+      repetitionCount: 0,
+    })
+  }
+
+  /**
+   * Record a turn whose action was refused.
+   *
+   * `action` is the RAW decoded payload, not a `HuntAction`. That is not a
+   * widening for convenience — it is the correction of a type that lied. This
+   * method is called from two places, and only one of them has a validated
+   * action:
+   *
+   *   - shape validation failed, so by definition there is no `HuntAction`
+   *   - transition validation failed, so there IS one
+   *
+   * Declaring `HuntAction` let a raw payload pass through a type it never
+   * satisfied, and `actionFingerprint(action)` then crashed on a model response
+   * whose `concepts` was a string instead of an array — killing the process
+   * inside the very path that exists to contain a malformed payload. A ledger
+   * entry about a REFUSED action must be recordable for an action that is not
+   * yet an action; that is what makes the refusal reviewable at all.
+   */
+  #recordInvalid(input: {
+    huntId: string
+    turn: number
+    allowed: readonly HuntActionType[]
+    relevance: string
+    /** The decoded payload as it arrived. May not be a valid action. */
+    action: unknown
+    violations: readonly Violation[]
+    elapsedMs: number
+    streak: number
+    rejectedConclusion?: { conclusion: HuntConclusion; reason: string }
+  }): string {
+    // Read the two fields the ledger carries, defensively. A payload can be a
+    // string, an array, or an object missing both — and every one of those is
+    // reachable here, because this is where the model's output lands when it is
+    // not an action.
+    const record = isRecordValue(input.action) ? input.action : {}
+    const type = typeof record["type"] === "string" ? record["type"] : "(no type)"
+    const reason = typeof record["reason"] === "string" ? record["reason"] : ""
+    return this.plannerLedger.record({
+      huntId: input.huntId,
+      plannerTurn: input.turn,
+      stateSnapshotId: this.#currentReconciledSnapshotId,
+      allowedActions: input.allowed,
+      allowListReason: input.relevance,
+      plannerCall: { status: "ok", elapsedMs: input.elapsedMs },
+      chosenAction: {
+        type: type as HuntActionType,
+        reason,
+        fingerprint: actionFingerprint(input.action),
+      },
+      validation: {
+        accepted: false,
+        violations: input.violations,
+        ...(input.rejectedConclusion !== undefined
+          ? { rejectedConclusion: input.rejectedConclusion }
+          : {}),
+      },
+      execution: execution(
+        "refused",
+        `invalid action (${input.streak}/${this.#budget.limit.maxInvalidActions}): ${input.violations
+          .map((violation) => violation.code)
+          .join(", ")}`,
+      ),
+      materialProgress: false,
+      progressDetail: "",
+      repetitionCount: 0,
+    })
+  }
+
+  /** Set immediately before the loop, so failure records carry the real id. */
+  #currentReconciledSnapshotId = "snap-0"
+
+  #markTermination(recordId: string, reason: TerminationReason): void {
+    this.plannerLedger.setTerminationImpact(recordId, reason)
+  }
+
+  #supportingEvidence(hypothesisId: string): number {
+    return this.evidenceLedger
+      .forHypothesis(hypothesisId)
+      .filter((entry) => entry.stance === "supporting").length
+  }
+
+  #facts(
+    hypotheses: readonly HuntingHypothesis[],
+    candidateEntities: ReadonlyMap<string, CandidateEntity>,
+  ): Facts {
+    return {
+      hypothesisStatements: hypotheses.map(
+        (hypothesis) => `${hypothesis.id}:${hypothesis.status}:${hypothesis.statement}`,
+      ),
+      evidenceEntries: this.evidenceLedger.all().length,
+      candidateEntities: candidateEntities.size,
+      knowledgeFacts:
+        this.#currentKnowledge.fields.length +
+        this.#currentKnowledge.indexes.length +
+        this.#currentKnowledge.sourcetypes.length,
+    }
+  }
+
+  /**
+   * §21: settle the final status from evidence and availability.
+   *
+   * Runs on EVERY exit path, including the ones where the planner never
+   * concluded — a hunt that ran out of budget while its evidence supported the
+   * hypothesis should report `supported`, and a hunt that could not see the
+   * environment reports `inconclusive` however the evidence looked. Neither
+   * answer is the planner's to give.
+   */
+  #settleStatus(
+    hypotheses: HuntingHypothesis[],
+    transitions: HypothesisTransition[],
+    termination: TerminationReason,
+    context: {
+      evidenceAvailability: EvidenceAvailability
+      assessment?: HypothesisAssessment
+      settledConclusion?: HuntConclusion
+    },
+  ): "open" | "supported" | "refuted" | "inconclusive" | "insufficient-environment" {
+    const current = hypotheses[0]!
+    // §24: a cancelled run has no verdict, and the prologue's cancellation path
+    // has no readings either — it reports both planes `unavailable` because
+    // nobody asked them. Settling that as `insufficient-environment` would
+    // report an unreadable estate when what happened is that the operator
+    // stopped the hunt. `open` is the status the hypothesis actually has.
+    if (termination === "cancelled") return "open"
+    // §32: an explicit `insufficient-environment` conclusion outlives the status
+    // collapse. `HypothesisStatus` has no such member, so the hypothesis reads
+    // `inconclusive`; but the hunt's FINDING was about the environment, and that
+    // is the part an operator acts on.
+    if (context.settledConclusion === "insufficient-environment") return "insufficient-environment"
+    if (current.status !== "open") return current.status
+    if (termination === "environment-unavailable") return "insufficient-environment"
+    if (context.evidenceAvailability === "unavailable") return "insufficient-environment"
+
+    const verdict = context.assessment?.verdict
+    if (verdict === undefined || verdict === "needs-more-evidence") return "inconclusive"
+    const status: "supported" | "refuted" | "inconclusive" =
+      verdict === "supported" ? "supported" : verdict === "refuted" ? "refuted" : "inconclusive"
+
+    const index = hypotheses.indexOf(current)
+    try {
+      const result = transition(
+        current,
+        status,
+        "hunt-exit",
+        "deterministic settlement at loop exit (§21: the planner does not arbitrate environment truth)",
+        "derived",
+      )
+      hypotheses[index] = result.hypothesis
+      transitions.push(result.transition)
+    } catch {
+      // Already settled by another path; the recorded status stands.
+    }
+    return status
+  }
+
+  #timestamp(): string {
+    return this.#now().toISOString()
+  }
+}
+
+// ── internal shapes ─────────────────────────────────────────────────────────
+
+interface LoadedKnowledge {
+  knowledge: EnterpriseKnowledge
+  availability: KnowledgeAvailability
+  recordIds: readonly string[]
+  factCount: number
+}
+
+interface CandidateEntity {
+  id: string
+  field: string
+  value: string
+  count: number
+  /** §19: the entity's standing in its own field's distribution, when computed. */
+  standing?: ObservedEntity["standing"]
+}
+
+interface Facts {
+  hypothesisStatements: readonly string[]
+  evidenceEntries: number
+  candidateEntities: number
+  knowledgeFacts: number
+}
+
+interface AppliedAction {
+  summary: string
+  outcomeLine: string
+  execution: PlannerLedgerEntry["execution"]
+  fingerprint: string
+  hypothesisId?: string
+  assessment?: HypothesisAssessment
+}
+
+/**
+ * The mutable environment view a turn operates on.
+ *
+ * Passed explicitly rather than reached through `this` because `VERIFY_TELEMETRY`
+ * legitimately REPLACES the reconciled environment mid-hunt, and a field on the
+ * controller would make "which environment did this action see?" a question
+ * about when the read happened rather than about the turn. `resolve` is the one
+ * writer.
+ */
+interface ApplyContext {
+  action: HuntAction
+  hypotheses: HuntingHypothesis[]
+  transitions: HypothesisTransition[]
+  priorStatements: Map<string, string[]>
+  candidateEntities: Map<string, CandidateEntity>
+  knowledge: EnterpriseKnowledge
+  profile: SplunkEnvironmentProfile
+  reconciled: ReconciledEnvironment
+  lastAssessment: HypothesisAssessment | undefined
+  /**
+   * §32: the conclusion the planner actually chose, when it concluded.
+   *
+   * The hypothesis STATUS collapses `insufficient-environment` into
+   * `inconclusive` (`HypothesisStatus` has no such member, and this task does
+   * not widen the frozen TH6 hypothesis type), but the OUTCOME must not: the two
+   * conclusions are different findings, and the planner already had to pick
+   * between them. Recording the choice here is what lets the exit status report
+   * which one it was.
+   */
+  settledConclusion?: HuntConclusion
+  resolve: (next: {
+    knowledge: EnterpriseKnowledge
+    profile: SplunkEnvironmentProfile
+    reconciled: ReconciledEnvironment
+  }) => void
+}
+
+// ── module helpers ──────────────────────────────────────────────────────────
+
+/**
+ * Whether a decoded planner payload is an object at all.
+ *
+ * The controller reads two fields off a payload it has already REFUSED, so it
+ * cannot assume either exists: the payload may be a bare string, an array, or
+ * `null`. This is the narrowing those reads need, and it is deliberately local
+ * rather than imported — the validator's copy is private to its own trust
+ * boundary, and a shared guard would couple two files that must be able to
+ * change independently.
+ */
+function estateSpanSeconds(profile: SplunkEnvironmentProfile): number | undefined {
+  const estate = profile.estateWindow
+  if (estate === undefined) return undefined
+  const span = (Date.parse(estate.latest) - Date.parse(estate.earliest)) / 1000
+  return Number.isFinite(span) && span > 0 ? Math.round(span) : undefined
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function execution(
+  status: PlannerLedgerEntry["execution"]["status"],
+  detail: string,
+  causedQueryRecordIds: readonly string[] = [],
+  causedKnowledgeRecordIds: readonly string[] = [],
+  causedEvidenceEntryIds: readonly string[] = [],
+): PlannerLedgerEntry["execution"] {
+  return { status, detail, causedQueryRecordIds, causedEvidenceEntryIds, causedKnowledgeRecordIds }
+}
+
+function refused(fingerprint: string, hypothesisId: string, detail: string): AppliedAction {
+  return {
+    summary: detail,
+    outcomeLine: detail,
+    execution: execution("budget-refused", detail),
+    fingerprint,
+    hypothesisId,
+  }
+}
+
+function recent(
+  turn: number,
+  summary: string,
+  outcome: string,
+): PlannerHuntState["recentActions"][number] {
+  return { turn, type: "CONCLUDE_HUNT", summary, materialProgress: false, outcome }
+}
+
+function failureDetail(outcome: PlannerOutcome): string {
+  return "detail" in outcome ? outcome.detail : outcome.status
+}
+
+function draft(
+  operation: KnowledgeOperation,
+  hypothesisId: string,
+  request: KnowledgeRequest,
+  status: KnowledgeRetrievalDraft["status"],
+  provider: string,
+  factCount: number,
+  failureMessage?: string,
+): KnowledgeRetrievalDraft {
+  return {
+    hypothesisId,
+    operation,
+    provider,
+    request,
+    requestKey: requestKey(request),
+    status,
+    cacheHit: false,
+    factIds: [],
+    citations: [],
+    factCount,
+    ...(failureMessage !== undefined
+      ? { failure: { category: "provider-error", recoverable: true, message: failureMessage } }
+      : {}),
+  }
+}
+
+function isFailure(status: string): boolean {
+  return status === "provider-error" || status === "timeout" || status === "invalid"
+}
+
+/**
+ * §1: availability from the records THIS batch produced.
+ *
+ * The distinction that matters is `not-found` versus a failure: a lookup that
+ * SUCCEEDED and found nothing has answered, and only a transport failure or an
+ * unparseable response degrades the plane.
+ */
+function deriveAvailability(
+  recordIds: readonly string[],
+  ledger: KnowledgeLedger,
+): KnowledgeAvailability {
+  const records = ledger.all().filter((record) => recordIds.includes(record.id))
+  if (records.length === 0) return "available"
+  const required = records.filter(
+    (record) => record.operation === "telemetry" || record.operation === "detections",
+  )
+  if (required.some((record) => isFailure(record.status))) return "unavailable"
+  return records.some((record) => isFailure(record.status)) ? "partial" : "available"
+}
+
+function mergeKnowledge(
+  base: EnterpriseKnowledge,
+  fields: readonly FieldKnowledge[],
+  dataModels: readonly DataModelKnowledge[],
+): EnterpriseKnowledge {
+  const mergeBy = <T>(existing: readonly T[], incoming: readonly T[], key: (item: T) => string): T[] => {
+    const merged = new Map(existing.map((item) => [key(item), item]))
+    for (const item of incoming) merged.set(key(item), item)
+    return [...merged.values()]
+  }
+  return {
+    ...base,
+    fields: mergeBy(base.fields, fields, (field) => `${field.of}.${field.name}`),
+    dataModels: mergeBy(base.dataModels, dataModels, (model) => model.name),
+  }
+}
+
+function blankKnowledge(): EnterpriseKnowledge {
+  return {
+    indexes: [],
+    sourcetypes: [],
+    fields: [],
+    dataModels: [],
+    guidelines: [],
+    existingDetections: [],
+    sourceId: "",
+    retrievedAt: new Date().toISOString(),
+  }
+}
+
+function blankProfile(): SplunkEnvironmentProfile {
+  return {
+    indexes: [],
+    sourcetypes: [],
+    fields: [],
+    dataModels: [],
+    guidelines: [],
+    disagreements: [],
+    lastVerifiedAt: new Date().toISOString(),
+  }
+}
+
+function candidateFromRecord(record: QueryRecord): SPLCandidate {
+  return {
+    id: `spl-${record.intentId}`,
+    intentId: record.intentId,
+    spl: record.executedSPL ?? record.generatedSPL,
+    // TW-01: replayed from the record, not re-resolved. This path rebuilds a
+    // candidate purely so the detection builder can read the query it produced,
+    // and resolving a fresh window here would attach a DIFFERENT interval to a
+    // query that already ran — the record's own window is the only honest one.
+    window: record.window,
+    appliedGuidelines: [],
+    usesDataModel: false,
+    rationale: [],
+  }
+}
+
+function countState(records: readonly ReconciliationRecord[], state: string): number {
+  return records.filter((record) => record.state === state).length
+}
+
+function subjectsInState(records: readonly ReconciliationRecord[], state: string): string[] {
+  return records.filter((record) => record.state === state).map((record) => record.subject)
+}
+
+function conclusionToStatus(conclusion: HuntConclusion): "supported" | "refuted" | "inconclusive" {
+  switch (conclusion) {
+    case "supported":
+      return "supported"
+    case "refuted":
+      return "refuted"
+    case "inconclusive":
+    case "insufficient-environment":
+      return "inconclusive"
+  }
+}
+
+function stanceFor(verdict: HypothesisAssessment["verdict"]): EvidenceLedgerEntry["stance"] {
+  return verdict === "supported" ? "supporting" : verdict === "refuted" ? "refuting" : "neutral"
+}
+
+function firstSentence(text: string): string {
+  const trimmed = text.trim()
+  const stop = trimmed.indexOf(". ")
+  return stop === -1 ? trimmed : trimmed.slice(0, stop + 1)
+}
+
+function trim(actions: PlannerHuntState["recentActions"][number][]): void {
+  if (actions.length > 8) actions.shift()
+}
+
+/**
+ * §15: what counts as material change.
+ *
+ * The definition is deliberately NEGATIVE-first: a planner response is not
+ * progress, a repeat query returning the same rows is not progress, and a
+ * re-worded action is not progress. Only new facts are.
+ */
+function diffFacts(before: Facts, after: Facts): { material: boolean; detail: string } {
+  const changes: string[] = []
+  if (after.hypothesisStatements.join("|") !== before.hypothesisStatements.join("|")) {
+    changes.push("hypothesis state changed")
+  }
+  if (after.evidenceEntries > before.evidenceEntries) {
+    changes.push(`${after.evidenceEntries - before.evidenceEntries} new evidence entr(ies)`)
+  }
+  if (after.candidateEntities > before.candidateEntities) {
+    changes.push(`${after.candidateEntities - before.candidateEntities} new candidate entit(ies)`)
+  }
+  if (after.knowledgeFacts > before.knowledgeFacts) {
+    changes.push(`${after.knowledgeFacts - before.knowledgeFacts} new knowledge fact(s)`)
+  }
+  return { material: changes.length > 0, detail: changes.join("; ") }
+}
+
+export { MAX_PLANNER_STATE_BYTES } from "./planner-state.ts"

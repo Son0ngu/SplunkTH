@@ -24,7 +24,7 @@
 | G-E | **Biên an toàn bất khả xâm phạm** — không rule, không tool nào vượt được |
 | G-F | **Mở rộng được an toàn** — tool ngoài không tự chứng nhận mình vô hại |
 
-⭐ Liên hệ `GOALS.md`: G-A/G-D phục vụ **G2** (tất định) và **E16** (test ngoại tuyến); G-B phục vụ
+⭐ Liên hệ `GOALS.md`: G-A/G-D phục vụ **G2** (tất định) và **test ngoại tuyến**; G-B phục vụ
 **G3/G5** (minh bạch, quyền tường minh).
 
 ---
@@ -1172,3 +1172,125 @@ TrustedToolPermissionAdapter
 ⭐⭐ **Đây là ranh giới tin cậy, viết ra thành hợp đồng:** tool cung cấp **hành vi**; harness cung
 cấp **sự thật quyền**. Một tool không thể tự nâng quyền cho chính nó — kể cả tool do harness viết,
 vì sự thật đến từ adapter **tách rời** khỏi descriptor.
+
+---
+
+## 24. Tích hợp SOC Agent Hunt — runtime hiện hành
+
+> **Trạng thái:** implemented for the SOC Hunt MVP. Cơ chế `splunk-search` và `requiresApproval` đã có;
+> durable web approval, profile `soc-hunt` và cutover của `HuntController` đã
+> hoàn thành. Chi tiết triển khai ở `docs/SOC-HUNT-IMPLEMENTATION-PLAN.md`.
+
+### 24.1 Không thay đổi nguyên tắc mechanism/policy
+
+`PermissionEngine` không được biết run id, HTTP, UI, Splunk MCP, DeepSeek hoặc
+checkpoint. Tích hợp SOC thêm policy data, durable effect adapter và orchestration
+ở ngoài engine; không thêm nhánh `if (socHunt)` vào engine.
+
+```text
+ThreatHuntActionExecutor
+  → ToolRuntime.prepare
+  → PermissionCoordinator
+  → PermissionEngine
+       ├─ allow → ToolRuntime.executePrepared
+       ├─ deny  → audit + controller replan/stop
+       └─ ask   → ApprovalStore + checkpoint + SUSPENDED
+                    ↓ SOC decision
+                  prepare lại + verify digest
+                    ↓
+                  executePrepared | supersede
+```
+
+### 24.2 Profile `soc-hunt`
+
+Profile mới là dữ liệu. Ngữ nghĩa mục tiêu:
+
+| Resource facts | Decision |
+|---|---|
+| không có Splunk resource, read-only knowledge | ALLOW |
+| `splunk-search(metadata)` | ALLOW |
+| `splunk-search(aggregate)` trong plan scope đã duyệt | ALLOW |
+| `splunk-search(evidence)` | ASK |
+| aggregate ngoài scope hoặc mở rộng lookback/index | ASK |
+| forbidden SPL command / hard constraint failure | DENY |
+| filesystem/process capability | DENY trong hunt registry/profile |
+
+`operation` và risk được dẫn xuất từ `splunk-search` resource, không từ
+`toolName`. `requiresApproval` làm evidence rơi vào ASK dù là read-only; action
+executor so sánh index set với plan scope đã duyệt và tạo approval
+`scope-expansion` khi lệch. Cả hai nhánh đều có test precedence/digest riêng.
+
+### 24.3 Hai pha thực thi
+
+`ToolRuntime.executeAll()` tiếp tục giải quyết ASK bằng resolver cho terminal.
+Web dùng API hai pha hiện hành:
+
+```ts
+type PreparedToolExecution =
+  | { kind: "ready"; prepared: PreparedEvaluation; requestDigest: string }
+  | { kind: "denied"; result: ToolResultBlock }
+  | { kind: "approval-required"; prepared: PreparedEvaluation; requestDigest: string }
+
+interface ToolRuntime {
+  prepare(toolUse: ToolUseBlock, lookup: RegistryLookup): Promise<PreparedToolExecution>
+  executePrepared(
+    prepared: ReadyOrApprovalRequired,
+    context: ToolContext,
+    approval?: ToolApprovalGrant,
+  ): Promise<ToolResultBlock>
+}
+```
+
+Tên type có thể thay đổi khi code, nhưng các bất biến không thay đổi:
+
+- prepare không thực thi capability;
+- input dùng cho execute phải được validate/derive facts lại sau restart;
+- digest phải bao phủ input, facts, guarded SPL, scope và budget;
+- mismatch tạo approval mới, không “cố dùng” grant cũ;
+- hard constraint và DENY không thể được approval override;
+- compatibility wrapper của CLI vẫn bảo đảm mỗi executed `tool_use` có đúng một
+  `tool_result`.
+
+### 24.4 Approval artifact bền vững
+
+Approval permission không phải proposal review. Nó có `approvalId`, `runId`,
+`stepId`, `runRevision`, exact scope, exact guarded SPL nếu có, risk flags,
+budget, `requestDigest`, expiry và một quyết định bất biến gồm operator, thời gian,
+comment. Chỉ `ApprovalStore` được ghi artifact này.
+
+Không persist `AskDecision` trần rồi tự dựng lại nội dung UI từ state mới. UI phải
+review đúng snapshot mà digest đại diện. Secret và raw result không được nằm trong
+artifact.
+
+### 24.5 Thứ tự với QueryGuard
+
+Permission và QueryGuard là hai kiểm tra độc lập. Với query được compose trong
+tool, runtime phải có guarded SPL trước khi SOC duyệt exact evidence request:
+
+```text
+typed intent
+  → validate/compose
+  → QueryGuard allow/rewrite/deny
+  → derive final permission facts + risk from guarded SPL
+  → allow/ask/deny
+  → MCP execute
+```
+
+Nếu implementation cần permission sơ bộ trước compose để tránh công việc thừa,
+đó chỉ là preflight; quyết định cuối và approval digest vẫn phải dựa trên query
+sau rewrite. Guard `DENY` kết thúc trước approval.
+
+### 24.6 Audit ordering
+
+Đối với mọi Splunk execution, EventStore phải chứng minh được thứ tự:
+
+```text
+query.guarded
+permission.decided (và approval.requested/decided nếu ASK)
+query.started
+query.completed | query.failed
+analysis.updated
+```
+
+Source/integration test phải thất bại nếu MCP transport có caller mới không tạo
+permission và guard event tương ứng.

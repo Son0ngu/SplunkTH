@@ -1,0 +1,27 @@
+{
+  "name": "splunkth",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "description": "Evidence-grounded AI threat hunting for Splunk: constrained model planning, guarded live searches, durable proposals and human review.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.2.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "start": "node --env-file-if-exists=.env src/cli/main.ts",
+    "live:deepseek": "node --env-file-if-exists=.env scripts/live-deepseek-smoke.ts",
+    "test:live:model": "node --env-file-if-exists=.env --test scripts/model-planner-live.test.ts",
+    "live:splunk": "node --env-file-if-exists=.env scripts/live-splunk-smoke.ts",
+    "live:bots-supervised": "node --env-file-if-exists=.env scripts/live-bots-supervised.ts",
+    "mvp": "node --env-file-if-exists=.env scripts/frontend-server.ts",
+    "frontend": "node --env-file-if-exists=.env scripts/frontend-server.ts",
+    "build": "npm run typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

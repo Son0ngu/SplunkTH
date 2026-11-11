@@ -1,6 +1,6 @@
 # Ma trận kiểm thử quyền
 
-**65 ca.** Mọi ca có **hành vi mong đợi** tường minh. Chạy **hoàn toàn ngoại tuyến** (E16).
+**65 ca.** Mọi ca có **hành vi mong đợi** tường minh. Chạy **hoàn toàn ngoại tuyến**.
 
 ```
 Bối cảnh chung cho mọi ca:
@@ -133,7 +133,7 @@ sẽ ghi secret vào file cấu hình.
 | F5 | khớp rule ném | rule có `pathPattern` hỏng | **DENY** |
 | F6 | `tool.validateInput` ném | input sai kiểu | **DENY** |
 | F7 | ⭐ lỗi xảy ra **sau** khi một rule ALLOW đã khớp | rule ALLOW + `selectWinner` ném | **DENY** — lỗi **không bao giờ** ⇒ ALLOW |
-| F8 | `AbortSignal` đã abort | `signal.aborted == true` | **DENY** (hoặc ném `AbortError` — chốt ở E17) |
+| F8 | `AbortSignal` đã abort | `signal.aborted == true` | **DENY** (hoặc ném `AbortError`) |
 
 ⭐⭐ **F7 là ca bắt lỗi fail-open.** Bất kỳ đường mã nào biến lỗi thành ALLOW đều bị F7 phát hiện.
 
@@ -204,7 +204,7 @@ một bản mà không sửa bản kia.
 
 | # | luật |
 |---|---|
-| 1 | **Mọi ca chạy ngoại tuyến** — `FakeToolDescriptor`, `FakeFileSystem`. Không gọi mạng (E16) |
+| 1 | **Mọi ca chạy ngoại tuyến** — `FakeToolDescriptor`, `FakeFileSystem`. Không gọi mạng |
 | 2 | **B, C chạy với mảng rule bị hoán vị** — khẳng định kết quả không đổi (P7) |
 | 3 | **C chạy hai lần**: một lần qua profile, một lần với rule đã biên dịch — kết quả phải **giống hệt** (P8) |
 | 4 | ⭐ **Mọi ca DENY phải khẳng định `reason` khác rỗng** (P4) |

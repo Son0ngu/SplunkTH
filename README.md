@@ -1,169 +1,114 @@
 # SplunkTH
 
-**SplunkTH is an experimental AI harness for enterprise threat hunting and detection engineering.**
+SplunkTH is an AI agent that hunts threats on a live Splunk estate. You give it
+a threat description, not a query. A model plans the investigation one action at
+a time; deterministic code validates every action, enforces scope and budgets,
+runs guarded searches through Splunk MCP, and records an auditable verdict. A
+human approves the plan, any raw-evidence retrieval, and any detection it
+proposes.
 
-> ⚠️ **Status: design stage.** The generic harness is currently a **specification**, not an
-> implementation. No runtime code exists yet. Everything described below as *planned* is a design
-> goal, not a working feature.
+The runtime has no synthetic data path. Missing Splunk or model configuration is
+a setup error; missing estate knowledge is recorded as `unavailable`. Test
+doubles live under `tests/support/` and cannot be selected from the CLI, the
+REST API or the UI.
 
----
+## How a hunt runs
 
-## What this is
-
-SplunkTH is being built in two layers:
-
-1. **A provider-independent generic agent harness** — the agent loop, tool runtime, context
-   assembly, permissions, compaction, and session state. Nothing in this layer is specific to any
-   model vendor or to Splunk.
-2. **A Splunk-focused threat-hunting specialization** — the domain layer that turns a threat idea
-   into validated detections against real enterprise telemetry.
-
-The split is deliberate. The generic layer has to be correct and testable on its own; the
-specialization layer then plugs into it as tooling, context providers, and policy rather than as
-modifications to the loop.
-
----
-
-## Planned pipeline
-
-```
-Threat idea / PoC / CVE / TI
-        ↓
-  behavior extraction
-        ↓
-  enterprise knowledge lookup
-        ↓
-  telemetry discovery
-        ↓
-  query planning
-        ↓
-  SPL optimization
-        ↓
-  guarded Splunk execution
-        ↓
-  result reduction
-        ↓
-  evidence analysis
-        ↓
-  query refinement
-        ↺ (back to query planning)
-        ↓
-  detection rule generation
-        ↓
-  validation
+```mermaid
+flowchart LR
+  A[Threat brief] --> B[Model proposes a plan]
+  B --> C{SOC approves plan}
+  C --> D[Profile live telemetry]
+  D --> E[Sweep history<br/>rank entities]
+  E --> F[Drill into the outlier]
+  F --> G{SOC approves<br/>raw evidence}
+  G --> H[Analyzer verdict]
+  H --> I[Detection proposal]
+  I --> J{Human review}
 ```
 
-Each stage is planned work. The refinement loop is the part that distinguishes hunting from
-one-shot query generation: a hypothesis is iterated against what the telemetry actually contains.
+The agent finds its subject from the data: it ranks every entity against the
+median of its own population, drills into the one that stands out, and sweeps
+earlier time slices when the estate holds more history than one search window.
+Nothing in that loop names a dataset, a sourcetype or a tool signature. See
+[docs/DESIGN.md](docs/DESIGN.md).
 
----
+## Quick start
 
-## Planned architecture
+Requirements: Node.js 24.2+, a DeepSeek-compatible API key, a reachable Splunk
+MCP endpoint, and an explicit index allowlist.
 
-### Generic Harness Core
+```bash
+cp .env.example .env      # then fill in the values below
+npm install
+npm run typecheck && npm test
+npm run frontend          # http://127.0.0.1:4718/
+```
 
-Provider-independent. No Splunk knowledge, no vendor-specific request types outside the provider
-adapter.
+```dotenv
+DEEPSEEK_API_KEY=...
+SPLUNK_MCP_ENDPOINT=http://127.0.0.1:3008/mcp
+SPLUNK_MCP_INDEXES=your_index
+# historical or lab data whose "now" is not the wall clock:
+SPLUNK_MCP_ESTATE_WINDOW=2016-08-01T00:00:00Z,2016-08-29T05:59:00Z
+# your estate's reviewed knowledge pack (optional):
+SPLUNKTH_KNOWLEDGE_PACK=./my-estate-pack.json
+```
 
-| Component | Responsibility |
+If the MCP server listens only on the Splunk host's loopback, forward it first:
+
+```bash
+ssh -N -L 127.0.0.1:3008:127.0.0.1:3008 user@splunk-host
+```
+
+## Features
+
+| Area | What it does |
 |---|---|
-| `AgentLoop` | Turn state machine and transition decisions |
-| `Provider` | Model transport; the only vendor-aware component |
-| `SessionState` | Durable session identity and lifecycle |
-| `Transcript` | Append-only conversation record |
-| `ContextAssembler` | Builds the model-visible payload |
-| `ToolRegistry` | Tool registration and lazy discovery |
-| `ToolRuntime` | Validation, scheduling, execution, result shaping |
-| `PermissionEngine` | Deterministic policy evaluation |
-| `CompactionEngine` | Context reduction under a token budget |
-| `EventBus` | Decouples the loop from any UI |
+| Agent hunt | Threat brief → planned, approved, guarded investigation → verdict |
+| Outlier discovery | Ranks entities by ratio to the population median; no signatures needed |
+| Drill-down | Profiles one entity by a second dimension before touching raw events |
+| History sweep | Walks earlier time slices beyond the 7-day search ceiling |
+| Query guard | Bounded window, named index, row and raw-event caps on every search |
+| SOC decision queue | Plan, scope-expansion and raw-evidence approvals; immutable, revision-checked |
+| Evidence analysis | `supported` / `refuted` / `inconclusive` / `insufficient-environment` |
+| Detection proposal | Validated, backtested on a disjoint window, overlap-checked |
+| Human review | Approve, reject or return a proposal; decisions are immutable |
+| Hunting program | Executions, findings, gap register, metrics |
+| Baseline | One bounded behavioural profile of an index (exclusive-value outliers) |
+| Data plane | Live index, sourcetype and field discovery |
+| Knowledge packs | Per-estate reviewed layout as a JSON file |
+| Interactive agent | Coding-agent CLI with a permission engine and optional hunt tools |
 
-### Planned SplunkTH specialization
+Every feature, with the exact command, screen and API route, is in
+[docs/USAGE.md](docs/USAGE.md).
 
-All of the following are **planned work, not implemented.**
+## Documentation
 
-| Component | Planned responsibility |
+| Document | Contents |
 |---|---|
-| `ThreatInterpreter` | Parse a threat idea / PoC / CVE / TI report into testable behaviors |
-| `HuntPlanner` | Turn behaviors into a hunt plan and hypothesis set |
-| `EnterpriseKnowledgeProvider` | Serve curated knowledge about the environment |
-| `TelemetryProfiler` | Discover what data actually exists and how it is shaped |
-| `QueryPlanner` | Map behaviors onto candidate data sources |
-| `SPLOptimizer` | Rewrite SPL for cost and correctness |
-| `QueryGuard` | Enforce safety policy on every search before execution |
-| `SplunkAdapter` | Execute searches and normalize results |
-| `ResultReducer` | Reduce raw results before they reach the model |
-| `EvidenceAnalyzer` | Decide whether evidence confirms, refutes, or is inconclusive |
-| `DetectionBuilder` | Emit a candidate detection rule |
-| `DetectionValidator` | Test the rule against known-good and known-bad data |
+| [docs/USAGE.md](docs/USAGE.md) | Every feature and how to use it: UI, CLI, REST API, configuration |
+| [docs/DESIGN.md](docs/DESIGN.md) | Architecture, the hunt loop, trust boundaries, UI design system |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Known limits and where the project goes next |
+| [docs/FRONTEND.md](docs/FRONTEND.md) | UI contract |
+| [docs/README.md](docs/README.md) | Index of the detailed design records |
 
----
+## Safety boundaries
 
-## Knowledge Plane vs Evidence Plane
+- The model never writes or sees SPL. It names an action and semantic arguments.
+- Every search has a guard decision, an absolute window and a budget.
+- Raw evidence is capped, approved by a person, and reduced before the model sees it.
+- A failed or partial search never becomes a negative finding.
+- There is no publish, deploy, enable or schedule route anywhere.
+- The UI server binds to loopback, requires a per-run token, and redacts output.
 
-A central design separation. These two are **not** the same source of truth, and conflating them
-is the failure mode this architecture is built to avoid.
+## Tests
 
-| | **Knowledge Plane** | **Evidence Plane** |
-|---|---|---|
-| Content | human-curated enterprise knowledge | live Splunk data |
-| Examples | environment docs, data onboarding notes, known-good baselines, team conventions | actual field values, actual sourcetypes, actual event shapes |
-| Freshness | curated, changes slowly | changes continuously |
-| Integration | future NotebookLM / MCP integration | direct search execution |
-| Role | tells the agent **where and how** to search | confirms **what actually exists now** |
-
-**Design principle:**
-
-> Knowledge tells the agent **WHERE** and **HOW** to search.
-> Live Splunk evidence confirms **WHAT** actually exists **NOW**.
-
-The agent must never assume a field, index, or sourcetype exists because documentation says so.
-Documentation narrows the search space; a live query establishes ground truth.
-
-*Not implemented yet.*
-
----
-
-## Splunk safety principles
-
-Design goals for the future query layer — **not** current implementation claims:
-
-- **No unrestricted `index=*` searches by default.** Broad searches are a deliberate, explicit act.
-- **Prefer scoped indexes and sourcetypes.** Narrow first; widen only with justification.
-- **Prefer aggregation before raw-event retrieval.** Compute in Splunk, not in the model context.
-- **Prefer `tstats` when an appropriate accelerated data model exists.**
-- **Avoid `transaction` unless explicitly justified.** It is expensive and rarely necessary.
-- **Bound time ranges.** Every search has an explicit, bounded window.
-- **Bound returned rows.** No unbounded result sets.
-- **Reduce results before sending them to the model.** The model sees a reduction, not a dump.
-- **Distinguish hunting SPL from production alert SPL.** They have different cost, precision, and
-  lifecycle requirements; a hunt query is not automatically a detection.
-
----
-
-## Repository layout
-
-```
-design/         Independent harness design documents
+```bash
+npm test                    # deterministic; no network, no model, no Splunk
+npm run live:splunk         # opt-in: MCP adapter against a real estate
+npm run live:deepseek       # opt-in: model provider smoke test
+npm run live:bots-supervised  # opt-in: full supervised hunt through the REST API
 ```
 
-The design documents describe the generic harness layer: goals, architecture, message model,
-agent loop, provider contract, tool contract, and the permission subsystem.
-
----
-
-## Roadmap
-
-| Phase | Scope | Status |
-|---|---|---|
-| 0 | Generic harness design | in progress |
-| 1 | Generic harness implementation | not started |
-| 2 | Splunk specialization design | not started |
-| 3 | Splunk tooling and query layer | not started |
-| 4 | Threat hunting pipeline | not started |
-
----
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+Licensed under MIT.

@@ -181,7 +181,7 @@ interface RegisteredTool {
 ⭐⭐ **`registerLazy` được cài ngay từ MVP dù chưa dùng** — vì nó ảnh hưởng **hình dạng** của
 `ContextAssembler` (tool schema có thể đến muộn). Thêm sau sẽ là thay đổi phá vỡ.
 
-⭐ **Factory lỗi ⇒ tool bị ẩn, không sập registry.** Bất biến I-ranh giới-lỗi của E3.
+⭐ **Factory lỗi ⇒ tool bị ẩn, không sập registry.** Bất biến I-ranh giới-lỗi.
 
 ---
 
@@ -254,7 +254,7 @@ flowchart TB
 
 ### 7.1 Ghi chú thiết kế cho workflow reverse-engineering
 
-⭐⭐ **`Read` hỗ trợ khoảng byte** — không chỉ dòng. Đây là yêu cầu trực tiếp từ E2 §4: đọc nhị
+⭐⭐ **`Read` hỗ trợ khoảng byte** — không chỉ dòng. Đây là yêu cầu trực tiếp: đọc nhị
 phân từng phần là workflow chính.
 
 ⭐⭐ **`Grep` trả offset trong output.** Harness này trả **cả** dòng **và**

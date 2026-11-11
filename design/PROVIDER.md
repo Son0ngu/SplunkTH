@@ -30,8 +30,8 @@ interface ProviderCapabilities {
 }
 ```
 
-⭐⭐ **`capabilities` là dữ liệu, không phải hành vi.** `CompactionEngine` (E10) và
-`ContextAssembler` (E9) đọc nó để quyết định — chúng **không** hỏi adapter "làm được không".
+⭐⭐ **`capabilities` là dữ liệu, không phải hành vi.** `CompactionEngine` và
+`ContextAssembler` đọc nó để quyết định — chúng **không** hỏi adapter "làm được không".
 
 ⭐ **`countTokens` là tuỳ chọn** vì không phải provider nào cũng có endpoint đếm. Nếu `null`,
 dùng ước lượng cục bộ (xem §5).
@@ -215,7 +215,7 @@ interface TokenCount {
 | 2 | `chars / 4` cho văn bản Latin | ±20 % |
 | 3 | `bytes / 3` cho mã nguồn | ±25 % |
 
-⚠️ **`CompactionEngine` phải dùng biên an toàn** khi độ tin cậy là `approximate` — xem E10.
+⚠️ **`CompactionEngine` phải dùng biên an toàn** khi độ tin cậy là `approximate`.
 
 ---
 
@@ -225,7 +225,7 @@ interface TokenCount {
 class DeepSeekProvider implements Provider {
   id = "deepseek"
   capabilities = {
-    contextWindow: <từ cấu hình>,     // ⚠️ O3 của E2
+    contextWindow: <từ cấu hình>,     // ⚠️ O3
     maxOutputTokens: <từ cấu hình>,
     supportsThinking: true,
     supportsToolUse: true,
@@ -250,7 +250,7 @@ class DeepSeekProvider implements Provider {
 | 2 | `thinking` là trường `reasoning_content`, không phải khối | gộp `thinking_delta` thành trường |
 | 3 | `tool_calls` đến theo **chỉ số**, không theo id | ánh xạ chỉ số → `toolUseId` |
 | 4 | `system` là message đầu, không phải trường riêng | nối các `SystemInstruction` |
-| 5 | `stop_reason` dùng từ vựng khác | ánh xạ qua bảng E4 §6.2 |
+| 5 | `stop_reason` dùng từ vựng khác | ánh xạ qua bảng |
 | 6 | `usage` chỉ đến ở chunk cuối (hoặc chunk riêng) | phát `usage` khi thấy |
 | 7 | Cache không có API điều khiển | đặt `cacheHint: none` |
 
@@ -275,8 +275,8 @@ class FakeProvider implements Provider {
 }
 ```
 
-⭐ **`FakeProvider` là thành phần hạng nhất, không phải phụ kiện test.** E16 yêu cầu test lõi
-chạy **không cần mạng**. Xem E16 §3.
+⭐ **`FakeProvider` là thành phần hạng nhất, không phải phụ kiện test.** Test lõi phải
+chạy **không cần mạng**.
 
 ---
 
