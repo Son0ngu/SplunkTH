@@ -48,7 +48,7 @@ import {
   type EvidenceSearchResult,
   type SearchOutcome,
 } from "../../src/threat-hunting/splunk/splunk-provider.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeSplunkProvider } from "../support/fake-splunk-provider.ts"
 import { searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
 import { gapsInExecution } from "../../src/threat-hunting/program/gap-register.ts"
 import type { HuntExecution } from "../../src/threat-hunting/types/program.ts"

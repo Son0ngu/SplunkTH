@@ -30,14 +30,14 @@ import {
   SYNTHETIC_DOCUMENT_IDS,
   SYNTHETIC_NOTEBOOK_SERVER_ID,
   SyntheticNotebookTransport,
-} from "../../src/threat-hunting/knowledge/notebooklm/synthetic-notebook.ts"
+} from "../support/synthetic-notebook.ts"
 import { KnowledgeCache } from "../../src/threat-hunting/knowledge/notebooklm/cache.ts"
 import { classifyKnowledgeError, statusForCategory } from "../../src/threat-hunting/knowledge/notebooklm/errors.ts"
 import { KNOWLEDGE_CONFIDENCE_CEILING } from "../../src/threat-hunting/knowledge/notebooklm/parse.ts"
 import { requestKey } from "../../src/threat-hunting/knowledge/notebooklm/transport.ts"
 import { TRANSIENT_STATUSES } from "../../src/threat-hunting/knowledge/notebooklm/facts.ts"
-import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "../support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "../support/fake-splunk-provider.ts"
 import type { KnowledgeOperation } from "../../src/threat-hunting/knowledge/notebooklm/transport.ts"
 import { searchWindow } from "../../src/threat-hunting/planning/search-window.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"

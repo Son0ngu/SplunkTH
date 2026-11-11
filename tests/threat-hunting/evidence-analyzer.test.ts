@@ -144,3 +144,100 @@ describe("EvidenceAnalyzer — credential-access surface", () => {
     assert.match(assessment.reasoning, /host-b/)
   })
 })
+
+describe("EvidenceAnalyzer — proactive HTTP scanning", () => {
+  const webHypothesis = (): HuntingHypothesis => {
+    const base = hypothesis()
+    return {
+      ...base,
+      statement: "an external source is performing automated web reconnaissance",
+      requiredTelemetry: ["http request"],
+      behavior: {
+        ...base.behavior,
+        process: { createsProcess: false, commandLineRelevant: false, parentChildRelevant: false, notes: [] },
+        network: { makesNetworkConnection: true, contactsExternalEndpoint: true, downloadsPayload: false, notes: [] },
+        authentication: { involvesLogon: false, touchesCredentials: false, modifiesAccounts: false, notes: [] },
+        requiredTelemetryConcepts: ["http request"],
+      },
+    }
+  }
+
+  const webIntent: QueryIntent = {
+    ...INTENT,
+    purpose: "inspect HTTP evidence for the source-volume outlier",
+    concept: "http request",
+    sourcetypes: ["stream:http"],
+    requiredFields: ["c_ip", "request", "http_user_agent", "dest_ip", "site"],
+  }
+
+  const webMapping: TelemetryMappingResult = {
+    ...MAPPING,
+    mappings: [{
+      ...MAPPING.mappings[0]!,
+      concept: "http request",
+      sourcetype: "stream:http",
+      fieldMapping: {
+        source: "c_ip",
+        destination: "dest_ip",
+        request: "request",
+        user_agent: "http_user_agent",
+        site: "site",
+      },
+    }],
+  }
+
+  function httpEvidence(userAgent: string, requests: readonly string[]): ReducedEvidence {
+    return {
+      ...evidence(),
+      totalEvents: requests.length,
+      returnedRows: requests.length,
+      entities: [{ field: "c_ip", value: "40.80.148.42", count: requests.length }],
+      representativeSamples: requests.map((request) => ({
+        queryId: "query-http",
+        fields: {
+          c_ip: "40.80.148.42",
+          dest_ip: "192.168.250.70",
+          request,
+          http_user_agent: userAgent,
+          site: "imreallynotbatman.com",
+        },
+        selectedBecause: "raw event retained within the evidence budget",
+      })),
+      reduction: {
+        inputRows: requests.length,
+        outputTopValues: 0,
+        samplesKept: requests.length,
+        samplesDropped: 0,
+      },
+    }
+  }
+
+  test("supports scanning from one external source when raw HTTP evidence carries a scanner signature", () => {
+    const assessment = new EvidenceAnalyzer().analyze({
+      hypothesis: webHypothesis(),
+      intent: webIntent,
+      evidence: httpEvidence("Mozilla/5.0 (Acunetix Web Vulnerability Scanner)", [
+        "/", "/admin", "/wp-admin", "/xmlrpc.php", "/phpmyadmin", "/.git/config",
+      ]),
+      mapping: webMapping,
+    })
+
+    assert.equal(assessment.verdict, "supported", assessment.reasoning)
+    assert.match(assessment.reasoning, /scanner user-agent.*acunetix/i)
+    assert.match(assessment.reasoning, /40\.80\.148\.42/)
+    assert.match(assessment.reasoning, /source\(s\)/)
+  })
+
+  test("does not treat HTTP volume or URI breadth alone as proof of scanning", () => {
+    const assessment = new EvidenceAnalyzer().analyze({
+      hypothesis: webHypothesis(),
+      intent: webIntent,
+      evidence: httpEvidence("Mozilla/5.0 Chrome/120", [
+        "/", "/products", "/products/1", "/products/2", "/about", "/contact",
+      ]),
+      mapping: webMapping,
+    })
+
+    assert.notEqual(assessment.verdict, "supported", assessment.reasoning)
+  })
+})

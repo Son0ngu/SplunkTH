@@ -18,6 +18,16 @@
  * `process creation` is carried by `WinEventLog` (4688 events, with
  * `new_process_name` as the basename) and by `XmlWinEventLog` (Sysmon). The
  * mapper prefers whichever it can resolve; the live profile decides coverage.
+ *
+ * Credential access is deliberately NOT claimed. A live seven-day aggregate on
+ * the BOTSv1 estate exposed Sysmon event codes 1, 2, 3, 5, 6 and 7, but no
+ * Process Access event (event code 10); live field profiling also exposed none
+ * of its distinguishing fields (`TargetImage`, `SourceImage`, `GrantedAccess`,
+ * `CallTrace`). Process-creation fields can show `lsass.exe` starting; they
+ * cannot show another process opening LSASS. Treating those two observations as
+ * equivalent made the agent retrieve ordinary Windows events and report an
+ * ambiguous hunt instead of an honest
+ * telemetry gap.
  */
 
 import type { StaticKnowledgeConfig } from "./static-knowledge-provider.ts"
@@ -42,7 +52,7 @@ export const BOTSV1_KNOWLEDGE: StaticKnowledgeConfig = {
       name: "WinEventLog",
       index: "botsv1",
       description: "Windows Event Log (Security, System, Application); the channel is in `source`.",
-      coversConcepts: ["process creation", "authentication", "account modification", "credential access"],
+      coversConcepts: ["process creation", "authentication", "account modification"],
       provenance: provenance("sourcetype.WinEventLog", 0.9),
     },
     {
@@ -51,7 +61,6 @@ export const BOTSV1_KNOWLEDGE: StaticKnowledgeConfig = {
       description: "XML Windows Event Log (Sysmon); the channel is in `source`.",
       coversConcepts: [
         "process creation",
-        "credential access",
         "network connection",
       ],
       provenance: provenance("sourcetype.XmlWinEventLog", 0.85),
@@ -67,7 +76,7 @@ export const BOTSV1_KNOWLEDGE: StaticKnowledgeConfig = {
       name: "stream:http",
       index: "botsv1",
       description: "HTTP request records.",
-      coversConcepts: ["network connection", "payload download"],
+      coversConcepts: ["http request", "network connection", "payload download"],
       provenance: provenance("sourcetype.stream:http", 0.85),
     },
     {
@@ -108,6 +117,19 @@ export const BOTSV1_KNOWLEDGE: StaticKnowledgeConfig = {
     field("XmlWinEventLog", "DestinationIp", "string", 0.85),
     field("XmlWinEventLog", "SourceHostname", "string", 0.8),
     field("XmlWinEventLog", "SourceIp", "string", 0.85),
+
+    // HTTP request telemetry. These are the live-populated fields needed for a
+    // proactive web-reconnaissance hunt: who sent the request, which service it
+    // targeted, and what request shape/user agent it used. `status` is omitted
+    // from the reviewed mapping because the live BOTSv1 profile only populates
+    // it sparsely; a low-coverage field must not make the whole concept look
+    // capable of population-level grouping.
+    field("stream:http", "c_ip", "string", 0.9),
+    field("stream:http", "dest_ip", "string", 0.9),
+    field("stream:http", "request", "string", 0.9),
+    field("stream:http", "http_method", "string", 0.9),
+    field("stream:http", "http_user_agent", "string", 0.85),
+    field("stream:http", "site", "string", 0.85),
 
     // Suricata's extracted-file fields. `filename` is populated in samples even
     // where the coverage count is thin; the analyzer's file surface reads the

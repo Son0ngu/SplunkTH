@@ -92,7 +92,9 @@ const ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "objective",
     "concepts",
     "desiredTimeRangeSeconds",
+    "windowEndOffsetSeconds",
     "groupBy",
+    "candidateEntityIds",
   ],
   RUN_EVIDENCE_SEARCH: [
     "type",
@@ -103,6 +105,7 @@ const ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "objective",
     "candidateEntityIds",
     "desiredTimeRangeSeconds",
+    "windowEndOffsetSeconds",
     "maxSamplesRequested",
   ],
   REFINE_HYPOTHESIS: [
@@ -129,8 +132,41 @@ export function isKnownActionType(type: string): boolean {
   return Object.prototype.hasOwnProperty.call(ALLOWED_FIELDS, type)
 }
 
-/** §14: the fields this action type may carry, for the exact-key check. */
+/**
+ * The field list for one action type, exported so the PROMPT can state it.
+ *
+ * WHY THE PROMPT NEEDS THIS, AND WHY IT COMES FROM HERE
+ *
+ * The contract used to say "exactly the fields that action type defines" and
+ * then never define them, so a model had to infer the schema from prose. Running
+ * a live endpoint showed what that costs: the model returned `type`, `reason`,
+ * `expectedInformationGain` and `uncertainty` and invented the rest — once
+ * `concept` and `purpose` instead of `concepts` and `objective`, once nothing at
+ * all. Every payload was refused, correctly and unhelpfully.
+ *
+ * The schema is stated ONCE, here, because this is the table the decoder
+ * enforces. A second copy in the prompt would be a second thing to keep in
+ * agreement, and the failure mode of drift is the worst kind: the prompt
+ * advertises a field the decoder rejects. The direction that matters is
+ * preserved — the decoder remains authoritative, and the prompt reads it.
+ */
 export function allowedFieldsFor(type: string): readonly string[] {
+  return ALLOWED_FIELDS[type] ?? []
+}
+
+/** Every action type, in the order the prompt lists them. */
+export function actionTypes(): readonly string[] {
+  return Object.keys(ALLOWED_FIELDS)
+}
+
+/**
+ * §14: the fields this action type may carry, for the exact-key check.
+ *
+ * Same table as `allowedFieldsFor` above — one is the prompt's view and the
+ * other the decoder's, and they must never disagree, which is why both read
+ * `ALLOWED_FIELDS` rather than keeping a copy each.
+ */
+function fieldsForType(type: string): readonly string[] {
   return ALLOWED_FIELDS[type] ?? []
 }
 
@@ -304,7 +340,7 @@ export function decodeAction(
   // §14: REJECT unknown properties. `extra` is not a forbidden NAME, so
   // `findForbiddenField` above does not catch it — this is the check that does,
   // and it is the one place the validator is deliberately more permissive.
-  const allowed = allowedFieldsFor(type)
+  const allowed = fieldsForType(type)
   const unknown = Object.keys(value).filter((key) => !allowed.includes(key))
   if (unknown.length > 0) {
     return {

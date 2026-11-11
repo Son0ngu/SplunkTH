@@ -18,8 +18,8 @@ import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
 import { runDataAll, runDataCollect } from "../src/cli/data-collect.ts"
-import { FakeKnowledgeProvider } from "../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "./support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
 
 function collect(
   field: string,

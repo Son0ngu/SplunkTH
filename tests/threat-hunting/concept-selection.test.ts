@@ -191,6 +191,26 @@ describe("§29 — reordering the inputs does not change the selected concept", 
 // ── §29: the behaviour signal is what decides ──────────────────────────────
 
 describe("§29 — the behaviour's signal selects the concept", () => {
+  it("selects request telemetry over a generic network event for web reconnaissance", () => {
+    const webRecon = behaviour({
+      process: { createsProcess: false, commandLineRelevant: false, parentChildRelevant: false, notes: [] },
+      network: { makesNetworkConnection: true, contactsExternalEndpoint: true, downloadsPayload: false, notes: [] },
+      file: { createsFile: false, modifiesFile: false, writesThenExecutes: false, notes: [] },
+      requiredTelemetryConcepts: ["http request", "network connection"],
+    })
+
+    assert.equal(
+      selectedConcept(webRecon, [
+        mapping("network connection", { sourcetype: "XmlWinEventLog" }),
+        mapping("http request", {
+          sourcetype: "stream:http",
+          fieldMapping: { source: "c_ip", request: "request", user_agent: "http_user_agent" },
+        }),
+      ]),
+      "http request",
+    )
+  })
+
   it("`commandLineRelevant` picks the process concept over a file concept that sorts first", () => {
     const selection = selectConcept(behaviour(), [
       mapping("file creation", { fieldMapping: { file: "file_name" } }),

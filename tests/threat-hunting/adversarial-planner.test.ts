@@ -43,17 +43,17 @@ import { ModelHuntPlanner } from "../../src/threat-hunting/autonomy/model/model-
 import {
   ADVERSARIAL_PAYLOADS,
   FakePlannerTransport,
-} from "../../src/threat-hunting/autonomy/model/fake-planner-transport.ts"
+} from "../support/fake-planner-transport.ts"
 import { HuntController } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
 import { decodeAction } from "../../src/threat-hunting/autonomy/model/decode.ts"
-import { canonicalHuntScript } from "../../src/threat-hunting/autonomy/planner.ts"
+import { canonicalHuntScript } from "../support/scripted-planner.ts"
 // The AUTONOMY budget, not the query budget — the two are independent (§18) and
 // both are named `DEFAULT_HUNT_BUDGET` in their own modules. The controller's
 // `huntBudget` option is the one with `maxPlannerTurns`.
 import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/autonomy/budget.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
-import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "../support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "../support/fake-splunk-provider.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 
 const HYPOTHESIS_ID = "hypothesis-behavior-threat-1"

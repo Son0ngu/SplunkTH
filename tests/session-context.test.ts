@@ -13,7 +13,7 @@ import assert from "node:assert/strict"
 
 import { createTempWorkspace } from "./helpers/workspace.ts"
 import { SessionManager } from "../src/core/session.ts"
-import { FakeProvider } from "../src/providers/fake.ts"
+import { FakeProvider } from "./support/fake-provider.ts"
 import type { InternalMessage, SystemInstruction } from "../src/types/message.ts"
 
 const SYSTEM: readonly SystemInstruction[] = [

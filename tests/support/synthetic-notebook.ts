@@ -40,7 +40,7 @@ import type {
   KnowledgeOperation,
   KnowledgeRequest,
   NotebookKnowledgeTransport,
-} from "./transport.ts"
+} from "../../src/threat-hunting/knowledge/notebooklm/transport.ts"
 
 // ── the documents ──────────────────────────────────────────────────────────
 

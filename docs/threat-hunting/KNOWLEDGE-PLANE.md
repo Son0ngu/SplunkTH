@@ -4,8 +4,8 @@
 > it**. Never authoritative about what this enterprise actually has.
 
 Contract: `src/threat-hunting/knowledge/knowledge-provider.ts`
-Offline implementation: `src/threat-hunting/knowledge/fake-knowledge-provider.ts`
-Fixture it is backed by: `src/threat-hunting/splunk/synthetic-environment.ts`
+Offline implementation: `tests/support/fake-knowledge-provider.ts`
+Fixture it is backed by: `tests/support/synthetic-environment.ts`
 
 ---
 

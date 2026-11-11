@@ -14,9 +14,9 @@
  * unchanged.
  */
 
-import type { HuntAction, HuntConclusion } from "./actions.ts"
-import type { HuntPlanner, PlannerOutcome } from "./planner.ts"
-import type { PlannerHuntState } from "./planner-state.ts"
+import type { HuntAction, HuntConclusion } from "../../src/threat-hunting/autonomy/actions.ts"
+import type { HuntPlanner, PlannerOutcome } from "../../src/threat-hunting/autonomy/planner.ts"
+import type { PlannerHuntState } from "../../src/threat-hunting/autonomy/planner-state.ts"
 
 const LOOKBACK_SECONDS = 24 * 60 * 60
 

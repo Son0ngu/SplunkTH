@@ -30,7 +30,7 @@ distinction that matters is between *built* and *verified against a live server*
 | **Concrete transport** | `src/threat-hunting/splunk/mcp/splunk-mcp-client.ts` | **covered** | **NO** |
 | `SplunkMCPProvider` (live adapter) | `src/threat-hunting/splunk/splunk-mcp-provider.ts` | 40 contract | **NO** |
 | Hunt loop against the adapter | `tests/threat-hunting/live-adapter-integration.test.ts` | 29 | **NO** |
-| `FakeSplunkProvider` | `src/threat-hunting/splunk/fake-splunk-provider.ts` | used everywhere | n/a |
+| `FakeSplunkProvider` | `tests/support/fake-splunk-provider.ts` | used everywhere | n/a |
 | `QueryGuard` | `src/threat-hunting/planning/query-guard.ts` | covered | n/a — pure function |
 | `QueryBudget` / `GuardDecision` | `src/threat-hunting/types/query.ts` | covered | n/a — pure types |
 | `QueryRecord` / ledger shape | `src/threat-hunting/types/query.ts` | covered | n/a |

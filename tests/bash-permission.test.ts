@@ -49,6 +49,7 @@ test("a destructive Bash command is never ALLOWED by a read-only rule", async ()
       plan: "deny",
       "deny-prompts": "deny",
       trusted: "allow",
+      "soc-hunt": "ask",
     }
 
     for (const profile of PROFILE_NAMES) {

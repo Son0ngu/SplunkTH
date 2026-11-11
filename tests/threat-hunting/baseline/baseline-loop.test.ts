@@ -39,14 +39,14 @@ import { describe, it } from "node:test"
 import { EstateProfiler } from "../../../src/threat-hunting/baseline/estate-profiler.ts"
 import type { BaselineRequest, BaselineRun } from "../../../src/threat-hunting/baseline/types.ts"
 import { HuntProgram } from "../../../src/threat-hunting/program/hunt-program.ts"
-import { FakeSplunkProvider } from "../../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeSplunkProvider } from "../../support/fake-splunk-provider.ts"
 import {
   SYNTHETIC_FIELDS,
   SYNTHETIC_INDEXES,
   SYNTHETIC_ESTATE_WINDOW,
   SYNTHETIC_NOW,
   SYNTHETIC_SOURCETYPES,
-} from "../../../src/threat-hunting/splunk/synthetic-environment.ts"
+} from "../../support/synthetic-environment.ts"
 import type { QueryBudget } from "../../../src/threat-hunting/types/query.ts"
 import type { SplunkEnvironmentProfile } from "../../../src/threat-hunting/types/telemetry.ts"
 

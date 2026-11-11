@@ -235,11 +235,39 @@ export class SplOptimizer {
       // Dedupe because two roles can resolve to the same physical field.
       const projected = [...new Set(requiredFields)]
       const projection = projected.length > 0 ? ` | fields ${projected.join(" ")}` : ""
-      return `${head}${projection} | head ${this.#rawEventPreview}`
+
+      // Deduplicate on the request role (when the concept has one) before the
+      // sample cap: the newest N events of a flood are N copies of one URI,
+      // and breadth is what distinguishes reconnaissance. Verified live: this
+      // shape puts admin/injection paths inside a 10-row sample. A signature
+      // too rare to sample (0.02% of events) is NOT this query's job — the
+      // planner finds it with a drill-down aggregate narrowed to the entity.
+      const requestField = mapping.fieldMapping["request"]
+      const representative = requestField === undefined ? "" : ` | dedup ${requestField}`
+      return `${head}${projection}${representative} | head ${this.#rawEventPreview}`
     }
 
     const by = groupBy.length > 0 ? ` by ${groupBy.join(", ")}` : ""
-    return `${head} | stats count${by}`
+    // ORDER BY COUNT, DESCENDING, EXPLICITLY.
+    //
+    // `stats … by X` emits rows sorted by the GROUP-BY KEY, not by the count.
+    // On a real estate that is not a neutral detail: it means the single
+    // busiest source in the estate sits wherever its name happens to fall in
+    // the alphabet. A live BOTSv1 web-scanning hunt proved what that costs —
+    // the scanner was 21,029 requests against a median of 210, it sorted
+    // eighth, and every downstream reader (the reducer's top-N cap, the
+    // planner reading its candidate list) inherited that arbitrary order.
+    //
+    // The sort is in-search on purpose. Sorting in the reducer would only
+    // reorder rows that already survived the cap, so a busy entity outside the
+    // first N would still be invisible. In-SPL, `head` after `sort - count`
+    // keeps the real head of the distribution.
+    //
+    // This is presentation of the ANSWER, not a change to the QUESTION: the
+    // same rows, the same counts, in the order that makes the distribution
+    // legible. It applies to every concept, because every aggregate wants its
+    // heaviest group first.
+    return `${head} | stats count${by} | sort - count`
   }
 
   #tstatsSpl(

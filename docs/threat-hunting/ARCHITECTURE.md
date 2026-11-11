@@ -1,12 +1,20 @@
 # Threat hunting — architecture
 
-This is the Splunk threat-hunting specialization built on the generic harness
-core. It is a **separate vertical slice**, not a modification of the core: the
-core's trust boundary, provider abstraction and permission model are used
-unchanged, and no core file was edited to accommodate this domain.
+This is the Splunk threat-hunting specialization beside the generic harness
+core. The domain pipeline and its closed planner protocol are implemented, and
+the project has both deterministic fake providers for tests and live DeepSeek /
+Splunk MCP adapters for production runs.
 
-Everything here runs **offline**. There is no Splunk, no NotebookLM, no API key
-and no enterprise data anywhere in the repository or the test suite.
+The test suite remains offline and carries no enterprise credentials or data.
+Production behavior is live-only: missing Splunk MCP, index allowlist or model
+configuration is refused rather than replaced with a fixture.
+
+> **Integration status (2026-11-11).** The web path is now owned by
+> `HuntJobService` and durable Run/Event/Approval/Checkpoint stores. Accepted
+> controller searches pass through `ThreatHuntActionExecutor → ToolRuntime →
+> PermissionCoordinator`; raw evidence and scope expansion pause on an immutable,
+> digest-bound SOC decision. See `../SOC-HUNT-IMPLEMENTATION-PLAN.md` for the
+> implementation record and remaining hardening work.
 
 **Scope.** This document describes the **hypothesis-driven** hunt — the pipeline
 from a threat input to a `DetectionCandidate` — and the layers built around it:
@@ -14,6 +22,76 @@ reconciliation (TH6B/TH6C), the autonomous driver (TH7A–TH7D), the hunting
 program (PEAK-01) and the baseline engine (PEAK-02). PEAK's second hunt type
 does *not* run through the pipeline diagrammed below, and the Layers section
 says why.
+
+---
+
+## SOC-supervised runtime
+
+The domain pipeline below remains intact. The change is around it: durable job
+state above the controller and a shared permission/tool boundary below every
+accepted action.
+
+```mermaid
+flowchart LR
+    SOC["SOC analyst"] <--> UI["Hunts + Decision queue"]
+    UI <--> API["Loopback API"]
+    API --> JOB["HuntJobService"]
+    JOB <--> STORE["Run / Event / Approval / Checkpoint stores"]
+    JOB --> SESSION["SessionKernel"]
+    SESSION --> CTRL["HuntController\nclosed actions"]
+    CTRL <--> MODEL["DeepSeek planner adapter"]
+    CTRL --> EXEC["ThreatHuntActionExecutor"]
+    EXEC --> TOOLS["Typed threat-hunting tools"]
+    TOOLS --> PERM["ToolRuntime + PermissionCoordinator"]
+    PERM --> PIPE["QueryPlanner → Optimizer → QueryGuard"]
+    PIPE --> MCP["Splunk MCP"]
+```
+
+The model proposes intent. Deterministic code validates and composes. Permission
+policy decides whether authority is automatic, refused or requires SOC. The
+query guard judges the final SPL. Splunk MCP is the only live evidence transport.
+
+### Run lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> planning
+    planning --> awaiting_plan_approval
+    awaiting_plan_approval --> profiling: approve
+    awaiting_plan_approval --> planning: revise
+    awaiting_plan_approval --> denied: reject
+    profiling --> investigating
+    investigating --> awaiting_evidence_approval: raw evidence
+    awaiting_evidence_approval --> investigating: approve / deny and replan
+    investigating --> awaiting_scope_approval: index expansion
+    awaiting_scope_approval --> investigating: approve / deny and replan
+    investigating --> awaiting_soc_context: operational ambiguity
+    awaiting_soc_context --> investigating: context supplied
+    investigating --> concluding
+    concluding --> awaiting_proposal_review: candidate exists
+    concluding --> completed: no candidate
+    awaiting_proposal_review --> completed: review recorded separately
+```
+
+`awaiting_*` states are durable, normal states. Navigation or a disconnected
+HTTP response does not cancel a run. Only an explicit cancellation changes it
+to `cancelled`.
+
+### Human authority points
+
+| Operation | Default |
+|---|---|
+| knowledge, metadata and field profile | allow |
+| aggregate search within an approved plan scope | allow |
+| raw evidence search | ask SOC with exact guarded SPL |
+| scope expansion | ask SOC and supersede the old plan approval |
+| ambiguous operational assumption | request SOC context |
+| proposal accept/reject | separate immutable human review |
+| publish, deploy, schedule or enable | deny / capability absent |
+
+The approval is bound to a digest of validated input, derived permission facts,
+guarded SPL, scope and budget. A changed query cannot inherit an old approval.
 
 ---
 
@@ -54,11 +132,11 @@ analysis/    result-reducer · evidence-ledger · evidence-analyzer
   ↓
 detection/   overlap-analyzer · detection-builder
   ↓
-knowledge/   KnowledgeProvider + FakeKnowledgeProvider
-splunk/      SplunkProvider    + FakeSplunkProvider + synthetic-environment
-tools/       register-threat-hunting-tools   ← the ONLY model-facing surface
-             registered by cli/ behind --hunt (TOOLS-01); before that it had
-             no caller in src/ at all
+knowledge/   KnowledgeProvider + static/unavailable/test adapters
+splunk/      SplunkProvider + MCP/test adapters + synthetic environment
+tools/       register-threat-hunting-tools   ← typed generic CLI capabilities
+runtime/     action-executor · job-service · durable stores
+             mandatory authorization and lifecycle surface for SOC Agent Hunt
 ```
 
 The rule that makes the diagram mean something: **a layer may only call the
@@ -115,7 +193,9 @@ The two hunt types meet at exactly one edge:
 baseline run produces **context**; it becomes evidence only when someone states
 a hypothesis that could be refuted — which is the item's `hypothesisToTest`, and
 it is deliberately the *expected-explanation* one rather than *"this is bad"*.
-PEAK's third hunt type, Model-Assisted Threat Hunts, is **not** built.
+PEAK's third hunt type, Model-Assisted Threat Hunts, is implemented as the
+SOC-supervised `HuntJobService → HuntController → ThreatHuntActionExecutor`
+path documented above; it does not bypass the hypothesis-driven pipeline.
 
 ---
 
@@ -212,7 +292,7 @@ unchanged, so no guard evaluation happened on that path at all. The module also 
 **no test coverage** — nothing in `tests/` imported it — which is how the gap
 survived. Its own header asserted the property it lacked, and two comments sat
 directly above unguarded calls claiming the opposite
-([`register-threat-hunting-tools.ts:273`](../src/threat-hunting/tools/register-threat-hunting-tools.ts)
+([`register-threat-hunting-tools.ts:273`](../../src/threat-hunting/tools/register-threat-hunting-tools.ts)
 "there is no unguarded path even for costing"; `:389` "so the GUARD can see it").
 
 What still holds, and is why this was a defence-in-depth gap rather than an open
@@ -252,17 +332,16 @@ in which arbitrary SPL could be passed.
 
 §18's tool permissions are declared per tool — `splunkTool` emits a
 `splunk-search` resource whose `operation` is `metadata`, `aggregate` or
-`evidence` — and enforced by the core's permission engine through
-`requiresApproval`. **The word "unchanged" used to sit at the end of that
-sentence and was wrong**; the core needed one additive predicate, and PERM-01
-above is the record.
+`evidence`. The autonomous controller now represents those same operations with
+the internal typed authorization tool in `ThreatHuntActionExecutor`; both paths
+are enforced by the generic permission engine. `requiresApproval` makes raw
+evidence an `ASK`, and the web job service persists that request before resume.
 
-**The surface now has a caller.** Until TOOLS-01 it was implemented and tested
-and registered by nothing, so every property above was latent. `src/cli/`
-composes it (`threat-hunting-tools.ts`) and `main.ts` registers it behind
-`--hunt`, over `FakeSplunkProvider` — never over the MCP transport. The built-in
-coding-agent surface is unchanged when the flag is absent. See
-[BACKLOG.md](../BACKLOG.md) TOOLS-01.
+**The surface has a generic CLI caller.** `src/cli/threat-hunting-tools.ts`
+composes it and `main.ts` registers it behind `--hunt`. Live web Agent Hunt keeps
+the controller's safer closed action union, then crosses the same runtime/policy
+boundary through `ThreatHuntActionExecutor`. It never registers Bash, Write or
+Edit in the SOC Hunt session.
 
 ---
 
@@ -279,9 +358,14 @@ than silent.
 
 ## Status
 
-The pipeline itself — TH0–TH6C — is complete and offline-tested. The full suite
-is green and the synthetic end-to-end hunt produces a `DetectionCandidate` rather
-than a query.
+The pipeline itself — TH0–TH6C — is implemented and offline-tested. Live
+DeepSeek and Splunk MCP composition exists in `cli/hunt-run.ts`; test doubles
+remain isolated to injected test paths. Durable web runs, redacted query trace,
+plan/evidence/scope approvals, SOC context revision and crash-gap execution
+receipts exist. An uncertain `started`/`failed` receipt blocks automatic replay
+of the exact request digest. The complete supervised workflow passed its live
+BOTSv1 release gate on 2026-11-11; the redacted artifact is retained under
+`.splunkth/live-acceptance/2026-11-11T09-21-44-472Z/acceptance.json`.
 
 The layers around it are built too, and each has its own document:
 
@@ -299,11 +383,13 @@ by a deterministic reconciliation layer ([RECONCILIATION.md](RECONCILIATION.md))
 Each hunt freezes that layer's verdict into an immutable
 [environment snapshot](ENVIRONMENT-SNAPSHOT.md) at the moment it resolves.
 
-**The Splunk search path is live-verified against BOTSv1.** `discoverIndexes`,
-`discoverSourcetypes`, `runAggregateSearch` and the time contract have run
-against a real server; `profileFields`, `estimateSearch`, `runEvidenceSearch`,
-`lookupDetection`, transport `ping`, NotebookLM and the model planner have not.
-Every reconciliation so far has been between synthetic planes.
+**The supervised hunt path is live-verified against BOTSv1.** `discoverIndexes`,
+`discoverSourcetypes`, `profileFields`, `runAggregateSearch` and
+`runEvidenceSearch` have run through the guarded runtime against a real server,
+with a real DeepSeek planner and SOC approvals. `estimateSearch`,
+`lookupDetection`, transport `ping` and NotebookLM remain outside that live
+claim. The run also exercised live knowledge-vs-evidence reconciliation; the
+NotebookLM knowledge adapter itself remains unverified.
 
 **The `DetectionCandidate` is a candidate.** §22 is explicit that it is not
 production-ready, and its `status` field says so. It is not deployed to anything.

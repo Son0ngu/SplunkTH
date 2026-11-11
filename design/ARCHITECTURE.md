@@ -3,6 +3,12 @@
 **Luật bất biến:** *không thành phần nào được phụ thuộc trực tiếp vào kiểu request đặc thù
 DeepSeek — trừ adapter DeepSeek Provider.*
 
+> **Trạng thái tài liệu.** Phần 1–4 mô tả generic harness. Phần 5 mô tả đường
+> Agent Hunt đã cutover ngày 2026-11-11: API chỉ tạo/quyết định durable job;
+> `HuntController` gọi mọi thao tác Splunk qua `ThreatHuntActionExecutor →
+> ToolRuntime → PermissionCoordinator`. Runner adapter vẫn tái sử dụng pipeline
+> CLI để build proposal, nhưng route HTTP không sở hữu vòng đời controller.
+
 ---
 
 ## 1. Sơ đồ tổng thể
@@ -64,8 +70,8 @@ flowchart TB
 
 | | |
 |---|---|
-| **Trách nhiệm** | tạo/nạp/lưu phiên; sở hữu `SessionState` |
-| **State sở hữu** | `SessionState` |
+| **Trách nhiệm** | tạo/nạp/lưu phiên generic; sở hữu `SessionState` (lớp tương thích kế thừa `SessionKernel`) |
+| **State sở hữu** | `SessionKernel`; generic loop dùng tên tương thích `SessionState` |
 | **Input** | `sessionId?`, `workingDirectory`, `model`, cấu hình |
 | **Output** | `Session` handle |
 | **Phụ thuộc** | `Storage`, `Transcript`, `Provider` (để lấy năng lực) |
@@ -96,7 +102,7 @@ Lý do: chuỗi liên kết phục vụ rewind/grafting — tính năng **không
 |---|---|
 | **Trách nhiệm** | dựng `ProviderRequest` từ state + transcript |
 | **State sở hữu** | **không** — hàm thuần |
-| **Input** | `SessionState`, `Transcript`, `ToolRegistry`, `RuntimeState` |
+| **Input** | `SessionKernel`, `Transcript`, `ToolRegistry`, `RuntimeState` |
 | **Output** | `ProviderRequest` + `AssemblyReport` (cho `/context --dump`) |
 | **Phụ thuộc** | `ToolRegistry`, `CompactionEngine` (đọc) |
 | **Vòng đời** | REQUEST-LOCAL |
@@ -189,7 +195,7 @@ nhưng **kết quả luôn được ghép theo thứ tự `tool_use` gốc**.
 |---|---|
 | **Trách nhiệm** | phát hiện cần compact; sinh summary; thay context model-visible |
 | **State sở hữu** | `CompactionState` (hysteresis) |
-| **Input** | `Transcript`, `ProviderCapabilities`, `SessionState` |
+| **Input** | `Transcript`, `ProviderCapabilities`, `SessionKernel` |
 | **Output** | `CompactResult` |
 | **Phụ thuộc** | `Provider` (để gọi model tóm tắt), `Transcript` |
 | **Vòng đời** | SESSION-LIFETIME |
@@ -248,7 +254,138 @@ nhưng **kết quả luôn được ghép theo thứ tự `tool_use` gốc**.
 | I1 | Chỉ `DeepSeekProvider` biết kiểu DeepSeek | grep import trong CI |
 | I2 | Chỉ `SessionManager` ghi `Transcript` | kiểm tra quyền truy cập |
 | I3 | `AgentLoop` không gọi UI trực tiếp | chỉ `emit` |
-| I4 | Mọi quyết định quyền đều qua `PermissionEngine` | test: tool nguy hiểm không thể chạy thiếu quyết định |
+| I4 | Mọi capability có side effect hoặc đọc evidence đều qua `PermissionEngine` | architecture/source test + permission event trước execution |
 | I5 | `ContextAssembler` là hàm thuần | cùng input ⇒ cùng output |
 | I6 | Ghi đĩa là nguyên tử | test crash giữa chừng |
 | I7 | Không log khoá API | test quét log |
+
+---
+
+## 5. Kiến trúc hiện hành cho SOC Agent Hunt
+
+Generic `AgentLoop` và domain `HuntController` giải hai bài toán khác nhau:
+
+- `AgentLoop` quản lý hội thoại/provider tool calls;
+- `HuntController` giữ closed action vocabulary, budget và các điều kiện kết luận
+  dành riêng cho threat hunting.
+
+Không thay controller bằng một Bash agent. Thay vào đó, tách phần session dùng
+chung thành `SessionKernel`, rồi bắt mọi action đã được controller chấp nhận đi
+qua `ToolRuntime` và permission boundary.
+
+```mermaid
+flowchart TB
+    subgraph Interaction["Interaction boundary"]
+        CLI["CLI"]
+        WEB["Web UI"]
+        API["Loopback API"]
+    end
+
+    subgraph Durable["Durable orchestration"]
+        JOB["HuntJobService"]
+        RUN["RunStore"]
+        EVT["EventStore"]
+        APR["ApprovalStore"]
+        CKP["CheckpointStore"]
+    end
+
+    subgraph Shared["Generic harness primitives"]
+        SK["SessionKernel"]
+        TR["Transcript"]
+        REG["ToolRegistry"]
+        RT["ToolRuntime"]
+        PC["PermissionCoordinator"]
+        PE["PermissionEngine"]
+    end
+
+    subgraph Domain["Threat-hunting domain"]
+        HC["HuntController"]
+        AX["ThreatHuntActionExecutor"]
+        QP["QueryPlanner"]
+        QG["QueryGuard"]
+        SP["SplunkProvider / MCP"]
+        MP["ModelHuntPlanner"]
+    end
+
+    CLI --> JOB
+    WEB <--> API
+    API --> JOB
+    JOB <--> RUN
+    JOB <--> EVT
+    JOB <--> APR
+    JOB <--> CKP
+    JOB --> HC
+    JOB --> AX
+    AX --> SK
+    SK --> TR
+    SK --> REG
+    HC <--> MP
+    HC --> QP
+    QP --> QG
+    QG --> AX
+    AX --> RT
+    RT --> REG
+    RT --> PC
+    PC --> PE
+    AX -->|authorized| HC
+    HC --> SP
+```
+
+### 5.1 Luồng authority
+
+```text
+planner intent
+  → action validation
+  → query composition + QueryGuard
+  → typed authorization tool
+  → validate exact guarded input + derive trusted facts
+  → hard constraints
+  → permission allow | ask | deny
+  → approval digest over guarded request (nếu ask)
+  → Splunk MCP execution
+  → reduced evidence + audit event
+```
+
+Hai cổng độc lập đều bắt buộc:
+
+1. Permission trả lời **SOC có cấp authority này không?**
+2. QueryGuard trả lời **SPL cụ thể này có nằm trong biên kỹ thuật không?**
+
+Approval không thể override `DENY` của hard constraint/guard. QueryGuard cũng
+không được tự động cấp authority mà SOC chưa duyệt.
+
+### 5.2 Quan hệ phụ thuộc mới
+
+`HuntJobService` là composition root cho một run và được phép biết store,
+`SessionKernel` và `HuntController`. Web API chỉ biết service contract. Domain
+controller không biết HTTP, DOM hay đường dẫn artifact. Store không biết model
+hoặc Splunk. `PermissionEngine` tiếp tục là hàm thuần.
+
+### 5.3 Tool profile đóng
+
+Registry của SOC Hunt chỉ chứa các tool threat-hunting có kiểu. Các tool generic
+`Bash`, `Write` và `Edit` vẫn tồn tại cho CLI nhưng không được đăng ký vào profile
+này. “Dùng lại core” không được hiểu thành “mở toàn bộ capability”.
+
+### 5.4 Durable suspension
+
+Web approval không dùng `ApprovalResolver` trong RAM làm nguồn sự thật.
+`ToolRuntime` có API hai pha `prepare → executePrepared`; nhánh `ask` persist
+approval + checkpoint trước khi worker chờ. Promise chỉ là wake-up tối ưu trong
+tiến trình hiện tại: shutdown bỏ waiter nhưng giữ nguyên durable state; sau
+restart, runtime prepare lại và chỉ thực thi khi digest của validated input,
+facts, guarded SPL, scope và budget vẫn khớp quyết định của SOC.
+
+### 5.5 Execution receipt và crash gap
+
+Mỗi Splunk operation có digest chính tắc gồm operation, scope, step, indexes,
+sourcetypes, guarded SPL và budget. `ThreatHuntActionExecutor` gọi callback ghi
+receipt `started` **đồng bộ trước khi** trả authority cho controller gọi transport;
+controller đổi receipt thành `completed` hoặc `failed` ngay khi transport settle.
+
+Nếu tiến trình chết sau khi query đã được gửi nhưng trước completion checkpoint,
+receipt vẫn là `started`. Recovery không tự phát lại exact digest đó; run kết luận
+outcome bất định để SOC xem trace và chủ động mở một hunt/revision mới. Receipt
+`completed` có thể được replay khi dựng lại deterministic controller state vì
+completion checkpoint đã xác nhận transport đã settle. Đây là at-most-once tại
+khe crash nguy hiểm, không tuyên bố Splunk MCP có transaction exactly-once.

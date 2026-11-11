@@ -19,10 +19,10 @@ that matters most — **what has not been verified**.
 | Driven through the real hunt loop | **Yes** — 29 tests, no network |
 | **Concrete transport implemented** (LIVE-01 Phase D) | **Yes** — see §11 |
 | **Transport tested over an injected `fetch`** | **Yes** — 103 tests, no network |
-| **Verified against a live Splunk server** | **PARTLY — the search path, against BOTSv1.** `discoverIndexes`, `discoverSourcetypes` and `runAggregateSearch`, plus the whole time contract, run green via `scripts/live-splunk-smoke.ts` (§11). `profileFields`, `estimateSearch`, `runEvidenceSearch` and `lookupDetection` are **not** yet verified live |
+| **Verified against a live Splunk server** | **Yes for the supervised hunt surface, against BOTSv1.** `discoverIndexes`, `discoverSourcetypes`, `profileFields`, `runAggregateSearch` and `runEvidenceSearch`, plus the time contract, have run live. `estimateSearch`, `lookupDetection` and transport `ping` remain outside this claim. |
 
-**The search path is now live-verified; the rest is not, and the distinction is
-kept.** `scripts/live-splunk-smoke.ts` is opt-in (it prints `SKIPPED` and exits 0
+**The supervised hunt search path is live-verified; the remaining methods are
+named rather than implied.** `scripts/live-splunk-smoke.ts` is opt-in (it prints `SKIPPED` and exits 0
 when `SPLUNK_MCP_ENDPOINT` is unset, because a lab that is not running is not a
 test failure) and it passed every check against a live BOTSv1 estate: the extent
 survives `list_indexes` → `discoverIndexes`, `discoverSourcetypes("botsv1")`
@@ -41,7 +41,9 @@ split. Every response in every *test* is scripted or served by an injected
 `fetch`, so the tests show the adapter is **correct against a described MCP
 server**; `scripts/live-splunk-smoke.ts` is what observed a real one, and it
 covers discovery, aggregates and the time contract only. §24's smoke test remains
-skipped by default.
+skipped by default. On 2026-11-11, `scripts/live-bots-supervised.ts` additionally
+drove the production browser API with a real DeepSeek planner through field
+profiling, three aggregate searches and three approval-gated evidence searches.
 
 The last two rows were added by LIVE-01 Phase D. They change what "described"
 means — see §11 — but they do not move the last row, which is the one that

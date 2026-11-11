@@ -2,7 +2,7 @@
  * Writing a `DetectionProposal` to disk — the ONE place the artifact is written.
  *
  * `buildProposal` is the only constructor of a proposal; this is the only writer,
- * so `scripts/review-demo.ts` and `--hunt-run` emit the same document shape by
+ * so every CLI/API producer emits the same document shape by
  * construction rather than by two `JSON.stringify` calls that happen to agree
  * today. The directory is created if needed, because a caller naming
  * `out/proposal.json` has stated where the document belongs and a missing

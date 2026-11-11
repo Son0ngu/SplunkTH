@@ -1,7 +1,8 @@
 /**
  * `SessionManager` — design/ARCHITECTURE.md §2.2.
  *
- * Owns `SessionState` and is the only writer of the `Transcript` (invariant I2).
+ * Owns the generic `SessionState` compatibility wrapper over `SessionKernel`
+ * and is the only writer of the `Transcript` (invariant I2).
  * `AgentLoop` emits events; this class commits them. The commit boundary is here
  * because a turn that ends in ERROR must not leave half-written state behind.
  */
@@ -46,8 +47,13 @@ export interface SessionConfig {
   ruleStore?: RuleStore
 }
 
-/** Mutable session state. `SessionManager` is its only owner. */
-export class SessionState {
+/**
+ * Provider-independent session primitives shared by the generic AgentLoop and
+ * domain runtimes such as SOC Hunt. It owns no provider call and starts no
+ * loop; callers choose the orchestration while reusing one registry, transcript
+ * and permission state.
+ */
+export class SessionKernel {
   readonly sessionId: string
   readonly model: string
   readonly workingDirectory: string
@@ -108,6 +114,9 @@ export class SessionState {
     }
   }
 }
+
+/** Backwards-compatible generic-session state name. */
+export class SessionState extends SessionKernel {}
 
 export interface RunSessionOptions {
   signal: AbortSignal

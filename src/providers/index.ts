@@ -9,7 +9,6 @@
  * produces a message that names the VARIABLE rather than the value.
  */
 
-import { FakeProvider } from "./fake.ts"
 import { DeepSeekProvider, deepSeekOptionsFromEnv } from "./deepseek.ts"
 import type { Provider } from "../types/provider.ts"
 
@@ -44,18 +43,9 @@ export function createProvider(options: CreateProviderOptions): Provider {
       return new DeepSeekProvider(merged)
     }
 
-    case "fake": {
-      // Exposed so `--provider fake` works for a smoke test with no network.
-      // The script echoes, which is enough to prove the loop is wired up.
-      return new FakeProvider({
-        script: [{ kind: "text", text: "fake provider: no script was supplied" }],
-      })
-    }
-
     default:
-      throw new Error(`unknown provider "${options.id}" (expected "deepseek" or "fake")`)
+      throw new Error(`unknown provider "${options.id}" (expected "deepseek")`)
   }
 }
 
 export { DeepSeekProvider } from "./deepseek.ts"
-export { FakeProvider } from "./fake.ts"

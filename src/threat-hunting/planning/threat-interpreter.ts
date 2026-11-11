@@ -43,6 +43,7 @@ import { userFact } from "../types/provenance.ts"
 const CONCEPT = {
   processCreation: "process creation",
   networkConnection: "network connection",
+  httpRequest: "http request",
   payloadDownload: "payload download",
   fileCreation: "file creation",
   authentication: "authentication",
@@ -81,7 +82,16 @@ const SIGNALS: readonly Signal[] = [
   // ── network ──────────────────────────────────────────────────────────────
   { pattern: /\bdownload(s|ed|ing)?\b/, concept: CONCEPT.payloadDownload, surface: "network", evidence: "describes a download" },
   { pattern: /\bc2\b|\bcommand[- ]and[- ]control\b|\bcommand[- ]and[- ]control server\b/, concept: CONCEPT.networkConnection, surface: "network", evidence: "names a C2 channel" },
-  { pattern: /\bhttp(s)?\b|\burl\b|\bweb request\b/, concept: CONCEPT.networkConnection, surface: "network", evidence: "describes web communication" },
+  // HTTP request telemetry is not interchangeable with a generic network
+  // connection.  Keeping this as its own concept prevents an inbound web hunt
+  // from being mapped to endpoint/Sysmon connection events merely because both
+  // contain an IP address.
+  {
+    pattern: /\bhttp(s)?\b|\burls?\b|\bweb (?:requests?|applications?|traffic|telemetry|servers?|sites?)\b|\buris?\b|\buser[- ]agents?\b/,
+    concept: CONCEPT.httpRequest,
+    surface: "network",
+    evidence: "describes HTTP request activity",
+  },
   { pattern: /\bexfiltrat(e|ion|es)\b/, concept: CONCEPT.networkConnection, surface: "network", evidence: "describes exfiltration" },
   { pattern: /\bbeacon(s|ing)?\b/, concept: CONCEPT.networkConnection, surface: "network", evidence: "describes beaconing" },
   { pattern: /\bdns\b|\bdomain\b/, concept: CONCEPT.networkConnection, surface: "network", evidence: "refers to name resolution" },
@@ -185,6 +195,9 @@ export class ThreatInterpreter {
     const connects = matched.some(
       (signal) => signal.surface === "network" && signal.concept === CONCEPT.networkConnection,
     )
+    const requests = matched.some(
+      (signal) => signal.surface === "network" && signal.concept === CONCEPT.httpRequest,
+    )
     const downloads = matched.some(
       (signal) => signal.surface === "network" && signal.concept === CONCEPT.payloadDownload,
     )
@@ -195,8 +208,8 @@ export class ThreatInterpreter {
       )
     }
     return {
-      makesNetworkConnection: connects || downloads,
-      contactsExternalEndpoint: connects || downloads,
+      makesNetworkConnection: connects || requests || downloads,
+      contactsExternalEndpoint: connects || requests || downloads,
       downloadsPayload: downloads,
       notes,
     }
@@ -274,6 +287,7 @@ export class ThreatInterpreter {
     const descriptions: Record<string, string> = {
       [CONCEPT.processCreation]: "Execute a process",
       [CONCEPT.networkConnection]: "Establish a network connection",
+      [CONCEPT.httpRequest]: "Send requests to a web application",
       [CONCEPT.payloadDownload]: "Retrieve a payload over the network",
       [CONCEPT.fileCreation]: "Create or modify a file",
       [CONCEPT.authentication]: "Authenticate or attempt authentication",

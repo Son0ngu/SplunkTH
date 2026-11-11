@@ -345,6 +345,14 @@ export function validateAction(raw: unknown): ValidationResult {
         }
       }
       validateTimeRange(raw["desiredTimeRangeSeconds"], violations)
+      validateWindowOffset(raw["windowEndOffsetSeconds"], violations)
+      if (raw["candidateEntityIds"] !== undefined && asStringArray(raw["candidateEntityIds"]) === undefined) {
+        violations.push({
+          code: "wrong-field-type",
+          field: "candidateEntityIds",
+          message: "`candidateEntityIds`, when present, must be an array of strings.",
+        })
+      }
       break
     }
 
@@ -362,6 +370,7 @@ export function validateAction(raw: unknown): ValidationResult {
         })
       }
       validateTimeRange(raw["desiredTimeRangeSeconds"], violations)
+      validateWindowOffset(raw["windowEndOffsetSeconds"], violations)
       const samples = raw["maxSamplesRequested"]
       if (typeof samples !== "number" || !Number.isFinite(samples) || samples < 1) {
         violations.push({
@@ -454,6 +463,17 @@ function requireObjective(raw: Record<string, unknown>, violations: Violation[])
       code: "missing-field",
       field: "objective",
       message: "this action must state what it is trying to establish, in one sentence.",
+    })
+  }
+}
+
+function validateWindowOffset(value: unknown, violations: Violation[]): void {
+  if (value === undefined) return
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    violations.push({
+      code: "wrong-field-type",
+      field: "windowEndOffsetSeconds",
+      message: "`windowEndOffsetSeconds`, when present, must be a non-negative number of seconds.",
     })
   }
 }
@@ -566,8 +586,8 @@ export function validateAgainstState(
     }
   }
 
-  if (action.type === "RUN_EVIDENCE_SEARCH") {
-    const unknown = action.candidateEntityIds.filter(
+  if (action.type === "RUN_EVIDENCE_SEARCH" || action.type === "RUN_AGGREGATE_SEARCH") {
+    const unknown = (action.candidateEntityIds ?? []).filter(
       (id) => !context.candidateEntityIds.includes(id),
     )
     if (unknown.length > 0) {

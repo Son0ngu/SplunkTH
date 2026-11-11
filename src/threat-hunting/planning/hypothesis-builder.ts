@@ -133,6 +133,7 @@ export class HypothesisBuilder {
   #statement(behavior: ThreatBehavior): string {
     const clauses: string[] = []
     const { process: proc, network, file } = behavior
+    const httpRequests = behavior.requiredTelemetryConcepts.includes("http request")
 
     if (proc.createsProcess) {
       clauses.push(
@@ -141,7 +142,9 @@ export class HypothesisBuilder {
           : "a process matching the described indicator is executed",
       )
     }
-    if (network.downloadsPayload) {
+    if (httpRequests) {
+      clauses.push("HTTP requests matching the described reconnaissance pattern are received by the web application")
+    } else if (network.downloadsPayload) {
       clauses.push("a payload is retrieved over the network by that process")
     } else if (network.makesNetworkConnection) {
       clauses.push("an outbound network connection is made by that process")
@@ -187,7 +190,16 @@ export class HypothesisBuilder {
       )
     }
     if (surfaces.includes("network")) {
-      observables.push("Outbound connection or proxy records naming the destination.")
+      if (behavior.requiredTelemetryConcepts.includes("http request")) {
+        observables.push(
+          "HTTP request records naming the client source, target service, request path, method and user agent.",
+        )
+        observables.push(
+          "The request-volume and request-target distribution by client source, followed by bounded raw HTTP evidence for suspicious outliers.",
+        )
+      } else {
+        observables.push("Outbound connection or proxy records naming the destination.")
+      }
       if (behavior.network.downloadsPayload) {
         observables.push("A response carrying content of a size consistent with a script or binary.")
       }
@@ -220,6 +232,11 @@ export class HypothesisBuilder {
     if (behavior.network.downloadsPayload && behavior.file.writesThenExecutes) {
       alternatives.push(
         "A legitimate software installer that downloads a payload and then runs it — the same observable sequence as the behaviour described.",
+      )
+    }
+    if (behavior.requiredTelemetryConcepts.includes("http request")) {
+      alternatives.push(
+        "A sanctioned vulnerability scanner, search-engine crawler, uptime monitor or load test generating many legitimate HTTP requests.",
       )
     }
     const proc: ProcessBehavior = behavior.process

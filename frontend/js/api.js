@@ -35,11 +35,14 @@ async function request(path, options = {}) {
   } catch {
     throw new ApiError(`non-JSON response from ${path} (HTTP ${response.status})`, response.status, text)
   }
-  if (!response.ok || payload.ok === false) {
+  if (!response.ok) {
     throw new ApiError(payload.error ?? `HTTP ${response.status}`, response.status, payload)
+  }
+  if (typeof payload !== "object" || payload === null) {
+    throw new ApiError(`invalid API response from ${path}`, response.status, payload)
   }
   return payload
 }
 
-export const get = (path) => request(path)
-export const post = (path, body) => request(path, { method: "POST", body: JSON.stringify(body) })
+export const get = (path, options = {}) => request(path, options)
+export const post = (path, body, options = {}) => request(path, { ...options, method: "POST", body: JSON.stringify(body) })

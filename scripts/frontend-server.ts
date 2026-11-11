@@ -24,7 +24,7 @@ const running = await startFrontendServer({
 
 process.stdout.write(`SplunkTH UI: ${running.url}\n`)
 process.stdout.write(
-  `environment: ${process.env["SPLUNK_MCP_ENDPOINT"] === undefined ? "synthetic (SPLUNK_MCP_ENDPOINT unset)" : "live MCP"}\n`,
+  `evidence: ${process.env["SPLUNK_MCP_ENDPOINT"]?.trim() ? "live MCP configured (health is checked in the UI)" : "unavailable — set SPLUNK_MCP_ENDPOINT"}\n`,
 )
 process.stdout.write("The page carries the per-run token; the API refuses requests without it.\n")
 

@@ -68,6 +68,7 @@ export const MIN_GROUPBY_COVERAGE = 0.5
 const CONCEPT_SURFACES: Readonly<Record<string, "process" | "network" | "authentication" | "file">> = {
   "process creation": "process",
   "network connection": "network",
+  "http request": "network",
   "payload download": "network",
   "file creation": "file",
   authentication: "authentication",
@@ -94,6 +95,9 @@ const CONCEPT_FIELD_ROLES: Readonly<Record<string, readonly string[]>> = {
     "process",
   ],
   "network connection": ["destination host", "source host", "host"],
+  // Bare role names are intentional: the model may use them in `groupBy`, and
+  // the action boundary only admits identifiers, never free-form SPL syntax.
+  "http request": ["source", "destination", "request", "method", "user_agent", "site"],
   "payload download": ["destination host", "url", "host"],
   "file creation": ["file name", "file path", "host", "user"],
   authentication: ["user", "action", "source address"],
@@ -138,17 +142,24 @@ const ROLE_NAME_CANDIDATES: Readonly<Record<string, readonly string[]>> = {
   "file path": ["file_path", "filepath", "path"],
   action: ["action", "event_type", "signature"],
   "source address": ["src_ip", "src", "source_address", "sourceip"],
+  source: ["c_ip", "src_ip", "src", "source_address", "sourceip"],
+  destination: ["dest_ip", "dest", "destination", "destinationip"],
+  request: ["request", "uri_path", "uri", "url", "request_url"],
+  method: ["http_method", "method"],
+  user_agent: ["http_user_agent", "user_agent", "useragent"],
+  site: ["site", "dest_headers", "host"],
 }
 
 /** Concept -> sourcetype name candidates, same reasoning as the field roles. */
 const CONCEPT_SOURCETYPE_CANDIDATES: Readonly<Record<string, readonly string[]>> = {
-  "process creation": ["acme:process", "process", "endpoint:process"],
-  "network connection": ["acme:proxy", "acme:dns", "proxy", "network"],
-  "payload download": ["acme:proxy", "acme:dns", "proxy"],
-  "file creation": ["acme:file", "file", "endpoint:file"],
-  authentication: ["acme:auth", "auth", "authentication"],
-  "credential access": ["acme:process", "acme:auth"],
-  "account modification": ["acme:auth", "auth"],
+  "process creation": ["process", "endpoint:process"],
+  "network connection": ["proxy", "network"],
+  "http request": ["stream:http", "http", "web", "proxy"],
+  "payload download": ["proxy"],
+  "file creation": ["file", "endpoint:file"],
+  authentication: ["auth", "authentication"],
+  "credential access": ["process", "auth"],
+  "account modification": ["auth"],
 }
 
 /** Concept -> data model names, for the `tstats` path (§14). */
@@ -433,7 +444,7 @@ export class TelemetryMapper {
     for (const sourcetype of knowledge.sourcetypes) {
       if (
         CONCEPT_SOURCETYPE_CANDIDATES[concept]?.some(
-          (name) => name.toLowerCase() === sourcetype.name.toLowerCase(),
+          (name) => sourcetypeNameMatches(name, sourcetype.name),
         )
       ) {
         candidates.add(sourcetype.index)
@@ -454,7 +465,7 @@ export class TelemetryMapper {
     for (const sourcetype of environment.sourcetypes) {
       if (
         CONCEPT_SOURCETYPE_CANDIDATES[concept]?.some(
-          (name) => name.toLowerCase() === sourcetype.name.toLowerCase(),
+          (name) => sourcetypeNameMatches(name, sourcetype.name),
         )
       ) {
         candidates.add(sourcetype.index)
@@ -506,14 +517,14 @@ export class TelemetryMapper {
     const liveHit = environment.sourcetypes.find(
       (sourcetype) =>
         sourcetype.index === index &&
-        candidates.some((name) => name.toLowerCase() === sourcetype.name.toLowerCase()),
+        candidates.some((name) => sourcetypeNameMatches(name, sourcetype.name)),
     )
     if (liveHit !== undefined) return liveHit.name
 
     const documented = knowledge.sourcetypes.find(
       (sourcetype) =>
         sourcetype.index === index &&
-        candidates.some((name) => name.toLowerCase() === sourcetype.name.toLowerCase()),
+        candidates.some((name) => sourcetypeNameMatches(name, sourcetype.name)),
     )
     if (documented !== undefined) return documented.name
 
@@ -876,6 +887,19 @@ export class TelemetryMapper {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
+
+/**
+ * Does a generic candidate ("process", "proxy") name this sourcetype?
+ *
+ * Exact match, or the candidate is one of the name's segments — so an estate's
+ * `<vendor>:process` or `corp_proxy` is recognised without this file knowing
+ * any vendor prefix. A guess only: a knowledge pack's `coversConcepts` wins.
+ */
+function sourcetypeNameMatches(candidate: string, sourcetype: string): boolean {
+  const wanted = candidate.toLowerCase()
+  const actual = sourcetype.toLowerCase()
+  return actual === wanted || actual.split(/[:_\-.]/).includes(wanted)
+}
 
 function disagreementFor(
   subject: string,

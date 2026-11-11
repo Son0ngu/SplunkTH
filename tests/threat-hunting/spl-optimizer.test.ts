@@ -83,4 +83,30 @@ describe("SplOptimizer — raw evidence", () => {
     )
     assert.match(candidate.spl, /\| head \d+$/, "the retrieval stays bounded")
   })
+
+  test("samples distinct HTTP request shapes before applying the raw-event cap", () => {
+    const mapping: TelemetryMapping = {
+      ...MAPPING,
+      concept: "http request",
+      sourcetype: "stream:http",
+      fieldMapping: {
+        source: "c_ip",
+        request: "uri_path",
+        user_agent: "http_user_agent",
+      },
+    }
+    const httpIntent: QueryIntent = {
+      ...intent(),
+      concept: "http request",
+      sourcetypes: ["stream:http"],
+      requiredFields: ["c_ip", "uri_path", "http_user_agent"],
+    }
+
+    const candidate = new SplOptimizer().optimize(httpIntent, mapping, ENVIRONMENT)
+    assert.match(
+      candidate.spl,
+      /\| fields c_ip uri_path http_user_agent \| dedup uri_path \| head \d+$/,
+      candidate.spl,
+    )
+  })
 })

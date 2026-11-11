@@ -53,8 +53,8 @@ import { defaultHardConstraints } from "../src/permissions/constraints.ts"
 import { compileProfile, getProfile, PROFILE_NAMES } from "../src/permissions/profiles.ts"
 import { requiresApproval } from "../src/types/permission.ts"
 import { createThreatHuntingTools } from "../src/threat-hunting/tools/register-threat-hunting-tools.ts"
-import { FakeKnowledgeProvider } from "../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "./support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
 import type {
   PermissionDecision,
   PermissionPreparationContext,
@@ -208,6 +208,7 @@ describe("§18 — the operation to approval mapping, on the real profiles", () 
       plan: "deny",
       "deny-prompts": "deny",
       trusted: "allow",
+      "soc-hunt": "ask",
     }
     for (const profile of PROFILE_NAMES) {
       const decision = await decide(
@@ -228,7 +229,7 @@ describe("§18 — the operation to approval mapping, on the real profiles", () 
     // the evidence test pass, and would have been wrong: `plan` and
     // `deny-prompts` allow read-only work by design, and a search that returns
     // counts is read-only work.
-    for (const profile of ["ask", "allow-edits", "plan", "deny-prompts", "trusted"] as const) {
+    for (const profile of ["ask", "allow-edits", "plan", "deny-prompts", "trusted", "soc-hunt"] as const) {
       const aggregate = await decide(
         "run_aggregate_search",
         { indexes: ["endpoint"], lookbackSeconds: 3600 },

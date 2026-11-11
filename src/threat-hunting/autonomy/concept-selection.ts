@@ -90,6 +90,13 @@ export interface ConceptSelection {
 function signalConcepts(behaviour: ThreatBehavior): readonly string[] {
   const preferred: string[] = []
 
+  // A request-level hypothesis needs request telemetry. A generic network
+  // event can show that two endpoints communicated, but cannot carry URI
+  // breadth, HTTP method or scanner user-agent evidence.
+  if (behaviour.requiredTelemetryConcepts.includes("http request")) {
+    preferred.push("http request")
+  }
+
   // The command line is where a download-and-execute shows up. `network
   // connection` follows because a download is visible from either side, and
   // which one the environment can answer is the mapping's business, not ours.
@@ -275,6 +282,9 @@ export function selectConcept(
  * would create two sources of truth for the same decision.
  */
 export function describeSignal(behaviour: ThreatBehavior): string {
+  if (behaviour.requiredTelemetryConcepts.includes("http request")) {
+    return "the signal is the shape and distribution of HTTP requests"
+  }
   if (behaviour.process.commandLineRelevant || behaviour.network.downloadsPayload) {
     return "the command line carries the indicator"
   }

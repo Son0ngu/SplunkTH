@@ -204,7 +204,8 @@ export function allowedActions(input: AllowedActionInput): readonly HuntActionTy
       if (
         remaining.aggregateSearchesRemaining > 0 &&
         remaining.plannerTurnsRemaining > 0 &&
-        telemetryVerified
+        telemetryVerified &&
+        input.hasExecutableMapping
       ) {
         allowed.push("RUN_AGGREGATE_SEARCH")
       }
@@ -272,6 +273,9 @@ export function explainAllowList(
   }
   if (!input.hasCandidateEntities) {
     notes.push("no candidate entities — evidence search unavailable until an aggregate surfaces some (§19)")
+  }
+  if (!input.hasExecutableMapping) {
+    notes.push("no executable telemetry mapping — search actions withheld (§11)")
   }
   return notes.length > 0
     ? `${allowed.length} action(s) allowed; ${notes.join("; ")}`

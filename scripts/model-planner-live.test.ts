@@ -35,14 +35,14 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import { HuntController } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
-import { ModelHuntPlanner } from "../../src/threat-hunting/autonomy/model/model-hunt-planner.ts"
-import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/autonomy/budget.ts"
-import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
-import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
-import { deepSeekOptionsFromEnv } from "../../src/providers/deepseek.ts"
-import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
+import { HuntController } from "../src/threat-hunting/autonomy/hunt-controller.ts"
+import { ModelHuntPlanner } from "../src/threat-hunting/autonomy/model/model-hunt-planner.ts"
+import { DEFAULT_HUNT_BUDGET } from "../src/threat-hunting/autonomy/budget.ts"
+import { FakeKnowledgeProvider } from "../tests/support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "../tests/support/fake-splunk-provider.ts"
+import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../src/threat-hunting/hunt-orchestrator.ts"
+import { deepSeekOptionsFromEnv } from "../src/providers/deepseek.ts"
+import type { ThreatInput } from "../src/threat-hunting/types/threat.ts"
 
 /**
  * §36's scenario, exactly as the brief states it.
@@ -185,13 +185,13 @@ describe("§12/§36 — the optional live model smoke test", () => {
  * depend on the very surface it is trying to avoid exercising.
  */
 async function transportFor(options: { apiKey: string; model?: string; baseUrl?: string }): Promise<never> {
-  const { DeepSeekProvider } = await import("../../src/providers/deepseek.ts")
+  const { DeepSeekProvider } = await import("../src/providers/deepseek.ts")
   const provider = new DeepSeekProvider(options)
   // The planner transport is what `ModelHuntPlanner` expects: the provider
   // adapter is a streaming chat client, and this module is the one place the
   // planner's vocabulary is allowed to meet the wire's.
   const { DeepSeekPlannerTransport } = await import(
-    "../../src/threat-hunting/autonomy/model/deepseek-planner-transport.ts"
+    "../src/threat-hunting/autonomy/model/deepseek-planner-transport.ts"
   )
   return new DeepSeekPlannerTransport(provider) as never
 }

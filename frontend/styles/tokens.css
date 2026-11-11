@@ -1,27 +1,35 @@
-/* SplunkTH frontend tokens — dark-first, minimal, bento-friendly. */
+/* SplunkTH frontend tokens — dark-first, minimal Bento with an Aurora tint. */
 :root {
   color-scheme: dark;
 
-  --bg-canvas: #0b0d10;
-  --bg-base: #0f1218;
-  --surface-1: #141922;
-  --surface-2: #1a202b;
-  --surface-hover: #1f2632;
-  --surface-inset: #0c0f14;
+  --bg-canvas: #07100f;
+  --bg-base: #091312;
+  --surface-1: #0d1918;
+  --surface-2: #12211f;
+  --surface-hover: #172a27;
+  --surface-inset: #08110f;
 
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --divider: rgba(255, 255, 255, 0.06);
+  --border: rgba(208, 255, 240, 0.09);
+  --border-strong: rgba(208, 255, 240, 0.16);
+  --divider: rgba(208, 255, 240, 0.065);
 
-  --text-primary: #e8ebf0;
-  --text-secondary: #a7b0be;
-  --text-muted: #7b8494;
+  --text-primary: #f0f7f5;
+  --text-secondary: #a7bbb5;
+  --text-muted: #8ba39c;
   --text-inverse: #0b0d10;
 
-  --accent: #7c8cff;
-  --accent-strong: #9aa6ff;
-  --accent-soft: rgba(124, 140, 255, 0.12);
+  --accent: #48dfad;
+  --accent-strong: #79f2ca;
+  --accent-soft: rgba(72, 223, 173, 0.13);
   --accent-contrast: #0b0d10;
+  --accent-blue: #74a8ff;
+  --accent-blue-soft: rgba(116, 168, 255, 0.12);
+  --aurora-glow: rgba(63, 221, 170, 0.22);
+  --aurora-blue-glow: rgba(77, 137, 255, 0.18);
+  --aurora-violet-glow: rgba(150, 110, 255, 0.12);
+  --glass: rgba(15, 28, 26, 0.72);
+  --tile-highlight: rgba(230, 255, 248, 0.07);
+  --scrim: rgba(2, 8, 7, 0.62);
 
   --status-supported: #4ade80;
   --status-refuted: #f87171;
@@ -44,12 +52,12 @@
   --space-8: 64px;
 
   --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
   --radius-pill: 999px;
 
-  --shadow-1: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.24);
+  --shadow-1: 0 1px 0 var(--tile-highlight) inset, 0 12px 32px rgba(0, 0, 0, 0.22);
+  --shadow-2: 0 18px 46px rgba(0, 0, 0, 0.28);
 
   --font-ui: "Inter", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
@@ -58,7 +66,7 @@
   --text-md: 15px;
   --text-lg: 18px;
   --text-xl: 24px;
-  --text-2xl: 32px;
+  --text-2xl: 30px;
   --text-3xl: 40px;
   --leading-tight: 1.2;
   --leading-body: 1.5;
@@ -68,31 +76,39 @@
   --dur-base: 180ms;
   --dur-slow: 240ms;
 
-  --rail-width: 232px;
+  --rail-width: 248px;
   --content-max: 1440px;
-  --bento-gap: 16px;
-  --page-pad: 24px;
+  --bento-gap: 18px;
+  --page-pad: 28px;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-canvas: #f6f7f9;
+  --bg-canvas: #eaf2ef;
   --bg-base: #ffffff;
   --surface-1: #ffffff;
-  --surface-2: #f1f3f6;
-  --surface-hover: #e9edf3;
-  --surface-inset: #f8fafc;
-  --border: rgba(15, 23, 42, 0.1);
-  --border-strong: rgba(15, 23, 42, 0.18);
-  --divider: rgba(15, 23, 42, 0.07);
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --surface-2: #edf5f3;
+  --surface-hover: #e4f0ed;
+  --surface-inset: #f6faf9;
+  --border: rgba(26, 68, 58, 0.1);
+  --border-strong: rgba(26, 68, 58, 0.18);
+  --divider: rgba(26, 68, 58, 0.07);
+  --text-primary: #13231f;
+  --text-secondary: #4b625c;
+  --text-muted: #556863;
   --text-inverse: #ffffff;
-  --accent: #3b5bdb;
-  --accent-strong: #2f49b8;
-  --accent-soft: rgba(59, 91, 219, 0.1);
-  --accent-contrast: #ffffff;
+  --accent: #1fc58e;
+  --accent-strong: #056a4a;
+  --accent-soft: rgba(31, 197, 142, 0.11);
+  --accent-contrast: #06231a;
+  --accent-blue: #4d8cf4;
+  --accent-blue-soft: rgba(77, 140, 244, 0.1);
+  --aurora-glow: rgba(31, 197, 142, 0.20);
+  --aurora-blue-glow: rgba(77, 140, 244, 0.14);
+  --aurora-violet-glow: rgba(140, 100, 240, 0.08);
+  --glass: rgba(255, 255, 255, 0.78);
+  --tile-highlight: rgba(255, 255, 255, 0.9);
+  --scrim: rgba(19, 35, 31, 0.38);
   --status-supported: #15803d;
   --status-refuted: #b91c1c;
   --status-open: #b45309;
@@ -103,5 +119,6 @@
   --status-open-soft: rgba(180, 83, 9, 0.1);
   --status-env-soft: rgba(71, 85, 105, 0.1);
   --status-info-soft: rgba(29, 78, 216, 0.1);
-  --shadow-2: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow-1: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 14px 35px rgba(36, 91, 75, 0.05);
+  --shadow-2: 0 16px 36px rgba(36, 91, 75, 0.10);
 }

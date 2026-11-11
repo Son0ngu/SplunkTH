@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url"
 
 import { createTempWorkspace } from "./helpers/workspace.ts"
 import { SessionManager } from "../src/core/session.ts"
-import { FakeProvider } from "../src/providers/fake.ts"
+import { FakeProvider } from "./support/fake-provider.ts"
 import { builtinTools } from "../src/tools/index.ts"
 import { ScriptedApprovalResolver } from "../src/permissions/approval.ts"
 import { redactSecrets } from "../src/util/redact.ts"

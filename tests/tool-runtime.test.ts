@@ -8,6 +8,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
 
 import { createTempWorkspace } from "./helpers/workspace.ts"
 import { ToolRuntime } from "../src/core/tool-runtime.ts"
@@ -210,6 +211,40 @@ test("execute receives the EXACT validated input that was evaluated (T9)", async
     // The object is frozen, so a tool cannot rewrite it into something else
     // after authorization — AUTHORIZED INPUT == EXECUTED INPUT.
     assert.ok(Object.isFrozen(prepared.validatedInput))
+  } finally {
+    workspace.cleanup()
+  }
+})
+
+test("durable prepare suspends ASK without executing and binds approval to a digest", async () => {
+  const workspace = createTempWorkspace()
+  try {
+    const runtime = new ToolRuntime({
+      coordinator: createPermissionCoordinator(),
+      approvalResolver: new DenyAllApprovalResolver(),
+      preparationContext: makeContext(workspace.realRoot, workspace.root),
+    })
+    const use = toolUse("t-durable", "Write", { file_path: "durable.txt", content: "approved\n" })
+    const prepared = await runtime.prepare(use, registryOf(builtinTools()))
+    assert.equal(prepared.kind, "approval-required")
+    assert.equal(existsSync(workspace.path("durable.txt")), false, "prepare must never execute the tool")
+    if (prepared.kind !== "approval-required") return
+
+    const refused = await runtime.executePrepared(
+      prepared,
+      makeToolContext(workspace.root, new AbortController().signal),
+      { kind: "allow-once", requestDigest: "wrong-digest" },
+    )
+    assert.equal(refused.isError, true)
+    assert.equal(existsSync(workspace.path("durable.txt")), false)
+
+    const executed = await runtime.executePrepared(
+      prepared,
+      makeToolContext(workspace.root, new AbortController().signal),
+      { kind: "allow-once", requestDigest: prepared.requestDigest },
+    )
+    assert.equal(executed.isError, false)
+    assert.equal(readFileSync(workspace.path("durable.txt"), "utf8"), "approved\n")
   } finally {
     workspace.cleanup()
   }

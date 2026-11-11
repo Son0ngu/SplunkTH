@@ -223,8 +223,27 @@ export class ResultReducer {
     for (const field of entityFields) {
       const distribution = distributions.find((candidate) => candidate.field === field)
       if (distribution === undefined) continue
+      // The population statistics are computed from the WHOLE distribution the
+      // reducer built (which is already the full column, capped only at
+      // `maxResultRows`), not from the truncated `topValues` slice below.
+      // Computing them off the slice would make the median a property of the
+      // reporting cap rather than of the estate — and a cap that changes would
+      // silently move every ratio.
+      const stats = distributionStatistics(distribution.topValues)
       for (const entry of distribution.topValues.slice(0, 10)) {
-        entities.push({ field, value: entry.value, count: entry.count })
+        entities.push({
+          field,
+          value: entry.value,
+          count: entry.count,
+          standing: {
+            shareOfTotal: stats.total === 0 ? 0 : round4(entry.count / stats.total),
+            distinctValues: distribution.topValues.length,
+            isLargest: stats.largest !== undefined && entry.count >= stats.largest,
+            ...(stats.median > 0 && stats.distinctValues >= 3
+              ? { ratioToMedian: round2(entry.count / stats.median) }
+              : {}),
+          },
+        })
       }
     }
 
@@ -365,6 +384,47 @@ function toNumber(value: unknown): number {
     return Number.isNaN(parsed) ? 0 : parsed
   }
   return 0
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10_000) / 10_000
+}
+
+/**
+ * The population shape of one entity field, from its distribution.
+ *
+ * Kept as a small named function rather than inline arithmetic so the median
+ * rule is stated once and can be argued with in isolation. The median is taken
+ * over DISTINCT VALUES, not over events: a field where one value holds 90% of
+ * the events has a median of that one value, and the question "is this entity
+ * unusual among its peers" is about peers, not about mass.
+ */
+function distributionStatistics(values: readonly ValueCount[]): {
+  total: number
+  median: number
+  largest: number | undefined
+  distinctValues: number
+} {
+  const total = values.reduce((sum, entry) => sum + entry.count, 0)
+  const sorted = [...values].map((entry) => entry.count).sort((a, b) => a - b)
+  if (sorted.length === 0) {
+    return { total, median: 0, largest: undefined, distinctValues: 0 }
+  }
+  const middle = Math.floor(sorted.length / 2)
+  const median =
+    sorted.length % 2 === 0
+      ? (sorted[middle - 1]! + sorted[middle]!) / 2
+      : sorted[middle]!
+  return {
+    total,
+    median,
+    largest: sorted[sorted.length - 1],
+    distinctValues: sorted.length,
+  }
 }
 
 function columnsOfType(

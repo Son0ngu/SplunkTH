@@ -124,6 +124,7 @@ import type {
 import type { HuntingHypothesis, HypothesisTransition } from "../types/hypothesis.ts"
 import { transition } from "../types/hypothesis.ts"
 import type { ThreatInput } from "../types/threat.ts"
+import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
 import type {
   GuardDecision,
   QueryBudget,
@@ -136,6 +137,7 @@ import type {
   EvidenceLedger,
   EvidenceLedgerEntry,
   HypothesisAssessment,
+  ObservedEntity,
   ReducedEvidence,
 } from "../types/evidence.ts"
 import type { DetectionCandidate } from "../types/detection.ts"
@@ -162,6 +164,11 @@ import { InMemoryReconciliationLedger } from "../reconciliation/ledger.ts"
 import { InMemorySnapshotStore } from "../reconciliation/snapshot.ts"
 import { DetectionBuilder } from "../detection/detection-builder.ts"
 import { DetectionOverlapAnalyzer } from "../detection/overlap-analyzer.ts"
+import type {
+  ThreatHuntActionBoundary,
+  ThreatHuntSearchAuthorization,
+  ThreatHuntSearchRequest,
+} from "../runtime/action-executor.ts"
 
 // ── options and result ──────────────────────────────────────────────────────
 
@@ -179,6 +186,8 @@ export interface HuntControllerOptions {
   plannerTimeoutMs?: number
   /** Injectable clock, so ledger timestamps are deterministic in tests. */
   now?: () => Date
+  /** Shared generic permission boundary below accepted domain actions. */
+  actionExecutor?: ThreatHuntActionBoundary
 }
 
 /**
@@ -254,6 +263,7 @@ export class HuntController {
   readonly #defaultLookbackSeconds: number
   readonly #plannerTimeoutMs: number
   readonly #now: () => Date
+  readonly #actionExecutor: ThreatHuntActionBoundary | undefined
 
   // Deterministic subsystems — orchestrated, never duplicated (§6).
   readonly interpreter = new ThreatInterpreter()
@@ -310,6 +320,7 @@ export class HuntController {
    * exactly as before.
    */
   #signal: AbortSignal = new AbortController().signal
+  #currentHuntId = "hunt-unstarted"
 
   constructor(options: HuntControllerOptions) {
     this.#knowledge = options.knowledge
@@ -320,6 +331,7 @@ export class HuntController {
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
     this.#now = options.now ?? (() => new Date())
+    this.#actionExecutor = options.actionExecutor
     this.plannerLedger = new InMemoryPlannerLedger(
       options.now !== undefined ? { now: options.now } : {},
     )
@@ -354,6 +366,7 @@ export class HuntController {
     // this one's status.
     this.#settledConclusion = undefined
     const huntId = `hunt-${input.id}`
+    this.#currentHuntId = huntId
 
     // ── 1. interpret + first hypothesis (deterministic, not planner-driven) ──
     const behavior = this.interpreter.interpret(input)
@@ -1110,13 +1123,12 @@ export class HuntController {
       context.profile,
       context.reconciled,
     )
-    const entities =
-      action.type === "RUN_EVIDENCE_SEARCH"
-        ? action.candidateEntityIds
-            .map((id) => context.candidateEntities.get(id))
-            .filter((entity): entity is CandidateEntity => entity !== undefined)
-            .map((entity) => ({ field: entity.field, value: entity.value }))
-        : []
+    // Both search kinds may narrow to surfaced entities: evidence always, an
+    // aggregate when the planner is drilling into one outlier.
+    const entities = (action.candidateEntityIds ?? [])
+      .map((id) => context.candidateEntities.get(id))
+      .filter((entity): entity is CandidateEntity => entity !== undefined)
+      .map((entity) => ({ field: entity.field, value: entity.value }))
 
     // §1/§19 (TH7C): the concept is chosen by the named policy, never inline.
     //
@@ -1144,6 +1156,21 @@ export class HuntController {
       }
     }
 
+    if (action.type === "RUN_AGGREGATE_SEARCH") {
+      const roles = new Set(Object.keys(mapping.fieldMapping))
+      const fields = new Set(Object.values(mapping.fieldMapping))
+      const unknown = action.groupBy.filter(
+        (group) => !roles.has(group) && !fields.has(group),
+      )
+      if (unknown.length > 0) {
+        return refused(
+          fingerprint,
+          target.id,
+          `groupBy field(s) are not exposed by the ${mapping.concept} mapping: ${unknown.join(", ")}`,
+        )
+      }
+    }
+
     // §11/§18 (TH6C): the REQUEST is clamped, never trusted. What the planner
     // asked for and what it gets are different numbers, and the clamping lives
     // here rather than in the planner's arithmetic.
@@ -1160,7 +1187,9 @@ export class HuntController {
     // inconclusive about data that is sitting there. When the last-seen instant
     // is OLDER than the requested reach, the estate-anchored window cannot
     // include this sourcetype, so the window ends at its last event instead.
-    const mappingWindow = this.#mappingWindow(mapping, context.profile, timeRangeSeconds)
+    const mappingWindow =
+      this.#offsetWindow(context.profile, timeRangeSeconds, action.windowEndOffsetSeconds ?? 0) ??
+      this.#mappingWindow(mapping, context.profile, timeRangeSeconds)
 
     const intent: QueryIntent = {
       id: `intent-${stage === "AGGREGATION" ? "agg" : "ev"}-${this.queryLedger.all().length}`,
@@ -1250,6 +1279,43 @@ export class HuntController {
       candidate.window,
     )
 
+    const executableSpl = decision.rewrittenSpl ?? candidate.spl
+    const authorization = await this.#authorizeSearch({
+      runId: this.#currentHuntId,
+      stepId: recordId,
+      operation: stage === "AGGREGATION" ? "aggregate" : "evidence",
+      indexes: intent.indexes,
+      ...(intent.sourcetypes === undefined ? {} : { sourcetypes: intent.sourcetypes }),
+      lookbackSeconds: timeRangeSeconds,
+      guardedSpl: executableSpl,
+      ...(stage === "EVIDENCE" ? { maxRawEvents: this.#queryBudget.maxRawEvents } : {}),
+      ...(stage === "AGGREGATION" ? { maxResultRows: this.#queryBudget.maxResultRows } : {}),
+      remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+      reason: action.reason,
+    })
+    if (authorization.kind === "denied") {
+      this.queryLedger.append({
+        id: recordId,
+        hypothesisId: target.id,
+        intentId: intent.id,
+        stage,
+        intent,
+        generatedSPL: candidate.spl,
+        window: candidate.window,
+        guardDecision: decision,
+        executionStatus: "not-run",
+        ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
+        timestamp: this.#timestamp(),
+      })
+      return {
+        summary: action.objective,
+        outcomeLine: `query was not authorized: ${authorization.reason}`,
+        execution: execution("refused", `permission denied: ${authorization.reason}`, [recordId]),
+        fingerprint,
+        hypothesisId: target.id,
+      }
+    }
+
     this.queryLedger.append({
       id: recordId,
       hypothesisId: target.id,
@@ -1265,11 +1331,14 @@ export class HuntController {
     })
 
     const started = Date.now()
+    let transportSettled = false
     try {
       const result: AggregateSearchResult | EvidenceSearchResult =
         stage === "AGGREGATION"
           ? await this.#splunk.runAggregateSearch(search)
           : await this.#splunk.runEvidenceSearch(search)
+      this.#completeSearch(authorization, "completed")
+      transportSettled = true
 
       // §24: the abort may have landed while the provider was working. The
       // query DID reach Splunk — that part cannot be undone — but nothing may
@@ -1316,6 +1385,12 @@ export class HuntController {
               field: entity.field,
               value: entity.value,
               count: entity.count,
+              // The standings travel WITH the entity so the planner receives
+              // them on the same object it names in `candidateEntityIds`. Any
+              // other arrangement — a parallel ranking list, a summary line —
+              // is one more thing a caller can forget to populate, and the
+              // planner would then rank by position in an array.
+              ...(entity.standing !== undefined ? { standing: entity.standing } : {}),
             })
           }
         }
@@ -1368,6 +1443,7 @@ export class HuntController {
         assessment,
       }
     } catch (error) {
+      if (!transportSettled) this.#completeSearch(authorization, "failed")
       const message = error instanceof Error ? error.message : String(error)
       // §24: an abort is NOT a provider outage. The controller's own
       // `HuntCancelledError` and an `AbortError` escaping a slow provider are
@@ -1476,6 +1552,10 @@ export class HuntController {
         ...(input.reconciled.planningBoundSeconds !== undefined
           ? { planningBoundSeconds: input.reconciled.planningBoundSeconds }
           : {}),
+        searchWindowMaxSeconds: this.#clampTimeRange(MAX_SEARCH_WINDOW_SECONDS, input.reconciled),
+        ...(estateSpanSeconds(input.reconciled.profile) !== undefined
+          ? { estateSpanSeconds: estateSpanSeconds(input.reconciled.profile)! }
+          : {}),
         hasVerifiedAcceleration: (input.reconciled.profile.dataModelCapabilities ?? []).some(
           (capability) => capability.accelerated,
         ),
@@ -1506,7 +1586,14 @@ export class HuntController {
         supporting: entries.filter((entry) => entry.stance === "supporting").length,
         refuting: entries.filter((entry) => entry.stance === "refuting").length,
         neutral: entries.filter((entry) => entry.stance === "neutral").length,
-        ...(input.lastAssessment !== undefined ? { lastVerdict: input.lastAssessment.verdict } : {}),
+        ...(input.lastAssessment !== undefined
+          ? {
+              lastVerdict: input.lastAssessment.verdict,
+              // The analyzer's WHY, bounded. The verdict word alone left the
+              // planner guessing what to ask next; the reasoning already says.
+              lastVerdictReason: input.lastAssessment.reasoning.slice(0, 500),
+            }
+          : {}),
         candidateEntities: input.candidateEntities,
         lastReductionWarnings: this.#lastReductionWarnings,
       },
@@ -1590,6 +1677,25 @@ export class HuntController {
       new Date(earliestMs).toISOString(),
       new Date(latestMs).toISOString(),
     )
+    return isRefusal(resolved) ? undefined : resolved
+  }
+
+  /** A window ending `offsetSeconds` before the estate's newest event, clamped to the estate. */
+  #offsetWindow(
+    profile: SplunkEnvironmentProfile,
+    timeRangeSeconds: number,
+    offsetSeconds: number,
+  ): SearchWindow | undefined {
+    const estate = profile.estateWindow
+    if (offsetSeconds <= 0 || estate === undefined) return undefined
+    const earliestBound = Date.parse(estate.earliest)
+    const latestMs = Date.parse(estate.latest) - offsetSeconds * 1000
+    // The hard ceiling applies here too: this window is explicit, so the
+    // optimizer will not clamp it and the guard would deny it instead.
+    const width = Math.min(timeRangeSeconds, MAX_SEARCH_WINDOW_SECONDS)
+    const earliestMs = Math.max(latestMs - width * 1000, earliestBound)
+    if (!Number.isFinite(latestMs) || !(earliestMs < latestMs)) return undefined
+    const resolved = trySearchWindow(new Date(earliestMs).toISOString(), new Date(latestMs).toISOString())
     return isRefusal(resolved) ? undefined : resolved
   }
 
@@ -1895,16 +2001,48 @@ export class HuntController {
   async #profileEnvironment(
     knowledge: EnterpriseKnowledge,
   ): Promise<{ profile: SplunkEnvironmentProfile; availability: EvidenceAvailability }> {
-    const safely = async <T>(run: () => Promise<T>, fallback: T): Promise<{ value: T; ok: boolean }> => {
+    // The initial profile and a later VERIFY_TELEMETRY action are distinct
+    // executions. The turn number makes their receipt keys stable on replay
+    // without incorrectly treating a deliberate re-profile as a duplicate.
+    const profileCycle = this.#budget.turnsUsed
+    const safely = async <T>(
+      request: ThreatHuntSearchRequest,
+      run: () => Promise<T>,
+      fallback: T,
+    ): Promise<{ value: T; ok: boolean }> => {
+      const authorization = await this.#authorizeSearch(request)
+      if (authorization.kind === "denied") return { value: fallback, ok: false }
       try {
-        return { value: await run(), ok: true }
+        const value = await run()
+        this.#completeSearch(authorization, "completed")
+        return { value, ok: true }
       } catch {
+        this.#completeSearch(authorization, "failed")
         return { value: fallback, ok: false }
       }
     }
 
-    const indexes = await safely<readonly LiveIndex[]>(() => this.#splunk.discoverIndexes(), [])
+    const indexes = await safely<readonly LiveIndex[]>(
+      {
+        runId: this.#currentHuntId,
+        stepId: `profile-${profileCycle}-indexes`,
+        operation: "metadata",
+        indexes: ["*"],
+        remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+        reason: "discover live Splunk indexes",
+      },
+      () => this.#splunk.discoverIndexes(),
+      [],
+    )
     const sourcetypes = await safely<readonly LiveSourcetype[]>(
+      {
+        runId: this.#currentHuntId,
+        stepId: `profile-${profileCycle}-sourcetypes`,
+        operation: "metadata",
+        indexes: ["*"],
+        remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+        reason: "discover live Splunk sourcetypes",
+      },
       () => this.#splunk.discoverSourcetypes(),
       [],
     )
@@ -1922,13 +2060,22 @@ export class HuntController {
 
     const fields: FieldProfile[] = []
     let fieldFailures = 0
-    for (const sourcetype of sourcetypes.value) {
+    for (const [profileIndex, sourcetype] of sourcetypes.value.entries()) {
       // Not `continue`: a cancelled run must not keep profiling the remaining
       // sourcetypes one discovery call at a time.
       if (this.#signal.aborted) {
         throw new HuntCancelledError("the environment profile was cancelled during field profiling (§24)")
       }
       const profiled = await safely<readonly FieldProfile[]>(
+        {
+          runId: this.#currentHuntId,
+          stepId: `profile-${profileCycle}-fields-${profileIndex}`,
+          operation: "metadata",
+          indexes: [sourcetype.index],
+          sourcetypes: [sourcetype.name],
+          remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+          reason: `profile fields for ${sourcetype.index}/${sourcetype.name}`,
+        },
         () => this.#splunk.profileFields(sourcetype.name, sourcetype.index),
         [],
       )
@@ -1954,6 +2101,31 @@ export class HuntController {
     }
     this.#currentProfile = profile
     return { profile, availability }
+  }
+
+  async #authorizeSearch(
+    request: ThreatHuntSearchRequest,
+  ): Promise<ThreatHuntSearchAuthorization> {
+    if (this.#actionExecutor === undefined) {
+      return {
+        kind: "allowed",
+        requestDigest: "legacy-controller-path",
+        decision: { kind: "allow", reason: "no action executor configured" },
+        facts: {
+          toolName: "legacy-controller-path",
+          readOnly: request.operation !== "evidence",
+          resources: [],
+        },
+      }
+    }
+    return this.#actionExecutor.authorize(request)
+  }
+
+  #completeSearch(
+    authorization: Extract<ThreatHuntSearchAuthorization, { kind: "allowed" }>,
+    outcome: "completed" | "failed",
+  ): void {
+    this.#actionExecutor?.completeExecution?.(authorization.requestDigest, outcome)
   }
 
   /** §25/§26: the records the snapshot will reference, from this snapshot's shard. */
@@ -2170,6 +2342,8 @@ interface CandidateEntity {
   field: string
   value: string
   count: number
+  /** §19: the entity's standing in its own field's distribution, when computed. */
+  standing?: ObservedEntity["standing"]
 }
 
 interface Facts {
@@ -2237,6 +2411,13 @@ interface ApplyContext {
  * boundary, and a shared guard would couple two files that must be able to
  * change independently.
  */
+function estateSpanSeconds(profile: SplunkEnvironmentProfile): number | undefined {
+  const estate = profile.estateWindow
+  if (estate === undefined) return undefined
+  const span = (Date.parse(estate.latest) - Date.parse(estate.earliest)) / 1000
+  return Number.isFinite(span) && span > 0 ? Math.round(span) : undefined
+}
+
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }

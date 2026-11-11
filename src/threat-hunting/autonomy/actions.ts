@@ -181,6 +181,19 @@ export interface RunAggregateSearchAction extends ActionRationale {
   concepts: readonly string[]
   desiredTimeRangeSeconds: number
   groupBy: readonly string[]
+  /**
+   * Optional: end the window this many seconds BEFORE the estate's newest
+   * event. One window is bounded; history usually is not. This lets the planner
+   * sweep earlier slices instead of only ever seeing the most recent one.
+   */
+  windowEndOffsetSeconds?: number
+  /**
+   * Optional DRILL-DOWN: narrow this aggregate to entities a prior aggregate
+   * surfaced, then group by a different dimension. This is how the planner
+   * profiles one outlier (which values does IT carry, and how rarely?) without
+   * anyone having told the system what a bad value looks like.
+   */
+  candidateEntityIds?: readonly string[]
 }
 
 /**
@@ -202,6 +215,12 @@ export interface RunEvidenceSearchAction extends ActionRationale {
    */
   candidateEntityIds: readonly string[]
   desiredTimeRangeSeconds: number
+  /**
+   * Optional: end the window this many seconds BEFORE the estate's newest
+   * event. One window is bounded; history usually is not. This lets the planner
+   * sweep earlier slices instead of only ever seeing the most recent one.
+   */
+  windowEndOffsetSeconds?: number
   /** Clamped against `QueryBudget.maxEvidenceSamples`. Never the effective cap. */
   maxSamplesRequested: number
 }
@@ -357,13 +376,16 @@ export function actionFingerprint(input: unknown): string {
       parts.push(normalize(action["objective"]))
       parts.push(sorted(action["concepts"]))
       parts.push(fingerprintElement(action["desiredTimeRangeSeconds"]))
+      parts.push(fingerprintElement(action["windowEndOffsetSeconds"] ?? 0))
       parts.push(sorted(action["groupBy"]))
+      parts.push(sorted(action["candidateEntityIds"] ?? []))
       break
     case "RUN_EVIDENCE_SEARCH":
       parts.push(fingerprintElement(action["hypothesisId"]))
       parts.push(normalize(action["objective"]))
       parts.push(sorted(action["candidateEntityIds"]))
       parts.push(fingerprintElement(action["desiredTimeRangeSeconds"]))
+      parts.push(fingerprintElement(action["windowEndOffsetSeconds"] ?? 0))
       break
     case "REFINE_HYPOTHESIS":
       parts.push(fingerprintElement(action["hypothesisId"]))

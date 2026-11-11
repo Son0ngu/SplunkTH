@@ -24,8 +24,8 @@ import { test, describe } from "node:test"
 import assert from "node:assert/strict"
 
 import { runBaseline } from "../src/cli/baseline-run.ts"
-import { FakeSplunkProvider } from "../src/threat-hunting/splunk/fake-splunk-provider.ts"
-import { SYNTHETIC_NOW } from "../src/threat-hunting/splunk/synthetic-environment.ts"
+import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
+import { SYNTHETIC_NOW } from "./support/synthetic-environment.ts"
 
 const NOW = (): Date => new Date(SYNTHETIC_NOW)
 

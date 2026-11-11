@@ -1,8 +1,9 @@
 import { get } from "./api.js"
-import { h, loadingState, errorState, toast } from "./ui.js"
+import { h, loadingState, errorState, replaceContent, toast } from "./ui.js"
 import {
   baseline,
   data,
+  decisions,
   hunts,
   notFound,
   overview,
@@ -15,6 +16,7 @@ import {
 const ROUTES = [
   { route: "overview", title: "Overview", href: "#/overview", view: overview },
   { route: "hunts", title: "Hunts", href: "#/hunts", view: hunts },
+  { route: "decisions", title: "Decisions", href: "#/decisions", view: decisions },
   { route: "proposals", title: "Proposals", href: "#/proposals", view: proposals },
   { route: "program", title: "Program", href: "#/program", view: program },
   { route: "data", title: "Data", href: "#/data", view: data },
@@ -30,7 +32,9 @@ const palette = document.getElementById("palette")
 const paletteInput = document.getElementById("palette-input")
 const paletteList = document.getElementById("palette-list")
 const envPill = document.getElementById("env-pill")
+const consoleStateText = document.getElementById("console-state-text")
 const themeButton = document.getElementById("theme")
+let renderGeneration = 0
 
 function parseHash() {
   const raw = window.location.hash.replace(/^#\/?/, "")
@@ -48,11 +52,12 @@ function setActive(route) {
 }
 
 async function render() {
+  const generation = ++renderGeneration
   const { route, segments, params } = parseHash()
   const known = ROUTES.find((entry) => entry.route === route)
   setActive(route)
   titleNode.textContent = known?.title ?? "Not found"
-  app.replaceChildren(loadingState())
+  replaceContent(app, loadingState())
   try {
     let nodes
     if (route === "proposal") {
@@ -62,10 +67,12 @@ async function render() {
     } else {
       nodes = await known.view(segments, params)
     }
-    app.replaceChildren(...(Array.isArray(nodes) ? nodes.flat(Infinity) : [nodes]))
+    if (generation !== renderGeneration) return
+    replaceContent(app, ...(Array.isArray(nodes) ? nodes.flat(Infinity) : [nodes]))
     window.scrollTo({ top: 0 })
   } catch (error) {
-    app.replaceChildren(errorState(error.message, () => void render()))
+    if (generation !== renderGeneration) return
+    replaceContent(app, errorState(error.message, () => void render()))
     toast(error.message, "error")
   }
 }
@@ -73,12 +80,23 @@ async function render() {
 async function loadEnvironment() {
   try {
     const payload = await get("/api/status")
-    const mode = payload.data?.environment
-    envPill.textContent = mode === "live" ? "LIVE" : "SYNTHETIC"
-    envPill.className = mode === "live" ? "pill pill--info" : "pill pill--neutral"
+    const data = payload.data ?? {}
+    const ready = data.ready === true
+    if (typeof data.version === "string") document.getElementById("app-version").textContent = `v${data.version} · private loopback`
+    const label = ready
+      ? "LIVE · READY"
+      : data.evidence === "unreachable"
+        ? "MCP UNREACHABLE"
+        : data.evidence === "ready" && data.model === "not-configured"
+          ? "MODEL REQUIRED"
+          : "SETUP REQUIRED"
+    envPill.textContent = label
+    envPill.className = ready ? "pill pill--supported" : data.evidence === "unreachable" ? "pill pill--refuted" : "pill pill--open"
+    consoleStateText.textContent = ready ? "Runtime ready" : "Runtime attention"
   } catch {
     envPill.textContent = "OFFLINE"
     envPill.className = "pill pill--refuted"
+    consoleStateText.textContent = "API offline"
   }
 }
 
@@ -104,7 +122,8 @@ function initTheme() {
 }
 
 function buildPalette() {
-  paletteList.replaceChildren(
+  replaceContent(
+    paletteList,
     ...ROUTES.map((entry) =>
       h("a", { href: entry.href, onClick: () => palette.close() }, entry.title),
     ),
@@ -125,6 +144,13 @@ function openPalette() {
   paletteInput.focus()
 }
 
+// Tapping the dimmed page (the scrim sits on .main) closes the drawer.
+document.querySelector(".main").addEventListener("click", (event) => {
+  if (rail.classList.contains("rail--open") && !menu.contains(event.target)) {
+    rail.classList.remove("rail--open")
+    menu.setAttribute("aria-expanded", "false")
+  }
+})
 menu.addEventListener("click", () => {
   const open = rail.classList.toggle("rail--open")
   menu.setAttribute("aria-expanded", String(open))
@@ -151,6 +177,11 @@ paletteInput.addEventListener("keydown", (event) => {
   }
 })
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && rail.classList.contains("rail--open")) {
+    rail.classList.remove("rail--open")
+    menu.setAttribute("aria-expanded", "false")
+    menu.focus()
+  }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault()
     openPalette()

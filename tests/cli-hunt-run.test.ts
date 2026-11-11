@@ -37,11 +37,12 @@ import { join } from "node:path"
 
 import { readThreatInput, runHunt, type HuntRunDependencies } from "../src/cli/hunt-run.ts"
 import { readProposalDocument } from "../src/cli/proposal-document.ts"
-import { FakeHuntPlanner, canonicalHuntScript } from "../src/threat-hunting/autonomy/planner.ts"
+import { FakeHuntPlanner, canonicalHuntScript } from "./support/scripted-planner.ts"
 import { HypothesisBuilder } from "../src/threat-hunting/planning/hypothesis-builder.ts"
 import { ThreatInterpreter } from "../src/threat-hunting/planning/threat-interpreter.ts"
-import { FakeKnowledgeProvider } from "../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
+import { FakeKnowledgeProvider } from "./support/fake-knowledge-provider.ts"
 import type { KnowledgeProvider } from "../src/threat-hunting/knowledge/knowledge-provider.ts"
+import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
 import type { ThreatInput } from "../src/threat-hunting/types/threat.ts"
 
 // ── fixtures ───────────────────────────────────────────────────────────────
@@ -142,6 +143,7 @@ function dependencies(): HuntRunDependencies {
   return {
     planner: scriptedPlanner(),
     knowledge: knowledgeWithoutExistingDetections(),
+    splunk: new FakeSplunkProvider(),
     now: NOW,
   }
 }
@@ -194,7 +196,12 @@ async function runWithDefaultKnowledge(
       ? {}
       : { noExclusionsJustification: extra.noExclusionsJustification }),
     write: (line) => lines.push(line),
-    dependencies: { planner: scriptedPlannerFor(threat), now: NOW },
+    dependencies: {
+      planner: scriptedPlannerFor(threat),
+      knowledge: new FakeKnowledgeProvider(),
+      splunk: new FakeSplunkProvider(),
+      now: NOW,
+    },
   })
   return { code, lines }
 }
@@ -265,7 +272,11 @@ describe("--hunt-run — one command from a threat document to a proposal", () =
       providerId: "not-a-provider",
       env: {},
       write: (line) => lines.push(line),
-      dependencies: { knowledge: knowledgeWithoutExistingDetections(), now: NOW },
+      dependencies: {
+        knowledge: knowledgeWithoutExistingDetections(),
+        splunk: new FakeSplunkProvider(),
+        now: NOW,
+      },
     })
     assert.equal(code, 2)
     assert.ok(
@@ -273,11 +284,25 @@ describe("--hunt-run — one command from a threat document to a proposal", () =
       `expected the unknown provider to be named, got:\n${lines.join("\n")}`,
     )
   })
+
+  test("refuses to run without a live evidence endpoint", async () => {
+    const { directory, path } = writeThreat()
+    const lines: string[] = []
+    const code = await runHunt({
+      threatPath: path,
+      proposalPath: join(directory, "proposal.json"),
+      providerId: "deepseek",
+      env: {},
+      write: (line) => lines.push(line),
+    })
+    assert.equal(code, 2)
+    assert.ok(lines.some((line) => /no synthetic evidence fallback/.test(line)))
+  })
 })
 
 // ── the run, with the synthetic knowledge plane's real answers ─────────────
 
-describe("--hunt-run — the synthetic knowledge plane, not an injected one", () => {
+describe("--hunt-run — injected test doubles exercise overlap behavior", () => {
   /**
    * WHY THE HUMAN REASON IS REQUIRED HERE
    *

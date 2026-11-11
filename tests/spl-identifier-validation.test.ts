@@ -20,8 +20,8 @@ import {
   createThreatHuntingTools,
   GuardedQueryRefused,
 } from "../src/threat-hunting/tools/register-threat-hunting-tools.ts"
-import { FakeKnowledgeProvider } from "../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "./support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
 import { validateAction } from "../src/threat-hunting/autonomy/action-validator.ts"
 import { QueryGuard } from "../src/threat-hunting/planning/query-guard.ts"
 import {

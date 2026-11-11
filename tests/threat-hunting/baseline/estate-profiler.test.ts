@@ -43,14 +43,14 @@ import { SplOptimizer } from "../../../src/threat-hunting/planning/spl-optimizer
 import { MIN_GROUPBY_COVERAGE } from "../../../src/threat-hunting/planning/telemetry-mapper.ts"
 import {
   FakeSplunkProvider,
-} from "../../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+} from "../../support/fake-splunk-provider.ts"
 import {
   SYNTHETIC_ESTATE_WINDOW,
   SYNTHETIC_FIELDS,
   SYNTHETIC_INDEXES,
   SYNTHETIC_NOW,
   SYNTHETIC_SOURCETYPES,
-} from "../../../src/threat-hunting/splunk/synthetic-environment.ts"
+} from "../../support/synthetic-environment.ts"
 import { renderWindow, searchWindow } from "../../../src/threat-hunting/planning/search-window.ts"
 import type { AggregateSearchResult, GuardedSearch, SplunkProvider } from "../../../src/threat-hunting/splunk/splunk-provider.ts"
 import type {
@@ -558,7 +558,7 @@ describe("the intent's required fields, filled honestly", () => {
     const run = await profiler(provider).profile(REQUEST, budget(), syntheticEnvironment())
 
     assert.match(run.spl ?? "", /^search index=endpoint sourcetype=acme:process /)
-    assert.match(run.spl ?? "", /\| stats count by host_name, process_command_line$/)
+    assert.match(run.spl ?? "", /\| stats count by host_name, process_command_line \| sort - count$/)
     assert.doesNotMatch(run.spl ?? "", /tstats/)
   })
 })

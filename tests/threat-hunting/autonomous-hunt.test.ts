@@ -36,12 +36,12 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import { HuntController } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
-import { FakeHuntPlanner, canonicalHuntScript } from "../../src/threat-hunting/autonomy/planner.ts"
+import { FakeHuntPlanner, canonicalHuntScript } from "../support/scripted-planner.ts"
 import type { HuntAction } from "../../src/threat-hunting/autonomy/actions.ts"
 import { MAX_PLANNER_STATE_BYTES } from "../../src/threat-hunting/autonomy/planner-state.ts"
 import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
-import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "../support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "../support/fake-splunk-provider.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 
 // ── §29: synthetic only ─────────────────────────────────────────────────────

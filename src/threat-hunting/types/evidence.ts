@@ -32,11 +32,62 @@ export interface Distribution {
   truncated: boolean
 }
 
+/**
+ * How one entity's count compares to the population it came from.
+ *
+ * WHY THIS IS COMPUTED FROM THE DISTRIBUTION AND NOT FROM A KEYWORD
+ *
+ * "Abnormally high request volume" is a claim about a POPULATION, so the only
+ * thing that can support it is the population's own shape. A marker list
+ * (`["acunetix", "nikto", …]`) is knowledge about one lab; a ratio against the
+ * median is knowledge about the data in front of the analyser, and it transfers
+ * to a DNS tunnelling hunt, a credential-stuffing hunt or an estate nobody has
+ * written a marker list for.
+ *
+ * So this carries the arithmetic and nothing else. It does NOT say "suspicious"
+ * — a backup server doing 28× the median of its peers is a true outlier and
+ * entirely benign. It is the number an analyst (or a planner) needs in order to
+ * ask the next question, and the interpretation stays with them.
+ */
+export interface EntityOutlierStatistics {
+  /**
+   * How many times the entity's count exceeds the MEDIAN count of its field's
+   * distribution. `undefined` when there are fewer than three distinct values,
+   * because a median over one or two points is the value itself and the ratio
+   * would be a tautology dressed as a finding.
+   *
+   * The median rather than the mean is deliberate: one enormous value drags a
+   * mean up until it describes nothing, which is precisely the case a hunt is
+   * looking for. The median stays put.
+   */
+  ratioToMedian?: number
+  /** The entity's share of all events its field's distribution accounted for. */
+  shareOfTotal: number
+  /** How many distinct values the field held in total, before any capping. */
+  distinctValues: number
+  /**
+   * `true` when this entity was the single largest in its field's distribution.
+   */
+  isLargest: boolean
+}
+
 /** An entity observed in the result, with the field it came from. */
 export interface ObservedEntity {
   field: string
   value: string
   count: number
+  /**
+   * How unusual this entity is within its own field's distribution.
+   *
+   * OPTIONAL ONLY FOR CONSTRUCTION CONVENIENCE, and deliberately not required:
+   * `ObservedEntity` is built in several places (the reducer, the evidence
+   * samples, tests) and forcing every one of them to compute statistics would
+   * make the simple paths carry the analytic one's cost. When it is absent the
+   * consumer must not infer "not an outlier" — the honest reading is "nobody
+   * computed it", which is why `describeEntityStanding` reports that case in
+   * words rather than as a zero.
+   */
+  standing?: EntityOutlierStatistics
 }
 
 /**

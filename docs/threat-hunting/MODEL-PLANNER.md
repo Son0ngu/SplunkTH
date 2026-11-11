@@ -31,7 +31,8 @@ src/threat-hunting/autonomy/model/
   prompt.ts                  the system contract and the state renderer
   decode.ts                  strict unknown → HuntAction decoding
   errors.ts                  failure classification
-  fake-planner-transport.ts  offline transport for tests
+
+tests/support/fake-planner-transport.ts   offline transport for tests
 ```
 
 The layout mirrors the NotebookLM adapter (TH6B) and the MCP adapter (TH6A)
@@ -168,6 +169,25 @@ requesting credentials, and if present it runs the real planner against the
 (finite termination, no invalid execution, guard respected, no SPL path, no
 publishing, every turn recorded) rather than an exact action sequence.
 
-**No live call has been made.** The DeepSeek provider in this repository has
-never reached the real API, and nothing in this document should be read as
-claiming otherwise.
+**A live DeepSeek call has now been made through the production supervised
+workflow.** On 2026-11-11, `npm run live:bots-supervised` completed ten planner
+turns against BOTSv1, proposed only closed-protocol actions, crossed the plan
+and evidence approval gates, and concluded `inconclusive` after six guarded
+Splunk searches. The deterministic validator refused an initially unjustified
+conclusion and the planner recovered on its next turn. Standard tests remain
+deterministic and make no network calls.
+
+## Discovery fields (current)
+
+Two optional action fields and four state fields let the planner work on an
+unfamiliar estate; see [../DESIGN.md](../DESIGN.md) section 3.
+
+- `RUN_AGGREGATE_SEARCH.candidateEntityIds` narrows an aggregate to surfaced
+  entities (drill-down). Unknown ids are refused, as for evidence searches.
+- `windowEndOffsetSeconds` on both search actions ends the window before the
+  estate's newest event (history sweep). The 7-day ceiling still applies.
+- State: `evidence.candidateEntities[].standing`, `evidence.lastVerdictReason`,
+  `environment.searchWindowMaxSeconds`, `environment.estateSpanSeconds`.
+
+The transport requests up to 4096 output tokens and the CLI allows the planner
+90 seconds per call and four consecutive unusable responses.

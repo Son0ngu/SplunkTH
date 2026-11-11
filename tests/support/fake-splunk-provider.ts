@@ -20,28 +20,28 @@
  * a wrong query return a wrong answer, which is the property the tests need.
  */
 
-import type { QueryBudget } from "../types/query.ts"
+import type { QueryBudget } from "../../src/threat-hunting/types/query.ts"
 import type {
   ExistingDetection,
   FieldProfile,
   LiveIndex,
   LiveSourcetype,
-} from "../types/telemetry.ts"
-import { knowledge, live } from "../types/provenance.ts"
+} from "../../src/threat-hunting/types/telemetry.ts"
+import { knowledge, live } from "../../src/threat-hunting/types/provenance.ts"
 import {
   epochSecondsOf,
   extractLookbackSeconds,
   searchWindow,
   windowsIntersect,
   type SearchWindow,
-} from "../planning/search-window.ts"
+} from "../../src/threat-hunting/planning/search-window.ts"
 import type {
   AggregateSearchResult,
   EvidenceSearchResult,
   GuardedSearch,
   SearchEstimate,
   SplunkProvider,
-} from "./splunk-provider.ts"
+} from "../../src/threat-hunting/splunk/splunk-provider.ts"
 import {
   SYNTHETIC_ESTATE_WINDOW,
   SYNTHETIC_EVENTS,

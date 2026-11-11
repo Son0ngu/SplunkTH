@@ -30,6 +30,8 @@ import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 
 import { createHuntToolSurface } from "../src/cli/threat-hunting-tools.ts"
+import { FakeKnowledgeProvider } from "./support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
 import { GuardedQueryRefused } from "../src/threat-hunting/tools/register-threat-hunting-tools.ts"
 import type { JsonValue } from "../src/types/json.ts"
 
@@ -47,6 +49,13 @@ const EXPECTED_TOOL_NAMES = [
   "run_hunt",
 ] as const
 
+function testSurface() {
+  return createHuntToolSurface({}, {
+    knowledge: new FakeKnowledgeProvider(),
+    splunk: new FakeSplunkProvider(),
+  })
+}
+
 /** Every `.ts` file under `src/`, as repo-relative paths. */
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -59,7 +68,7 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
 
 describe("the threat-hunting surface composes", () => {
   it("registers all eight tools", async () => {
-    const surface = await createHuntToolSurface()
+    const surface = await testSurface()
     assert.deepEqual(
       surface.tools.map((tool) => tool.descriptor.name),
       [...EXPECTED_TOOL_NAMES],
@@ -67,7 +76,7 @@ describe("the threat-hunting surface composes", () => {
   })
 
   it("builds the environment profile by ASKING the providers, not from a fixture", async () => {
-    const surface = await createHuntToolSurface()
+    const surface = await testSurface()
 
     assert.ok(surface.environment.indexes.length > 0, "no indexes were discovered")
     assert.ok(surface.environment.sourcetypes.length > 0, "no sourcetypes were discovered")
@@ -93,7 +102,7 @@ describe("the threat-hunting surface composes", () => {
     // A stubbed or omitted guard would accept this. `index=*` is the case
     // GUARD-01 was about, and it is asserted here through the composed surface
     // rather than through a hand-built tool, so the assertion covers the wiring.
-    const surface = await createHuntToolSurface()
+    const surface = await testSurface()
     const aggregate = surface.tools.find((t) => t.descriptor.name === "run_aggregate_search")
     assert.ok(aggregate !== undefined)
 
@@ -124,7 +133,7 @@ describe("the threat-hunting surface composes", () => {
     // resolves a window against that domain. A relative `earliest=-3600s` in the
     // composed SPL contradicts the typed window and the guard refuses it — the
     // tool would be unusable for the only estate it ships against.
-    const surface = await createHuntToolSurface()
+    const surface = await testSurface()
     const aggregate = surface.tools.find((t) => t.descriptor.name === "run_aggregate_search")
     assert.ok(aggregate !== undefined)
     const callable = aggregate.descriptor as unknown as {

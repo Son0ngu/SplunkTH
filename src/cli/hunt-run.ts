@@ -12,12 +12,10 @@
  * WHAT IT DOES, IN ORDER
  *
  *   threat JSON       validated as `{ id, kind, title, text }`
- *   planner           `--provider fake` → the canonical scripted planner
- *                     `--provider deepseek` → `ModelHuntPlanner` over the real
- *                     transport (the only path that needs a key)
- *   evidence plane    `SPLUNK_MCP_ENDPOINT` set → `SplunkMCPProvider` over
- *                     `HttpMcpClient`; unset → `FakeSplunkProvider`, stated as
- *                     synthetic in the summary rather than passed off as real
+ *   planner           `--provider deepseek` → `ModelHuntPlanner` over the real
+ *                     transport
+ *   evidence plane    `SplunkMCPProvider` over the configured live MCP endpoint;
+ *                     missing configuration is refused, never replaced by a fixture
  *   hunt              `HuntController.run(threat)`
  *   detection         `outcome.detection`, when the deterministic builder made
  *                     one — never invented here
@@ -30,8 +28,7 @@
  * decision belongs to `--review` on an interactive terminal. It never passes the
  * `plan` to `buildProposal` either — `readProposalDocument` refuses a plan it
  * cannot verify, so carrying one would make the document unreviewable. That is
- * the same decision `scripts/review-demo.ts` documents, made once here for the
- * CLI path rather than re-litigated.
+ * the proposal reader cannot verify one; the CLI path therefore omits it.
  *
  * It never synthesises the human's no-exclusions justification. If the rule has
  * no exclusions and the validator says one is required, no proposal is written
@@ -42,18 +39,21 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
-import { HuntController } from "../threat-hunting/autonomy/hunt-controller.ts"
-import { canonicalHuntScript, FakeHuntPlanner } from "../threat-hunting/autonomy/planner.ts"
+import {
+  HuntController,
+  type HuntOutcome,
+} from "../threat-hunting/autonomy/hunt-controller.ts"
+import type { ThreatHuntActionBoundary } from "../threat-hunting/runtime/action-executor.ts"
 import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
+import { DEFAULT_HUNT_BUDGET as DEFAULT_PLANNER_BUDGET } from "../threat-hunting/autonomy/budget.ts"
 import { DeepSeekPlannerTransport } from "../threat-hunting/autonomy/model/deepseek-planner-transport.ts"
 import { ModelHuntPlanner } from "../threat-hunting/autonomy/model/model-hunt-planner.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../threat-hunting/hunt-orchestrator.ts"
 import { HuntOrchestrator } from "../threat-hunting/hunt-orchestrator.ts"
-import { HypothesisBuilder } from "../threat-hunting/planning/hypothesis-builder.ts"
-import { ThreatInterpreter } from "../threat-hunting/planning/threat-interpreter.ts"
-import { FakeKnowledgeProvider } from "../threat-hunting/knowledge/fake-knowledge-provider.ts"
 import type { KnowledgeProvider } from "../threat-hunting/knowledge/knowledge-provider.ts"
-import { FakeSplunkProvider } from "../threat-hunting/splunk/fake-splunk-provider.ts"
+import { BOTSV1_KNOWLEDGE } from "../threat-hunting/knowledge/botsv1-knowledge.ts"
+import { StaticKnowledgeProvider, type StaticKnowledgeConfig } from "../threat-hunting/knowledge/static-knowledge-provider.ts"
+import { UnavailableKnowledgeProvider } from "../threat-hunting/knowledge/unavailable-knowledge-provider.ts"
 import type { SplunkProvider } from "../threat-hunting/splunk/splunk-provider.ts"
 import { SplunkMCPProvider } from "../threat-hunting/splunk/splunk-mcp-provider.ts"
 import { HttpSplunkMCPTransport } from "../threat-hunting/splunk/mcp/splunk-mcp-client.ts"
@@ -92,6 +92,13 @@ export interface HuntRunDependencies {
   readonly knowledge?: KnowledgeProvider
   readonly signal?: AbortSignal
   readonly now?: () => Date
+  readonly actionExecutor?: ThreatHuntActionBoundary
+  readonly onOutcome?: (input: {
+    outcome: HuntOutcome
+    controller: HuntController
+    startedAt: string
+    finishedAt: string
+  }) => void
 }
 
 export interface HuntRunOptions {
@@ -181,12 +188,6 @@ export function readThreatInput(text: string, source = "threat file"): ThreatInp
   }
 }
 
-/** The id the interpreter and builder will mint for this threat — not a guess. */
-function hypothesisIdOf(threat: ThreatInput): string {
-  const behavior = new ThreatInterpreter().interpret(threat)
-  return new HypothesisBuilder().build(threat, behavior).id
-}
-
 // ── provider selection ──────────────────────────────────────────────────────
 
 /**
@@ -202,6 +203,13 @@ const DEFAULT_DISCOVERY_LOOKBACK_SECONDS = 60 * 60
 export interface EvidencePlane {
   readonly splunk: SplunkProvider
   /** What the summary must say about where the evidence came from. */
+  readonly label: string
+  /** A metadata-only liveness probe; it runs no search. */
+  ping(signal?: AbortSignal): Promise<void>
+}
+
+export interface KnowledgePlane {
+  readonly knowledge: KnowledgeProvider
   readonly label: string
 }
 
@@ -242,10 +250,9 @@ function parseEstateWindow(
 export function evidencePlane(env: Readonly<Record<string, string | undefined>>): EvidencePlane {
   const endpoint = env["SPLUNK_MCP_ENDPOINT"]?.trim()
   if (endpoint === undefined || endpoint === "") {
-    return {
-      splunk: new FakeSplunkProvider(),
-      label: "SYNTHETIC (FakeSplunkProvider) — SPLUNK_MCP_ENDPOINT is not set",
-    }
+    throw new Error(
+      "SPLUNK_MCP_ENDPOINT is not configured. SplunkTH MVP has no synthetic evidence fallback.",
+    )
   }
 
   const discoveryIndexes = parseIndexAllowlist(env["SPLUNK_MCP_INDEXES"])
@@ -272,24 +279,53 @@ export function evidencePlane(env: Readonly<Record<string, string | undefined>>)
     maxProfiledFields: 200,
     ...(estateWindow === undefined ? {} : { estateWindow }),
   })
-  return { splunk, label: `live MCP ${endpoint}` }
+  return {
+    splunk,
+    label: "live Splunk MCP",
+    ping: (signal?: AbortSignal) => transport.ping(signal),
+  }
+}
+
+/**
+ * Choose only reviewed knowledge that belongs to the configured estate.
+ *
+ * BOTSv1 is the sole reviewed static pack currently shipped. Every other
+ * estate receives an explicit unavailable provider so a missing integration is
+ * recorded as unknown instead of silently importing ACME fixture facts.
+ */
+export function knowledgePlane(
+  env: Readonly<Record<string, string | undefined>>,
+): KnowledgePlane {
+  // An estate's own reviewed pack, as a JSON file. This is how a new estate is
+  // onboarded without touching code; it takes precedence over the shipped lab pack.
+  const packPath = env["SPLUNKTH_KNOWLEDGE_PACK"]?.trim()
+  if (packPath !== undefined && packPath !== "") {
+    const pack = JSON.parse(readFileSync(resolve(packPath), "utf8")) as StaticKnowledgeConfig
+    for (const key of ["indexes", "sourcetypes", "fields"] as const) {
+      if (!Array.isArray(pack[key])) throw new Error(`knowledge pack ${packPath}: \`${key}\` must be an array`)
+    }
+    if (typeof pack.sourceId !== "string" || pack.sourceId === "") {
+      throw new Error(`knowledge pack ${packPath}: \`sourceId\` must be a non-empty string`)
+    }
+    const knowledge = new StaticKnowledgeProvider(pack)
+    return { knowledge, label: `reviewed static pack (${knowledge.sourceId}, from ${packPath})` }
+  }
+  const indexes = parseIndexAllowlist(env["SPLUNK_MCP_INDEXES"])
+  if (indexes.length === 1 && indexes[0] === "botsv1") {
+    const knowledge = new StaticKnowledgeProvider(BOTSV1_KNOWLEDGE)
+    return { knowledge, label: `reviewed static pack (${knowledge.sourceId})` }
+  }
+  const knowledge = new UnavailableKnowledgeProvider()
+  return { knowledge, label: "unavailable (no reviewed pack configured)" }
 }
 
 export function plannerFor(
   providerId: string,
-  threat: ThreatInput,
+  _threat: ThreatInput,
   env: Readonly<Record<string, string | undefined>>,
   model: string | undefined,
 ): { planner: HuntPlanner; label: string } {
   switch (providerId) {
-    case "fake":
-      // A scripted planner, stated as such. It is the canonical §23 sequence
-      // and it exercises every real component above it; it is not a model, and
-      // the summary says so rather than implying a reasoning step happened.
-      return {
-        planner: new FakeHuntPlanner(canonicalHuntScript(hypothesisIdOf(threat))),
-        label: "scripted (canonical sequence, --provider fake) — not a model",
-      }
     case "deepseek": {
       const provider = createProvider({
         id: "deepseek",
@@ -305,7 +341,7 @@ export function plannerFor(
     }
     default:
       throw new Error(
-        `unknown provider "${providerId}" for --hunt-run (expected "deepseek" or "fake")`,
+        `unknown provider "${providerId}" for --hunt-run (expected "deepseek")`,
       )
   }
 }
@@ -434,11 +470,15 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     return 2
   }
 
-  const knowledge = options.dependencies?.knowledge ?? new FakeKnowledgeProvider()
-  const knowledgeLabel =
+  const selectedKnowledge =
     options.dependencies?.knowledge === undefined
-      ? `synthetic (${knowledge.sourceId})`
-      : `injected (${knowledge.sourceId})`
+      ? knowledgePlane(env)
+      : {
+          knowledge: options.dependencies.knowledge,
+          label: `injected (${options.dependencies.knowledge.sourceId})`,
+        }
+  const knowledge = selectedKnowledge.knowledge
+  const knowledgeLabel = selectedKnowledge.label
 
   let plane: EvidencePlane
   let planner: HuntPlanner
@@ -447,7 +487,11 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     plane =
       options.dependencies?.splunk === undefined
         ? evidencePlane(env)
-        : { splunk: options.dependencies.splunk, label: "injected (test)" }
+        : {
+            splunk: options.dependencies.splunk,
+            label: "injected provider",
+            ping: async () => {},
+          }
     const selected =
       options.dependencies?.planner === undefined
         ? plannerFor(options.providerId, threat, env, options.model)
@@ -464,16 +508,111 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     splunk: plane.splunk,
     planner,
     queryBudget: DEFAULT_QUERY_BUDGET,
+    // Wider than the test-sized default: a real estate holds more history than
+    // one search window, so the planner needs room to sweep and drill down.
+    // Every search still passes the guard and the SOC approval gate.
+    huntBudget: {
+      ...DEFAULT_PLANNER_BUDGET,
+      maxPlannerTurns: 24,
+      maxAggregateSearches: 10,
+      maxEvidenceSearches: 4,
+      maxTotalQueries: 12,
+      // A live model sometimes wraps its JSON in prose; the decoder refuses it
+      // (by design) and feeds back, so allow a few corrections, not two.
+      maxInvalidActions: 4,
+    },
+    // 30s was too tight for a live reasoning model behind a proxy.
+    plannerTimeoutMs: 90_000,
     now,
+    ...(options.dependencies?.actionExecutor === undefined
+      ? {}
+      : { actionExecutor: options.dependencies.actionExecutor }),
   })
 
   options.write(`threat        ${threat.id} (${threat.kind}) — ${threat.title}`)
   options.write(`planner       ${plannerLabel}`)
   options.write(`evidence      ${plane.label}`)
   options.write(`knowledge     ${knowledgeLabel}`)
+  options.write("phase         environment — loading knowledge and profiling live Splunk fields")
 
   const signal = options.dependencies?.signal ?? new AbortController().signal
-  const outcome = await controller.run(threat, { signal })
+  const startedAt = isoNow()
+  let reportedTurns = 0
+  let reportedPlannerRecords = 0
+  let reportedEvidenceEntries = 0
+  const queryStates = new Map<string, string>()
+  const reportProgress = (): void => {
+    const turns =
+      controller.huntBudget.maxPlannerTurns - controller.budgetRemaining.plannerTurnsRemaining
+    while (reportedTurns < turns) {
+      reportedTurns += 1
+      options.write(`progress      turn ${reportedTurns} — DeepSeek planner call started`)
+    }
+
+    const plannerRecords = controller.plannerLedger.all()
+    for (let index = reportedPlannerRecords; index < plannerRecords.length; index += 1) {
+      const record = plannerRecords[index]
+      if (record === undefined) continue
+      options.write(
+        `action        turn ${record.plannerTurn}: ${record.chosenAction?.type ?? "(planner call)"} — ` +
+          `${record.validation.accepted ? record.execution.status : "refused"}; ${record.execution.detail}`,
+      )
+    }
+    reportedPlannerRecords = plannerRecords.length
+
+    const evidenceEntries = controller.evidenceLedger.all()
+    for (let index = reportedEvidenceEntries; index < evidenceEntries.length; index += 1) {
+      const entry = evidenceEntries[index]
+      if (entry === undefined) continue
+      options.write(
+        `analysis      ${entry.id} — ${entry.stance} confidence=${Math.round(entry.confidence * 100)}%; ${entry.finding}`,
+      )
+    }
+    reportedEvidenceEntries = evidenceEntries.length
+
+    for (const record of controller.queryLedger.all()) {
+      const previous = queryStates.get(record.id)
+      const executableSpl =
+        record.executedSPL ?? record.guardDecision.rewrittenSpl ?? record.generatedSPL
+      if (previous === undefined) {
+        // The public trace preserves the trust order: final guarded SPL exists
+        // before an MCP execution is described as started.
+        options.write(`mcp-spl       ${record.id} — ${executableSpl}`)
+        options.write(
+          `mcp-query     ${record.id} — ${record.stage.toLowerCase()} guard=${record.guardDecision.status} status=${record.executionStatus}`,
+        )
+      }
+      if (record.executionStatus !== "pending" && previous !== record.executionStatus) {
+        const summary = record.resultSummary
+        options.write(
+          `mcp-result    ${record.id} — status=${record.executionStatus}` +
+            (summary === undefined
+              ? record.failure === undefined
+                ? ""
+                : ` error=${record.failure.category}`
+              : ` events=${summary.totalEvents} rows=${summary.returnedRows}` +
+                (summary.elapsedMs === undefined ? "" : ` elapsed=${summary.elapsedMs}ms`)),
+        )
+      }
+      queryStates.set(record.id, record.executionStatus)
+    }
+  }
+  const progressTimer = setInterval(reportProgress, 250)
+  progressTimer.unref()
+  let outcome
+  try {
+    outcome = await controller.run(threat, { signal })
+  } finally {
+    clearInterval(progressTimer)
+    reportProgress()
+  }
+  options.dependencies?.onOutcome?.({
+    outcome,
+    controller,
+    startedAt,
+    finishedAt: isoNow(),
+  })
+  options.write(`phase         complete — autonomous loop stopped: ${outcome.termination}`)
 
   options.write(
     `verdict       ${outcome.finalStatus} (${outcome.termination}) — ${outcome.terminationDetail}`,
@@ -482,6 +621,34 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     `record        ${outcome.plannerTurns} planner turn(s), ${outcome.plannerRecordIds.length} planner record(s), ` +
       `${outcome.reconciliationRecordIds.length} reconciliation record(s), snapshot ${outcome.snapshotId}`,
   )
+
+  // WHY THE REFUSALS ARE PRINTED
+  //
+  // `verdict` names the termination (`repeated-invalid-actions`) but not the
+  // reason, and the reason is the only actionable part. A model planner against a
+  // live endpoint fails by returning a payload the protocol does not accept, and
+  // without this line the operator sees "the planner was wrong twice" and has no
+  // way to learn HOW — which turns a one-line diagnosis into writing a probe.
+  //
+  // Every refused turn is on the ledger already; this reads it rather than
+  // re-deriving anything, so what is printed is what was recorded.
+  for (const entry of controller.plannerLedger.forHunt(outcome.huntId)) {
+    if (entry.validation.accepted) continue
+    const codes =
+      entry.validation.violations.map((violation) => violation.code).join(", ") || "no violation recorded"
+    options.write(
+      `refused       turn ${entry.plannerTurn}: ${entry.chosenAction?.type ?? "(no type)"} — ${codes}`,
+    )
+    for (const violation of entry.validation.violations) {
+      options.write(`              ${violation.message}`)
+    }
+  }
+  for (const entry of controller.plannerLedger.forHunt(outcome.huntId)) {
+    if (entry.plannerCall.status === "ok") continue
+    options.write(
+      `planner-call  turn ${entry.plannerTurn}: ${entry.plannerCall.status} — ${entry.plannerCall.failure ?? "no detail"}`,
+    )
+  }
 
   const candidate = outcome.detection
   if (candidate === undefined) {

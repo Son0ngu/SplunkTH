@@ -26,12 +26,12 @@ import type {
   IndexKnowledge,
   SearchGuideline,
   SourcetypeKnowledge,
-} from "../types/telemetry.ts"
-import { knowledge } from "../types/provenance.ts"
+} from "../../src/threat-hunting/types/telemetry.ts"
+import { knowledge } from "../../src/threat-hunting/types/provenance.ts"
 import type {
   KnowledgeProvider,
   KnowledgeTelemetryLookup,
-} from "./knowledge-provider.ts"
+} from "../../src/threat-hunting/knowledge/knowledge-provider.ts"
 import {
   SYNTHETIC_DATA_MODELS,
   SYNTHETIC_EXISTING_DETECTIONS,
@@ -40,7 +40,7 @@ import {
   SYNTHETIC_INDEXES,
   SYNTHETIC_SOURCE_ID,
   SYNTHETIC_SOURCETYPES,
-} from "../splunk/synthetic-environment.ts"
+} from "./synthetic-environment.ts"
 
 /**
  * Where the knowledge plane was last reviewed. Deliberately in the past — a

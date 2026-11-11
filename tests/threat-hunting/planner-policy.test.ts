@@ -24,16 +24,16 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import { HuntController } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
-import { FakeHuntPlanner, canonicalHuntScript } from "../../src/threat-hunting/autonomy/planner.ts"
-import { allowedActions } from "../../src/threat-hunting/autonomy/allowed-actions.ts"
+import { FakeHuntPlanner, canonicalHuntScript } from "../support/scripted-planner.ts"
+import { allowedActions, explainAllowList } from "../../src/threat-hunting/autonomy/allowed-actions.ts"
 import type { AllowedActionInput } from "../../src/threat-hunting/autonomy/allowed-actions.ts"
 import {
   validateAgainstState,
   type StateValidationContext,
 } from "../../src/threat-hunting/autonomy/action-validator.ts"
 import { BudgetLedger, DEFAULT_HUNT_BUDGET, type HuntBudget } from "../../src/threat-hunting/autonomy/budget.ts"
-import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "../support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "../support/fake-splunk-provider.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 import type { QueryBudget } from "../../src/threat-hunting/types/query.ts"
@@ -173,6 +173,35 @@ describe("§16 — allowedNextActions is computed from state, never chosen", () 
       allowedActions(after).includes("RUN_AGGREGATE_SEARCH"),
       "a search must be offered once telemetry has been verified (§19)",
     )
+  })
+
+  it("withholds searches after verification when no telemetry mapping is executable (§11)", () => {
+    const input = {
+      hypothesisCount: 1,
+      openHypotheses: 1,
+      hasExecutableMapping: false,
+      hasLiveVerification: false,
+      hasCandidateEntities: false,
+      hasEvidence: false,
+      knowledgeAvailability: "available" as const,
+      evidenceAvailability: "available" as const,
+      maxTelemetryVerifications: 4,
+      remaining: {
+        plannerTurnsRemaining: 10,
+        hypothesesRemaining: 2,
+        knowledgeLookupsRemaining: 3,
+        telemetryVerificationsRemaining: 3,
+        aggregateSearchesRemaining: 4,
+        evidenceSearchesRemaining: 3,
+        refinementsRemaining: 2,
+      },
+    }
+
+    const allowed = allowedActions(input)
+    assert.ok(!allowed.includes("RUN_AGGREGATE_SEARCH"))
+    assert.ok(!allowed.includes("RUN_EVIDENCE_SEARCH"))
+    assert.ok(allowed.includes("CONCLUDE_HUNT"))
+    assert.match(explainAllowList(input, allowed), /no executable telemetry mapping/u)
   })
 
   /**

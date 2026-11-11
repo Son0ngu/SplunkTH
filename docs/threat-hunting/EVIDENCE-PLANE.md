@@ -4,8 +4,8 @@
 > observing it. Overrides the knowledge plane for execution.
 
 Contract: `src/threat-hunting/splunk/splunk-provider.ts`
-Offline implementation: `src/threat-hunting/splunk/fake-splunk-provider.ts`
-Fixture it observes: `src/threat-hunting/splunk/synthetic-environment.ts`
+Offline implementation: `tests/support/fake-splunk-provider.ts`
+Fixture it observes: `tests/support/synthetic-environment.ts`
 
 ---
 

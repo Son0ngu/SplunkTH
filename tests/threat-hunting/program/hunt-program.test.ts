@@ -40,7 +40,7 @@ import type {
   OrchestratorRunner,
 } from "../../../src/threat-hunting/program/hunt-program.ts"
 import { HuntController } from "../../../src/threat-hunting/autonomy/hunt-controller.ts"
-import { FakeHuntPlanner, canonicalHuntScript } from "../../../src/threat-hunting/autonomy/planner.ts"
+import { FakeHuntPlanner, canonicalHuntScript } from "../../support/scripted-planner.ts"
 import { DEFAULT_HUNT_BUDGET } from "../../../src/threat-hunting/hunt-orchestrator.ts"
 import type { HuntResult } from "../../../src/threat-hunting/hunt-orchestrator.ts"
 import type { HuntOutcome } from "../../../src/threat-hunting/autonomy/hunt-controller.ts"
@@ -48,8 +48,8 @@ import { InMemoryReconciliationLedger } from "../../../src/threat-hunting/reconc
 import { InMemorySnapshotStore } from "../../../src/threat-hunting/reconciliation/snapshot.ts"
 import type { EnvironmentSnapshot } from "../../../src/threat-hunting/reconciliation/snapshot.ts"
 import type { ReconciliationRecord } from "../../../src/threat-hunting/reconciliation/types.ts"
-import { FakeKnowledgeProvider } from "../../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "../../support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "../../support/fake-splunk-provider.ts"
 import { InMemoryHuntProgramStore } from "../../../src/threat-hunting/program/store.ts"
 import type { ThreatInput } from "../../../src/threat-hunting/types/threat.ts"
 import type {

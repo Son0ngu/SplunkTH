@@ -35,7 +35,7 @@ import {
   searchWindow,
   type SearchWindow,
 } from "../../src/threat-hunting/planning/search-window.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeSplunkProvider } from "../support/fake-splunk-provider.ts"
 import { guardedSearch } from "../../src/threat-hunting/splunk/splunk-provider.ts"
 import { derived } from "../../src/threat-hunting/types/provenance.ts"
 import {

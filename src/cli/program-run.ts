@@ -31,14 +31,13 @@ import { resolve } from "node:path"
 import { HuntController } from "../threat-hunting/autonomy/hunt-controller.ts"
 import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../threat-hunting/hunt-orchestrator.ts"
-import { FakeKnowledgeProvider } from "../threat-hunting/knowledge/fake-knowledge-provider.ts"
 import type { KnowledgeProvider } from "../threat-hunting/knowledge/knowledge-provider.ts"
 import { executionFromOutcome, HuntProgram } from "../threat-hunting/program/hunt-program.ts"
 import { JsonFileHuntProgramStore } from "../threat-hunting/program/store.ts"
 import type { SplunkProvider } from "../threat-hunting/splunk/splunk-provider.ts"
 import type { ThreatInput } from "../threat-hunting/types/threat.ts"
 
-import { evidencePlane, plannerFor, readThreatInput } from "./hunt-run.ts"
+import { evidencePlane, knowledgePlane, plannerFor, readThreatInput } from "./hunt-run.ts"
 
 export type ProgramMode = "report" | "record"
 
@@ -112,7 +111,7 @@ async function recordHunt(
   }
 
   const knowledge: KnowledgeProvider =
-    options.dependencies?.knowledge ?? new FakeKnowledgeProvider()
+    options.dependencies?.knowledge ?? knowledgePlane(env).knowledge
 
   let splunk: SplunkProvider
   let planner: HuntPlanner

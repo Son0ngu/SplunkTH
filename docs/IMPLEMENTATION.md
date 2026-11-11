@@ -291,23 +291,24 @@ These are real and deliberate; none is a placeholder pretending to be finished.
    call site need not change when compaction lands. **Deferred deliberately; it
    does not block the Splunk specialisation.**
 
-4. **No persistent rule store.** Approvals are per-session in memory. The default
-   resolver is `DenyAllApprovalResolver`; nothing auto-approves.
+4. **No persistent generic permission-rule store.** The default resolver remains
+   `DenyAllApprovalResolver`; nothing auto-approves. The SOC hunt workflow now
+   persists its narrower plan, evidence and scope decisions with operator,
+   revision and request digest under the durable run store.
 
 5. **`GitStatus` / `GitDiff` tools are absent.** Deliberate: `Bash` covers them,
    and a tool that shells out to git adds a process-spawn path for little gain.
    Worth revisiting if the permission layer ever wants to see git invocations as
    structured facts.
 
-6. **Live provider compatibility is PARTLY verified, and the split matters.** The
-   generic harness's own network adapter — DeepSeek, M4 — has still never called
-   the live API, so *that* claim remains unverified (see below). The
-   threat-hunting evidence adapter is a different matter and is now partly
-   live-verified against a real Splunk server; see gap 7.
+6. **Live provider compatibility is verified for the supervised hunt surface,
+   and the split matters.** DeepSeek and the Splunk evidence adapter ran together
+   through the production browser API against BOTSv1 on 2026-11-11. This does
+   not make the separate NotebookLM adapter or every MCP helper live-verified.
 
 Threat-hunting specialization — gaps, all deliberate:
 
-7. **No LIVE MCP — except the Splunk search path, which now has been run live.**
+7. **The Splunk supervised-hunt MCP surface has been run live.**
    Both adapters are implemented behind the existing provider
    interfaces — `SplunkMCPProvider` (TH6A) and `NotebookLMKnowledgeProvider`
    (TH6B) — and no consumer changed. The NotebookLM side has still never touched
@@ -318,23 +319,20 @@ Threat-hunting specialization — gaps, all deliberate:
    with counts, a seven-day `tstats` aggregate, the recorded window equalling the
    requested one, the ground-truth hour at exactly **35,540** events, and an
    eight-day request refused before it reached the network. See
-   `docs/threat-hunting/MCP-ADAPTER.md` §1, which records the status as
-   **PARTLY — the search path, against BOTSv1**.
+   `docs/threat-hunting/MCP-ADAPTER.md` §1. A second supervised run used
+   `profileFields`, two `runAggregateSearch` calls and three
+   `runEvidenceSearch` calls through the guarded runtime and SOC evidence gates.
 
-   That "partly" is load-bearing, and the four methods it excludes are named
-   rather than implied: `profileFields`, `estimateSearch`, `runEvidenceSearch` and
-   `lookupDetection` have scripted and injected-fetch tests only. The transport's
-   `ping` has no verification statement at all. A green search path does not
-   exercise their wire assumptions, so they remain **offline-tested, not
-   live-verified**, and `NotebookLMKnowledgeProvider` remains so in its entirety.
+   The remaining exclusions are named rather than implied: `estimateSearch`,
+   `lookupDetection` and transport `ping` have no live claim, and
+   `NotebookLMKnowledgeProvider` remains offline-tested only.
    The two requirements a real evidence adapter must not lose are documented in
    `docs/threat-hunting/EVIDENCE-PLANE.md`: coverage (not just existence) and
    sample values, since both feed the §10 mismatch detection.
 
-8. **TH6C reconciles two planes that are both synthetic here.** The
-   `ReconciliationEngine` is deterministic and fully tested, but every
-   reconciliation it has performed in this repo was between
-   `FakeKnowledgeProvider` and `FakeSplunkProvider`. That is enough to prove the
+8. **TH6C is deterministic and has now reconciled the reviewed BOTSv1 knowledge
+   pack against live Splunk profiling.** Its broad state vocabulary remains
+   covered by synthetic tests. That is enough to prove the
    POLICY — the state vocabulary, the execution gate, the retention bound, the
    snapshot immutability — and not enough to prove it against a real enterprise's
    drift. Two requirements are unimplementable as literally written against the
@@ -380,7 +378,7 @@ Threat-hunting specialization — gaps, all deliberate:
 | M1 — FakeProvider + AgentLoop | **complete** | text and tool-call scripts, retries, transitions |
 | M2 — tool runtime + permissions | **complete** | Read/Write/Edit/Glob/Grep/Bash, fail-closed coordinator |
 | M3 — multi-turn lifecycle | **complete** | the deterministic end-to-end test passes |
-| M4 — DeepSeek adapter | **implemented, NOT verified live** | see below |
+| M4 — DeepSeek adapter | **complete; production planner path live-verified** | ten structured planner turns in the 2026-11-11 BOTSv1 supervised run |
 
 The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 
@@ -392,31 +390,26 @@ The threat-hunting specialization (separate slice, `docs/threat-hunting/`):
 | TH3 — reducer, ledger, analyzer | **complete** | §19–§21 |
 | TH4 — detection builder + overlap analysis | **complete** | §22–§24 |
 | TH5 — synthetic E2E, efficiency tests, docs | **complete** | §25, §26, §30 |
-| TH6A — Splunk MCP evidence adapter | **complete; search path live-verified against BOTSv1** | §28; [MCP-ADAPTER.md](threat-hunting/MCP-ADAPTER.md) §1 — four methods remain offline-only |
+| TH6A — Splunk MCP evidence adapter | **complete; supervised hunt surface live-verified against BOTSv1** | §28; [MCP-ADAPTER.md](threat-hunting/MCP-ADAPTER.md) §1 — `estimateSearch`, `lookupDetection` and transport `ping` remain outside the claim |
 | TH6B — NotebookLM knowledge adapter | **complete, offline-tested** | §28 |
-| TH6C — knowledge/evidence reconciliation | **complete, offline-tested** | only synthetic planes exist |
+| TH6C — knowledge/evidence reconciliation | **complete, offline-tested and BOTSv1 live-exercised** | reviewed static knowledge reconciled with live field profiling |
 | TH7A — action protocol + controller state machine | **complete, offline-tested** | §2, §6 |
 | TH7B — scripted planner, offline E2E | **complete, offline-tested** | §7, §23 |
-| TH7C — structured model planner adapter | **complete, offline-tested — no live call made** | §3–§11 |
+| TH7C — structured model planner adapter | **complete, offline-tested and live-exercised** | seven closed-protocol DeepSeek turns in the supervised acceptance |
 | TH7D — adversarial, budget, loop, degraded-plane, cancellation closure | **complete, offline-tested** | §13–§36 |
 | DET-01 — detection engineering pipeline (IR → compile → validate → backtest → proposal → human decision) | **complete, offline-tested** | [DET-01-COMPLETION.md](milestones/DET-01-COMPLETION.md) · tag `v0.4.0-det-01` |
 | PEAK-01 — the hunt program layer (backlog, gap register, metrics, report) | **complete, offline-tested** | [HUNT-PROGRAM.md](threat-hunting/HUNT-PROGRAM.md) |
 | PEAK-02 — baseline / EDA hunting | **complete, offline-tested** | [BASELINE-HUNT.md](threat-hunting/BASELINE-HUNT.md) |
 | LIVE-01 Phase D — the MCP HTTP client | **complete, offline-tested** | [LIVE-01-RUNTIME-DECISION.md](LIVE-01-RUNTIME-DECISION.md) §8 — hand-written over Node built-ins, so the zero-dependency invariant survives |
-| Live verification against a Splunk server | **PARTLY — the search path, against BOTSv1** | [MCP-ADAPTER.md](threat-hunting/MCP-ADAPTER.md) §1. `scripts/live-splunk-smoke.ts` green on six checks; `profileFields`, `estimateSearch`, `runEvidenceSearch`, `lookupDetection` and transport `ping` not exercised |
+| Live verification against a Splunk server | **Yes for the supervised hunt surface, against BOTSv1** | smoke checks plus `profileFields`, aggregate and evidence execution; `estimateSearch`, `lookupDetection` and transport `ping` not exercised |
 | Live verification against a NotebookLM server | **not started — no server available** | LIVE-02; the §24 smoke test was skipped, not passed |
 | LIVE-01 S0–S9 (the full probe suite) | **never executed** | §24, §27; unschedulable while C1–C3 (deployed server, reachable endpoint, credential) are unmet |
 
-**M4 is deliberately not marked complete.** The adapter is written against the
-public DeepSeek API contract, verified from the official documentation rather
-than from memory, and covered by 13 offline tests that assert the request body,
-the SSE reassembly of fragmented tool calls, the error vocabulary, and that the
-API key never leaves the `Authorization` header. What has **not** happened is a
-call to the live API: no `DEEPSEEK_API_KEY` was present in the environment, so
-`npm run live:deepseek` reported SKIPPED.
-
-Per the task's own instruction — *do not mark M4 complete if live/tool-call
-compatibility has not been verified* — M4 stays open until someone runs:
+**M4 is complete for the production planner path.** The adapter is covered by
+13 offline tests for request shape, fragmented SSE tool-call reassembly, error
+vocabulary and key hygiene. The 2026-11-11 supervised BOTSv1 acceptance then
+made ten real structured DeepSeek turns through the same composition root.
+The smaller adapter smoke remains available independently:
 
 ```bash
 DEEPSEEK_API_KEY=... npm run live:deepseek

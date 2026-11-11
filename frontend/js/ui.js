@@ -6,21 +6,33 @@ export function h(tag, attrs = {}, ...children) {
     if (value === undefined || value === null || value === false) continue
     if (key === "class") node.className = value
     else if (key === "text") node.textContent = value
-    else if (key === "html") node.innerHTML = value
     else if (key === "dataset") Object.assign(node.dataset, value)
     else if (key.startsWith("on") && typeof value === "function") {
       node.addEventListener(key.slice(2).toLowerCase(), value)
     } else node.setAttribute(key, value === true ? "" : String(value))
   }
-  for (const child of children.flat(Infinity)) {
-    if (child === undefined || child === null || child === false) continue
-    node.append(child instanceof Node ? child : document.createTextNode(String(child)))
-  }
+  node.append(...domChildren(children))
   return node
+}
+
+/**
+ * DOM's native replaceChildren stringifies nullish arguments. Views use null
+ * as the absence of an optional panel, so all dynamic replacement goes through
+ * this boundary just like h() does.
+ */
+export function replaceContent(node, ...children) {
+  node.replaceChildren(...domChildren(children))
 }
 
 export function clear(node) {
   node.replaceChildren()
+}
+
+function domChildren(children) {
+  return children
+    .flat(Infinity)
+    .filter((child) => child !== undefined && child !== null && child !== false)
+    .map((child) => (child instanceof Node ? child : document.createTextNode(String(child))))
 }
 
 export function linesOf(payload) {
@@ -47,9 +59,9 @@ export function statusKind(text) {
   const value = String(text ?? "").toLowerCase()
   if (value.includes("support")) return "supported"
   if (value.includes("refut")) return "refuted"
-  if (value.includes("awaiting") || value.includes("open") || value.includes("needs-work")) return "open"
+  if (value.includes("awaiting") || value.includes("open") || value.includes("needs-work") || value.includes("queued")) return "open"
   if (value.includes("insufficient") || value.includes("environment") || value.includes("unknown")) return "env"
-  if (value.includes("match") || value.includes("allow")) return "info"
+  if (value.includes("match") || value.includes("allow") || value.includes("running") || value.includes("planning") || value.includes("profiling") || value.includes("investigating") || value.includes("concluding")) return "info"
   return "neutral"
 }
 
@@ -67,6 +79,15 @@ export function tile({ span = "4", label, value, meta, body, actions, inset = fa
     meta === undefined ? null : h("div", { class: "tile-meta" }, meta),
     body === undefined ? null : h("div", { class: "tile-body" }, body),
     actions === undefined ? null : h("div", { class: "tile-actions" }, actions),
+  )
+}
+
+export function pageIntro(kicker, title, description, actions) {
+  return h(
+    "section",
+    { class: "page-intro span-all" },
+    h("div", { class: "page-intro-copy" }, h("div", { class: "eyebrow" }, kicker), h("h2", {}, title), h("p", {}, description)),
+    actions === undefined ? null : h("div", { class: "page-intro-actions" }, actions),
   )
 }
 
@@ -93,6 +114,28 @@ export function codeBlock(text, label) {
 
 export function logBlock(lines) {
   return h("pre", { class: "log", "aria-label": "Command output" }, (lines ?? []).join("\n"))
+}
+
+const TRACE_GROUPS = {
+  All: /./,
+  Planner: /\s(action|progress|plan|phase)\s/,
+  Permission: /\s(permission|approval)\s/,
+  Query: /\smcp-(spl|query|result)\s/,
+  Analysis: /\s(analysis|verdict|record|detection)\s/,
+}
+
+/** The trace log with category chips. Filtering is local: no refetch. */
+export function traceBlock(lines) {
+  const log = logBlock(lines)
+  const chips = Object.keys(TRACE_GROUPS).map((name) =>
+    h("button", { type: "button", class: "chip", "aria-pressed": String(name === "All"), onClick: () => select(name) }, name),
+  )
+  function select(name) {
+    for (const chip of chips) chip.setAttribute("aria-pressed", String(chip.textContent === name))
+    const kept = lines.filter((line) => TRACE_GROUPS[name].test(line))
+    log.textContent = kept.length === 0 ? `No ${name.toLowerCase()} events yet.` : kept.join("\n")
+  }
+  return h("div", {}, h("div", { class: "trace-filters", role: "group", "aria-label": "Filter trace" }, chips), log)
 }
 
 export function emptyState(title, text, action) {

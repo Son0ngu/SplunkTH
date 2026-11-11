@@ -281,6 +281,13 @@ function groupByFields(
   if (host !== undefined) preferred.push(host)
   if (user !== undefined) preferred.push(user)
 
+  if (mapping.concept === "http request") {
+    const source = roleToField("source")
+    const site = roleToField("site")
+    if (source !== undefined && !preferred.includes(source)) preferred.unshift(source)
+    if (site !== undefined && !preferred.includes(site)) preferred.push(site)
+  }
+
   // A behaviour with process lineage adds the actor process as a dimension, so
   // the result distinguishes PowerShell from a differently-named binary.
   if (hypothesis.behavior.process.parentChildRelevant) {

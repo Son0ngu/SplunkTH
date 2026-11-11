@@ -32,8 +32,8 @@ import {
   HuntOrchestrator,
 } from "../../src/threat-hunting/hunt-orchestrator.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
-import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "../support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "../support/fake-splunk-provider.ts"
 import type {
   AggregateSearchResult,
   GuardedSearch,

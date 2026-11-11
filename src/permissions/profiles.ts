@@ -1,7 +1,7 @@
 /**
  * Permission profiles — design/PERMISSIONS.md §10.
  *
- * Profiles are DATA: five presets, no functions, no `if`. Even `trusted` — the
+ * Profiles are DATA: presets, no functions, no `if`. Even `trusted` — the
  * strongest profile — works purely by supplying a rule, which is why the engine
  * never needs to know that profile names exist.
  */
@@ -68,6 +68,16 @@ const PROFILES: Record<ProfileName, PermissionProfile> = {
       rule("R-tr-1", "allow", {}, "allowed after passing hard constraints"),
     ],
   },
+  // Closed threat-hunting registry: summaries may run unattended, raw evidence
+  // still falls through to ASK because `readOnlyOnly` excludes operations for
+  // which `requiresApproval` is true.
+  "soc-hunt": {
+    name: "soc-hunt",
+    rules: [
+      rule("R-soc-1", "allow", { readOnlyOnly: true }, "bounded SOC hunt read"),
+      rule("R-soc-2", "ask", {}, "SOC approval required for sensitive hunt capability"),
+    ],
+  },
 }
 
 export const PROFILE_NAMES: readonly ProfileName[] = [
@@ -76,6 +86,7 @@ export const PROFILE_NAMES: readonly ProfileName[] = [
   "plan",
   "deny-prompts",
   "trusted",
+  "soc-hunt",
 ]
 
 export function isProfileName(value: string): value is ProfileName {

@@ -6,16 +6,16 @@
  * all. Determinism (invariant P2) is what makes the loop testable.
  */
 
-import type { JsonValue } from "../types/json.ts"
-import type { AssistantMessage, StopReason, ToolUseBlock, Usage } from "../types/message.ts"
+import type { JsonValue } from "../../src/types/json.ts"
+import type { AssistantMessage, StopReason, ToolUseBlock, Usage } from "../../src/types/message.ts"
 import type {
   Provider,
   ProviderCapabilities,
   ProviderError,
   ProviderEvent,
   ProviderRequest,
-} from "../types/provider.ts"
-import { estimateRequestTokens } from "../types/provider.ts"
+} from "../../src/types/provider.ts"
+import { estimateRequestTokens } from "../../src/types/provider.ts"
 
 export interface FakeToolCall {
   /** Deterministic id; a counter is used when omitted. */

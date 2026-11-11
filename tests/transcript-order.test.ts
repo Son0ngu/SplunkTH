@@ -31,7 +31,7 @@ import assert from "node:assert/strict"
 import { createTempWorkspace } from "./helpers/workspace.ts"
 import { SessionManager } from "../src/core/session.ts"
 import { Transcript, TranscriptOrderError } from "../src/core/transcript.ts"
-import { FakeProvider } from "../src/providers/fake.ts"
+import { FakeProvider } from "./support/fake-provider.ts"
 import { ScriptedApprovalResolver } from "../src/permissions/approval.ts"
 import { builtinTools } from "../src/tools/index.ts"
 import {
@@ -41,7 +41,7 @@ import {
   isCausallyOrdered,
 } from "../src/types/message.ts"
 import type { InternalMessage, SystemInstruction } from "../src/types/message.ts"
-import type { FakeTurn } from "../src/providers/fake.ts"
+import type { FakeTurn } from "./support/fake-provider.ts"
 
 const SYSTEM: readonly SystemInstruction[] = [
   { seq: 0, text: "You are a test harness.", visibility: "MODEL" },

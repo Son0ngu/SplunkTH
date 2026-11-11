@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="splunkth-token" content="__SPLUNKTH_TOKEN__">
-  <title>SplunkTH</title>
+  <meta name="description" content="Evidence-grounded AI threat hunting for Splunk">
+  <title>SplunkTH — AI Threat Hunting</title>
   <link rel="stylesheet" href="/styles/tokens.css">
   <link rel="stylesheet" href="/styles/app.css">
 </head>
@@ -12,31 +13,45 @@
   <div class="shell">
     <aside class="rail" id="rail" aria-label="Primary navigation">
       <a class="brand" href="#/overview">
-        <span class="brand-mark" aria-hidden="true">ST</span>
-        <span class="brand-name">SplunkTH</span>
+        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span class="brand-copy"><strong>SplunkTH</strong><small>Agent Console</small></span>
       </a>
       <nav class="nav" aria-label="Sections">
-        <a href="#/overview" data-route="overview"><span class="dot" aria-hidden="true"></span>Overview</a>
-        <a href="#/hunts" data-route="hunts"><span class="dot" aria-hidden="true"></span>Hunts</a>
-        <a href="#/proposals" data-route="proposals"><span class="dot" aria-hidden="true"></span>Proposals</a>
-        <a href="#/program" data-route="program"><span class="dot" aria-hidden="true"></span>Program</a>
-        <a href="#/data" data-route="data"><span class="dot" aria-hidden="true"></span>Data</a>
-        <a href="#/baseline" data-route="baseline"><span class="dot" aria-hidden="true"></span>Baseline</a>
-        <a href="#/status" data-route="status"><span class="dot" aria-hidden="true"></span>Status</a>
+        <span class="nav-section">Workspace</span>
+        <a href="#/overview" data-route="overview"><span class="nav-icon" aria-hidden="true">01</span>Overview</a>
+        <a href="#/hunts" data-route="hunts"><span class="nav-icon" aria-hidden="true">02</span>Agent hunts</a>
+        <a href="#/decisions" data-route="decisions"><span class="nav-icon" aria-hidden="true">03</span>Decision queue</a>
+        <a href="#/proposals" data-route="proposals"><span class="nav-icon" aria-hidden="true">04</span>Proposals</a>
+        <a href="#/program" data-route="program"><span class="nav-icon" aria-hidden="true">05</span>Program</a>
+        <span class="nav-section">Evidence</span>
+        <a href="#/data" data-route="data"><span class="nav-icon" aria-hidden="true">06</span>Data plane</a>
+        <a href="#/baseline" data-route="baseline"><span class="nav-icon" aria-hidden="true">07</span>Baseline</a>
+        <a href="#/status" data-route="status"><span class="nav-icon" aria-hidden="true">08</span>System status</a>
       </nav>
       <div class="rail-foot">
-        <span class="pill pill--neutral" id="env-pill">checking…</span>
-        <span>v0.6.0 · local · loopback</span>
+        <div class="connection-card">
+          <span class="connection-label">Evidence plane</span>
+          <span class="pill pill--neutral" id="env-pill">checking</span>
+        </div>
+        <span id="app-version">private loopback</span>
       </div>
     </aside>
 
     <div class="main">
       <header class="topbar">
-        <button class="icon-btn" id="menu" aria-label="Open navigation" aria-expanded="false">☰</button>
-        <div class="topbar-title" id="page-title">Overview</div>
+        <button class="icon-btn" id="menu" aria-label="Open navigation" aria-expanded="false"><span aria-hidden="true">Menu</span></button>
+        <div class="topbar-heading">
+          <span class="topbar-kicker">Threat operations</span>
+          <h1 class="topbar-title" id="page-title">Overview</h1>
+        </div>
+        <button class="command-btn global-search" id="palette-open" aria-label="Search and open workspace section">
+          <span class="search-mark" aria-hidden="true"></span>
+          <span class="search-copy">Search workspace</span>
+          <kbd>⌘ K</kbd>
+        </button>
         <div class="topbar-actions">
-          <button class="icon-btn" id="palette-open" aria-label="Open command palette">⌘K</button>
-          <button class="icon-btn" id="theme" aria-label="Toggle light and dark theme">◐</button>
+          <span class="console-state"><span class="console-state-dot" aria-hidden="true"></span><span id="console-state-text">Local console</span></span>
+          <button class="icon-btn" id="theme" aria-label="Toggle light and dark theme"><span aria-hidden="true">◐</span></button>
         </div>
       </header>
       <main id="app" class="bento" aria-live="polite"></main>
@@ -44,7 +59,8 @@
   </div>
 
   <dialog class="palette" id="palette" aria-label="Command palette">
-    <input type="search" id="palette-input" placeholder="Jump to a section…" autocomplete="off" aria-label="Filter sections">
+    <div class="palette-head"><span>Navigate</span><kbd>Esc</kbd></div>
+    <input type="search" id="palette-input" placeholder="Search pages…" autocomplete="off" aria-label="Filter sections">
     <div class="palette-list" id="palette-list"></div>
   </dialog>
 

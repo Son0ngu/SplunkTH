@@ -348,7 +348,13 @@ export interface PermissionProfile {
   rules: PermissionRule[]
 }
 
-export type ProfileName = "ask" | "allow-edits" | "plan" | "deny-prompts" | "trusted"
+export type ProfileName =
+  | "ask"
+  | "allow-edits"
+  | "plan"
+  | "deny-prompts"
+  | "trusted"
+  | "soc-hunt"
 
 /** Read-only session permission state, exposed to tools via ToolContext. */
 export interface PermissionState {

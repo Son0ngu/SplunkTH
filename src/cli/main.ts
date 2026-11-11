@@ -32,7 +32,7 @@ import { runHunt } from "./hunt-run.ts"
 import { runBaseline } from "./baseline-run.ts"
 import { PROGRAM_MODES, runProgram, type ProgramMode } from "./program-run.ts"
 
-const HELP = `splunkth — a generic agent harness
+const HELP = `splunkth — evidence-grounded AI threat hunting
 
 Usage:
   splunkth [options] [prompt]
@@ -68,16 +68,14 @@ Options:
 --hunt-run reads { id, kind, title, text }, drives the real controller, and —
 when the hunt produces a detection candidate — validates it, backtests it over
 a window proven disjoint from the rule's own period, and writes a proposal.
-It needs no live Splunk: with SPLUNK_MCP_ENDPOINT unset the evidence plane is
-the SYNTHETIC estate, and the summary says so. With --provider fake the planner
-is the canonical scripted sequence, not a model; --provider deepseek uses
-ModelHuntPlanner and needs DEEPSEEK_API_KEY. A live MCP endpoint also needs
+It requires live Splunk and the DeepSeek model planner. There is no synthetic
+runtime fallback. SPLUNK_MCP_ENDPOINT and DEEPSEEK_API_KEY are required; the MCP endpoint also needs
 SPLUNK_MCP_INDEXES (an explicit allowlist) and may state
 SPLUNK_MCP_ESTATE_WINDOW=earliest,latest.
 
 --hunt adds the threat-hunting surface (knowledge_lookup, discover_telemetry,
 profile_fields, estimate_search, run_aggregate_search, run_evidence_search,
-get_existing_detection, run_hunt) over the SYNTHETIC estate — no live Splunk.
+get_existing_detection, run_hunt) over the configured live Splunk estate.
 A raw-evidence retrieval and a whole hunt require approval in every profile
 except \`trusted\`.
 
@@ -257,8 +255,8 @@ const SYSTEM_BLOCKS: readonly SystemInstruction[] = [
  * The tools take TYPED inputs and there is no field for SPL (§17), so a model
  * that tries to write a query is using the surface wrongly rather than
  * adversarially — saying so up front is cheaper than a refusal loop. And the
- * estate is synthetic: a model that reports its findings as facts about a real
- * enterprise has made a claim this repository cannot support.
+ * evidence plane is live and bounded: findings must cite the returned evidence,
+ * while unavailable knowledge remains unknown.
  */
 const HUNT_SYSTEM_BLOCK: SystemInstruction = {
   seq: 1,
@@ -267,9 +265,9 @@ const HUNT_SYSTEM_BLOCK: SystemInstruction = {
   text: [
     "The threat-hunting tools are also available. They take typed inputs;",
     "there is no tool that accepts SPL, so never try to pass a query.",
-    "The telemetry is a SYNTHETIC estate (acme:*), not a live Splunk —",
-    "report findings as observations about that fixture, never as facts",
-    "about a real environment. Raw-evidence retrieval requires approval.",
+    "The telemetry comes from the configured live Splunk evidence plane.",
+    "Ground every finding in returned evidence and preserve unavailable as unknown.",
+    "Raw-evidence retrieval requires approval.",
   ].join(" "),
 }
 
@@ -571,8 +569,7 @@ async function main(): Promise<number> {
 
   // `--hunt-run` is a whole mode like `--review`: it opens no session, reads a
   // threat document, runs one hunt and exits. Handled before a provider is
-  // created, because the provider choice belongs to the planner and a fake
-  // planner needs none.
+  // created, because the provider choice belongs to the hunt planner.
   if (options.huntRun !== undefined) {
     if (
       options.review !== undefined ||
@@ -685,7 +682,7 @@ async function main(): Promise<number> {
     },
   })
 
-  // `--hunt` composes the threat-hunting surface over the synthetic estate.
+  // `--hunt` composes the threat-hunting surface over the live estate.
   // Built BEFORE the session so a wiring fault stops startup rather than
   // producing a session that silently has fewer tools than the user asked for.
   const huntSurface = options.hunt ? await createHuntToolSurface() : undefined
@@ -773,7 +770,7 @@ function messageOf(error: unknown): string {
 
 /**
  * The model id recorded on messages and used for requests. Both the DeepSeek
- * adapter and the fake expose a `defaultModel`; the `Provider` interface itself
+ * the DeepSeek adapter exposes a `defaultModel`; the `Provider` interface itself
  * does not, because a provider may have no single default.
  */
 function defaultModelOf(provider: Provider): string {

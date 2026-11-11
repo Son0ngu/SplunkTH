@@ -59,6 +59,35 @@ const DOWNLOAD_MARKERS = ["download", "payload", "retrieve"] as const
  */
 const CREDENTIAL_MARKERS = ["lsass", "mimikatz", "sekurlsa", "credential", "password"] as const
 const HIDDEN_MARKERS = ["hidden", "-windowstyle hidden", "encodedcommand", "iex", "invoke-expression"] as const
+const HTTP_SCANNER_MARKERS = [
+  "acunetix",
+  "nikto",
+  "sqlmap",
+  "nmap scripting engine",
+  "nessus",
+  "openvas",
+  "wpscan",
+  "zgrab",
+  "masscan",
+] as const
+const HTTP_RECON_PATH_MARKERS = [
+  "/admin",
+  "/administrator",
+  "/wp-admin",
+  "/wp-login",
+  "/xmlrpc.php",
+  "/phpmyadmin",
+  "/manager/html",
+  "/.git",
+  "/.env",
+  "/cgi-bin",
+  "/windows/win.ini",
+  "/boot.ini",
+  "/xmlrpc",
+  "/soap",
+  "/author-login",
+  "/register.php",
+] as const
 
 export interface AnalysisInput {
   hypothesis: HuntingHypothesis
@@ -96,14 +125,9 @@ export class EvidenceAnalyzer {
   #minEventsWorthNarrowing: number
 
   constructor(options: EvidenceAnalyzerOptions = {}) {
-    this.#benign = options.benignCommandLinePatterns ?? [
-      // The synthetic environment's own named benign producers (§25), which are
-      // also what the hypothesis's alternativeExplanations describe.
-      "\\acme\\scheduled\\",
-      "\\acme\\deploy\\",
-      "invoke-webrequest -uri https://docs.example.invalid",
-      "packagemanagement",
-    ]
+    // No built-in patterns: benign producers are a fact about one estate, so
+    // they come from that estate's own false-positive notes or not at all.
+    this.#benign = options.benignCommandLinePatterns ?? []
     this.#minHosts = options.minDistinctHostsForSupport ?? 2
     this.#minEventsWorthNarrowing = options.minEventsWorthNarrowing ?? 10
   }
@@ -181,11 +205,18 @@ export class EvidenceAnalyzer {
         : this.#distinctHosts(evidence, this.#hostField(input))
 
     if (distinguishing.length > 0) {
-      if (distinctHosts.length < this.#minHosts) {
+      // Endpoint activity needs corroboration across hosts because one host is
+      // commonly an administrator. An HTTP scan has a different identity
+      // model: one external client can scan one public application, and the
+      // corroboration comes from independent request features (scanner UA,
+      // reconnaissance paths), not from requiring a second attacking source.
+      const minimumIdentities = input.intent.concept === "http request" ? 1 : this.#minHosts
+      const identityNoun = input.intent.concept === "http request" ? "source(s)" : "host(s)"
+      if (distinctHosts.length < minimumIdentities) {
         return this.#assessment(
           hypothesis,
           "needs-more-evidence",
-          `A distinguishing indicator was found (${distinguishing.join("; ")}) but only on ${distinctHosts.length} host(s): ${distinctHosts.join(", ") || "none identified"}. One host is as consistent with a user installing software as with the described behaviour, so the next stage must widen to the remaining hosts or narrow to the observed one deliberately.`,
+          `A distinguishing indicator was found (${distinguishing.join("; ")}) but only on ${distinctHosts.length} ${identityNoun}: ${distinctHosts.join(", ") || "none identified"}. The evidence does not yet identify the actor dimension, so the next stage must narrow to an observed identity deliberately.`,
           ledger,
           0.4,
           this.#nextIntent(hypothesis, input, "distinguishing indicator observed but not yet distributed across hosts"),
@@ -205,7 +236,7 @@ export class EvidenceAnalyzer {
       return this.#assessment(
         hypothesis,
         "supported",
-        `The distinguishing property of the described behaviour was observed on ${distinctHosts.length} hosts (${distinctHosts.join(", ")}) at the ${input.intent.stage} stage on ${input.intent.concept}: ${distinguishing.join("; ")}. ${volumeNote}`,
+        `The distinguishing property of the described behaviour was observed on ${distinctHosts.length} ${identityNoun} (${distinctHosts.join(", ")}) at the ${input.intent.stage} stage on ${input.intent.concept}: ${distinguishing.join("; ")}. ${volumeNote}`,
         ledger,
         0.75,
       )
@@ -318,12 +349,64 @@ export class EvidenceAnalyzer {
       "process creation": ["process", "command_line", "concealment"],
       "payload download": ["network", "command_line", "url"],
       "network connection": ["network", "url"],
+      "http request": ["http", "url", "user_agent"],
       "file creation": ["file", "path"],
       authentication: ["auth"],
       "credential access": ["credential"],
       "account modification": ["account"],
     }
     const surfaces = observable[concept] ?? []
+
+    if (
+      concept === "http request" &&
+      hypothesis.behavior.requiredTelemetryConcepts.includes("http request")
+    ) {
+      const mapping = input.mapping.mappings.find((entry) => entry.concept === concept)
+      const sourceField = mapping?.fieldMapping["source"] ?? "c_ip"
+      const requestField = mapping?.fieldMapping["request"] ?? "request"
+      const userAgentField = mapping?.fieldMapping["user_agent"] ?? "http_user_agent"
+      const scannerFamilies = new Set<string>()
+      const reconPaths = new Set<string>()
+      const distinctRequests = new Set<string>()
+
+      for (const sample of evidence.representativeSamples) {
+        const source = sample.fields[sourceField] ?? ""
+        const request = (sample.fields[requestField] ?? "").toLowerCase()
+        const userAgent = (sample.fields[userAgentField] ?? "").toLowerCase()
+        if (request.length > 0) distinctRequests.add(request)
+
+        for (const marker of HTTP_SCANNER_MARKERS) {
+          if (!userAgent.includes(marker)) continue
+          scannerFamilies.add(marker)
+          if (source.length > 0) indicatorHosts.add(source)
+        }
+        for (const marker of HTTP_RECON_PATH_MARKERS) {
+          if (!request.includes(marker)) continue
+          reconPaths.add(marker)
+          if (source.length > 0) indicatorHosts.add(source)
+        }
+      }
+
+      if (scannerFamilies.size > 0) {
+        indicators.push(
+          `scanner user-agent signature(s) observed: ${[...scannerFamilies].sort().join(", ")}`,
+        )
+      }
+      if (reconPaths.size >= 2) {
+        indicators.push(
+          `multiple reconnaissance/admin paths observed: ${[...reconPaths].sort().join(", ")}`,
+        )
+      }
+      // Breadth by itself remains a lead, not a finding. It is only reported as
+      // distinguishing when a scanner signature or reconnaissance paths also
+      // corroborate it; this preserves the hunt brief's rule that volume alone
+      // must not label a source malicious.
+      if ((scannerFamilies.size > 0 || reconPaths.size >= 2) && distinctRequests.size >= 5) {
+        indicators.push(
+          `${distinctRequests.size} distinct HTTP requests appear in the bounded evidence sample`,
+        )
+      }
+    }
 
     const corpus = [
       ...evidence.entities.map((entity) => `${entity.field}=${entity.value}`),
@@ -446,6 +529,9 @@ export class EvidenceAnalyzer {
     const mapping = input.mapping.mappings.find(
       (entry) => entry.concept === input.intent.concept,
     )
+    if (input.intent.concept === "http request") {
+      return mapping?.fieldMapping["source"] ?? "c_ip"
+    }
     return mapping?.fieldMapping["host"] ?? "host_name"
   }
 
@@ -565,7 +651,10 @@ function identityFieldsFor(
 ): string[] {
   const resolved = mapping.mappings.find((entry) => entry.concept === concept)
   if (resolved === undefined) return []
-  return ["host", "user"]
+  const roles = concept === "http request"
+    ? ["source", "destination", "site"]
+    : ["host", "user"]
+  return roles
     .map((role) => resolved.fieldMapping[role])
     .filter((name): name is string => name !== undefined)
 }

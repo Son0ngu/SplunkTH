@@ -30,14 +30,14 @@ import { ModelHuntPlanner } from "../../src/threat-hunting/autonomy/model/model-
 import {
   ADVERSARIAL_PAYLOADS,
   FakePlannerTransport,
-} from "../../src/threat-hunting/autonomy/model/fake-planner-transport.ts"
-import { decodeAction } from "../../src/threat-hunting/autonomy/model/decode.ts"
+} from "../support/fake-planner-transport.ts"
+import { actionTypes, allowedFieldsFor, decodeAction } from "../../src/threat-hunting/autonomy/model/decode.ts"
 import { PLANNER_CONTRACT } from "../../src/threat-hunting/autonomy/model/prompt.ts"
 import { HuntController } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
-import { canonicalHuntScript } from "../../src/threat-hunting/autonomy/planner.ts"
+import { canonicalHuntScript } from "../support/scripted-planner.ts"
 import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
-import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
-import { FakeSplunkProvider } from "../../src/threat-hunting/splunk/fake-splunk-provider.ts"
+import { FakeKnowledgeProvider } from "../support/fake-knowledge-provider.ts"
+import { FakeSplunkProvider } from "../support/fake-splunk-provider.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 import type { PlannerHuntState } from "../../src/threat-hunting/autonomy/planner-state.ts"
 
@@ -305,6 +305,58 @@ describe("§7/§8 — the system contract", () => {
     )
     for (const invite of ["think step by step", "show your work", "explain your reasoning", "walk through"]) {
       assert.ok(!contract.includes(invite), `the contract invites reasoning: "${invite}"`)
+    }
+  })
+
+  // The contract generates its field list from the decoder's table (§5/§14).
+  // This is the property that makes that generation worth doing: the prompt must
+  // state everything the decoder ACCEPTS, so a model is never refused a field it
+  // was never told about. Drift in the other direction is the worse failure — a
+  // prompt advertising a field the decoder rejects — and both are asserted here
+  // so neither survives a table edit.
+  it("states every field the decoder accepts, for every action type", () => {
+    const contract = PLANNER_CONTRACT.toLowerCase()
+    for (const type of actionTypes()) {
+      const start = contract.indexOf(`\n${type.toLowerCase()}\n`)
+      assert.ok(start >= 0, `the contract does not list the action type ${type}`)
+      // Up to the next action type, so one type's fields cannot satisfy another's.
+      const rest = contract.slice(start + 1)
+      const next = actionTypes()
+        .map((other) => rest.indexOf(`\n${other.toLowerCase()}\n`))
+        .filter((index) => index > 0)
+      const section = next.length > 0 ? rest.slice(0, Math.min(...next)) : rest
+
+      for (const field of allowedFieldsFor(type)) {
+        // Matched as a FIELD LINE (`    name: type`), not as a substring: the
+        // table contains both `observables` and `revisedObservables`, and a
+        // substring check would let one satisfy the other's assertion.
+        assert.ok(
+          new RegExp(`^ {4}${field.toLowerCase()}: `, "mu").test(section),
+          `the contract omits \`${field}\`, which the decoder accepts for ${type}`,
+        )
+      }
+    }
+  })
+
+  it("advertises no field the decoder would refuse", () => {
+    const contract = PLANNER_CONTRACT.toLowerCase()
+    for (const type of actionTypes()) {
+      const accepted = new Set(allowedFieldsFor(type).map((field) => field.toLowerCase()))
+      const start = contract.indexOf(`\n${type.toLowerCase()}\n`)
+      assert.ok(start >= 0)
+      const rest = contract.slice(start + 1)
+      const next = actionTypes()
+        .map((other) => rest.indexOf(`\n${other.toLowerCase()}\n`))
+        .filter((index) => index > 0)
+      const section = next.length > 0 ? rest.slice(0, Math.min(...next)) : rest
+
+      // Every `name: type` line in the section must be a field the decoder allows.
+      for (const match of section.matchAll(/^ {4}([a-z][a-zA-Z]*): /gmu)) {
+        assert.ok(
+          accepted.has(match[1]!.toLowerCase()),
+          `the prompt advertises \`${match[1]}\` for ${type}, which the decoder refuses`,
+        )
+      }
     }
   })
 })

@@ -188,7 +188,7 @@ write(`knowledge     ${BOTSV1_KNOWLEDGE.sourceId} (static lab pack; detections U
 const code = await runHunt({
   threatPath,
   proposalPath,
-  providerId: "fake",
+  providerId: "deepseek",
   env,
   // The determinant this estate maps has no benign-producer inventory in the
   // pack, so an in-query exclusion cannot be named. A human supplies the reason,

@@ -107,7 +107,9 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
       ],
       system: [{ seq: 0, text: request.contract, visibility: "MODEL" }],
       tools: [],
-      maxTokens: 1_024,
+      // 4096: a reasoning-capable model spends output tokens before the JSON; at
+      // 1024 a live run returned empty text three turns out of eight.
+      maxTokens: 4_096,
       // §5: the contract asks for exactly one JSON object, and a sampling
       // temperature above zero is a machine for producing near-misses on a
       // task whose whole output is a strict schema. Low, not zero: a provider

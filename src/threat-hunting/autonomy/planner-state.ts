@@ -80,6 +80,10 @@ export interface PlannerEnvironmentSummary {
    * this is always false, and the planner is told so rather than left to infer
    * it from a silent absence.
    */
+  /** The widest window one search may cover. Ask for this, never more. */
+  searchWindowMaxSeconds?: number
+  /** How much history the estate holds; larger than one window means sweep. */
+  estateSpanSeconds?: number
   hasVerifiedAcceleration: boolean
 }
 
@@ -104,6 +108,8 @@ export interface PlannerEvidenceSummary {
   neutral: number
   /** The most recent analyzer verdict, if any round has assessed yet. */
   lastVerdict?: "supported" | "refuted" | "inconclusive" | "needs-more-evidence"
+  /** Why the analyzer said so, truncated — what the next action should address. */
+  lastVerdictReason?: string
   /** §19: entities a prior aggregate surfaced, which evidence search may narrow to. */
   candidateEntities: readonly PlannerCandidateEntity[]
   /** Warnings from the last reduction, so truncation is visible rather than silent. */
@@ -124,6 +130,29 @@ export interface PlannerCandidateEntity {
   field: string
   value: string
   count: number
+  /**
+   * How this entity's count compares to its field's population, when the
+   * reducer computed it.
+   *
+   * CARRIED SO THE PLANNER CAN RANK WITHOUT BEING TAUGHT WHAT TO LOOK FOR.
+   * Ordering the aggregate by count means the heaviest group arrives first, but
+   * "first" is not a reason a model can weigh — it still has to decide whether
+   * 21,029 against a median of 210 is the anomaly or whether 14,204 is, and on
+   * a long list it will guess. The ratio and the share are the two numbers that
+   * turn that guess into arithmetic, and both are facts about the distribution
+   * rather than about any domain. A DNS-tunnelling hunt and a web-scanning hunt
+   * read the same two fields the same way.
+   *
+   * Deliberately still NOT a verdict. Nothing here says "suspicious", because
+   * an outlier is a lead: the busiest source in an estate is very often a
+   * backup server, a build agent or a NAT gateway.
+   */
+  standing?: {
+    ratioToMedian?: number
+    shareOfTotal: number
+    distinctValues: number
+    isLargest: boolean
+  }
 }
 
 /** §8: what the knowledge plane said, at the level of a summary. */

@@ -19,8 +19,8 @@
  * exactly why they need a fake that can produce them on demand.
  */
 
-import type { PlannerRequest, PlannerTransport } from "./planner-transport.ts"
-import { PlannerTransportError } from "./errors.ts"
+import type { PlannerRequest, PlannerTransport } from "../../src/threat-hunting/autonomy/model/planner-transport.ts"
+import { PlannerTransportError } from "../../src/threat-hunting/autonomy/model/errors.ts"
 
 /**
  * What the transport should do on one call.

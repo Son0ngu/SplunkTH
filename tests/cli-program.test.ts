@@ -32,13 +32,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { runProgram, type ProgramRunDependencies } from "../src/cli/program-run.ts"
-import { FakeHuntPlanner, canonicalHuntScript } from "../src/threat-hunting/autonomy/planner.ts"
-import { FakeKnowledgeProvider } from "../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
+import { FakeHuntPlanner, canonicalHuntScript } from "./support/scripted-planner.ts"
+import { FakeKnowledgeProvider } from "./support/fake-knowledge-provider.ts"
 import type { KnowledgeProvider } from "../src/threat-hunting/knowledge/knowledge-provider.ts"
 import { HypothesisBuilder } from "../src/threat-hunting/planning/hypothesis-builder.ts"
 import { ThreatInterpreter } from "../src/threat-hunting/planning/threat-interpreter.ts"
-import { FakeSplunkProvider } from "../src/threat-hunting/splunk/fake-splunk-provider.ts"
-import { SYNTHETIC_NOW } from "../src/threat-hunting/splunk/synthetic-environment.ts"
+import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
+import { SYNTHETIC_NOW } from "./support/synthetic-environment.ts"
 import type { ThreatInput } from "../src/threat-hunting/types/threat.ts"
 
 // ── fixtures ───────────────────────────────────────────────────────────────

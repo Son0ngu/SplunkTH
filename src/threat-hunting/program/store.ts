@@ -32,7 +32,16 @@
  * history.
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { dirname } from "node:path"
 
 import type {
@@ -41,6 +50,8 @@ import type {
   HuntExecution,
   HuntProposalSummary,
 } from "../types/program.ts"
+
+let temporaryCounter = 0
 
 /** The persisted shape. Versioned so a format change is detectable, not silent. */
 export interface HuntProgramState {
@@ -229,66 +240,137 @@ export class JsonFileHuntProgramStore implements HuntProgramStore {
   #write(): void {
     const directory = dirname(this.#path)
     mkdirSync(directory, { recursive: true })
-    const temporary = `${this.#path}.tmp`
+    temporaryCounter += 1
+    const temporary = `${this.#path}.${process.pid}.${Date.now()}.${temporaryCounter}.tmp`
     writeFileSync(temporary, `${JSON.stringify(this.#state, null, 2)}\n`, "utf8")
     renameSync(temporary, this.#path)
   }
 
+  /**
+   * Refresh under an inter-process lock before every mutation.
+   *
+   * A store instance can live across a long hunt. Without this refresh, two
+   * instances both load version N, then each append and rename version N+1; the
+   * second rename loses the first execution. The lock makes load → mutate →
+   * rename one critical section, and the refresh makes the current file—not a
+   * constructor-time snapshot—the mutation base.
+   */
+  #mutate(update: (current: HuntProgramState) => HuntProgramState): void {
+    const release = this.#acquireLock()
+    try {
+      this.#state = this.#load()
+      this.#state = update(this.#state)
+      this.#write()
+    } finally {
+      release()
+    }
+  }
+
+  #refresh(): void {
+    this.#state = this.#load()
+  }
+
+  #acquireLock(): () => void {
+    const lockPath = `${this.#path}.lock`
+    mkdirSync(dirname(lockPath), { recursive: true })
+    const waitCell = new Int32Array(new SharedArrayBuffer(4))
+
+    for (let attempt = 0; attempt < 500; attempt += 1) {
+      try {
+        const descriptor = openSync(lockPath, "wx", 0o600)
+        return () => {
+          closeSync(descriptor)
+          try {
+            unlinkSync(lockPath)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+          }
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+        try {
+          if (Date.now() - statSync(lockPath).mtimeMs > 30_000) unlinkSync(lockPath)
+        } catch (statError) {
+          if ((statError as NodeJS.ErrnoException).code !== "ENOENT") throw statError
+        }
+        Atomics.wait(waitCell, 0, 0, 10)
+      }
+    }
+    throw new Error(`timed out waiting for the hunt program lock at ${lockPath}`)
+  }
+
   appendBacklogItem(item: HuntBacklogItem): void {
-    this.#state = { ...this.#state, backlog: [...this.#state.backlog, item] }
-    this.#write()
+    this.#mutate((current) => {
+      if (current.backlog.some((entry) => entry.id === item.id)) {
+        throw new Error(`backlog item \`${item.id}\` already exists`)
+      }
+      return { ...current, backlog: [...current.backlog, item] }
+    })
   }
 
   updateBacklogStatus(id: string, status: HuntBacklogStatus): void {
-    const index = this.#state.backlog.findIndex((item) => item.id === id)
-    if (index === -1) {
-      throw new Error(
-        `no backlog item \`${id}\` to update — a status change against an item that does not exist ` +
-          "is a caller bug, and ignoring it would leave a program that looks like it tracked something",
+    this.#mutate((current) => {
+      const index = current.backlog.findIndex((item) => item.id === id)
+      if (index === -1) {
+        throw new Error(
+          `no backlog item \`${id}\` to update — a status change against an item that does not exist ` +
+            "is a caller bug, and ignoring it would leave a program that looks like it tracked something",
+        )
+      }
+      const backlog = current.backlog.map((item, position) =>
+        position === index ? { ...item, status } : item,
       )
-    }
-    const backlog = this.#state.backlog.map((item, position) =>
-      position === index ? { ...item, status } : item,
-    )
-    this.#state = { ...this.#state, backlog }
-    this.#write()
+      return { ...current, backlog }
+    })
   }
 
   backlog(): readonly HuntBacklogItem[] {
+    this.#refresh()
     return [...this.#state.backlog]
   }
 
   appendExecution(execution: HuntExecution): void {
-    this.#state = { ...this.#state, executions: [...this.#state.executions, execution] }
-    this.#write()
+    this.#mutate((current) => {
+      if (current.executions.some((entry) => entry.huntId === execution.huntId)) {
+        throw new Error(`hunt execution \`${execution.huntId}\` already exists`)
+      }
+      return { ...current, executions: [...current.executions, execution] }
+    })
   }
 
   executions(): readonly HuntExecution[] {
+    this.#refresh()
     return [...this.#state.executions]
   }
 
   appendProposal(proposal: HuntProposalSummary): void {
-    this.#state = { ...this.#state, proposals: [...this.#state.proposals, proposal] }
-    this.#write()
+    this.#mutate((current) => {
+      if (current.proposals.some((entry) => entry.proposalId === proposal.proposalId)) {
+        throw new Error(`hunt proposal \`${proposal.proposalId}\` already exists`)
+      }
+      return { ...current, proposals: [...current.proposals, proposal] }
+    })
   }
 
   proposals(): readonly HuntProposalSummary[] {
+    this.#refresh()
     return [...this.#state.proposals]
   }
 
   setGapDisposition(gapId: string, status: "open" | "closed"): void {
-    this.#state = {
-      ...this.#state,
-      gapDispositions: { ...this.#state.gapDispositions, [gapId]: status },
-    }
-    this.#write()
+    this.#mutate((current) => ({
+      ...current,
+      gapDispositions: { ...current.gapDispositions, [gapId]: status },
+    }))
   }
 
   gapDispositions(): Readonly<Record<string, "open" | "closed">> {
+    this.#refresh()
     return { ...this.#state.gapDispositions }
   }
 
   snapshot(): HuntProgramState {
+    this.#refresh()
     return {
       version: 1,
       backlog: this.backlog(),

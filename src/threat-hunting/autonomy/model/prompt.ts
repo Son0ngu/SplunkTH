@@ -24,6 +24,7 @@
  */
 
 import type { PlannerHuntState } from "../planner-state.ts"
+import { actionTypes, allowedFieldsFor } from "./decode.ts"
 
 /**
  * §7: the planner's standing instructions.
@@ -52,20 +53,148 @@ HOW TO CHOOSE
 - Conclude when further bounded actions are unlikely to change the assessment.
 - Naming an entity that no prior aggregate surfaced will be refused. Raw evidence
   requires an entity the aggregate actually produced.
+- For an aggregate, choose the most specific executable telemetry concept that
+  carries the hypothesis's distinguishing signal. Use "http request" for URI,
+  HTTP method, user-agent or web-scanning hypotheses; a generic network event
+  cannot answer those questions.
+- Every groupBy entry must be either a role exposed by the selected mapping or
+  one of that mapping's exact "usableFields". For request-volume hunts, group by
+  the mapped client-source field first so the aggregate can surface candidates.
+- If the threat gives no explicit time interval, use
+  "environment.searchWindowMaxSeconds" as "desiredTimeRangeSeconds" (never more:
+  a larger request is refused). Do not shrink an unspecified proactive hunt to
+  one day merely for convenience.
+- One search sees one window, anchored at the estate's newest event. When
+  "environment.estateSpanSeconds" is larger than "searchWindowMaxSeconds", most
+  of the history is OUTSIDE that window. Before concluding that nothing is
+  there, sweep earlier slices: repeat the aggregate with
+  "windowEndOffsetSeconds" set to 1x, 2x, 3x ... the window width. Use the same
+  offset for the drill-down and the raw evidence of an entity you found there.
+- The first HTTP request-volume aggregate must group by only the mapped client
+  source. Adding URI or user-agent to that first group splits one source's count
+  into many rows and destroys the outlier ranking. After it surfaces candidates,
+  inspect exactly one suspicious client source per raw-evidence action so the
+  bounded sample is not diluted across unrelated clients.
+
+READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
+
+- "evidence.candidateEntities" is ordered heaviest-first and each entry carries
+  "standing": "ratioToMedian" (how many times the median of that field's
+  distribution), "shareOfTotal" and "isLargest". RANK BY "ratioToMedian", NOT by
+  the order of the list and NOT by "count" alone: "count" is only meaningful
+  beside the population it came from, and a large-but-ordinary count in a busy
+  field is not an anomaly while a modest count in a quiet field can be.
+- "Abnormally high", "unusual", "outlier" and similar words in the objective are
+  claims about a population. They are supported by these numbers and by nothing
+  else. Do NOT look for a tool name, a signature or a known-bad value: the
+  telemetry will not have told you one, and a hunt that waits for a familiar
+  name finds nothing on an estate it has not seen before.
+- A high ratio is a LEAD, never a verdict. Backup servers, build agents, NAT
+  gateways and monitoring systems are routinely the busiest entity in their
+  field. Say in your "reason" that the entity is an outlier, not that it is
+  malicious, and let the raw evidence decide.
+- When a field's "distinctValues" is very large, a high ratio is weak evidence:
+  in a field that is nearly unique per event, every entity looks extreme. Prefer
+  a dimension where the population is small enough to rank and large enough to
+  have a shape (a handful to a few hundred distinct values).
+- DRILL DOWN before retrieving raw events. Once one entity stands out, run
+  another RUN_AGGREGATE_SEARCH with "candidateEntityIds" set to that entity and
+  "groupBy" set to a DIFFERENT role of the same mapping (what it requested, how
+  it identified itself, what it targeted). The result profiles that one entity:
+  how many distinct values it carries and which ones dominate. Breadth far
+  beyond its peers, or values no ordinary client would send, is the behaviour
+  the hypothesis describes; a narrow, ordinary profile is evidence against it.
+- "evidence.lastVerdictReason" says why the analyzer reached its last verdict.
+  If it asked for a narrower or different question, take that step; do not
+  conclude "inconclusive" while searches remain that could answer it.
+- If the aggregate surfaced no entity whose standing is remarkable, the
+  hypothesis's signal is probably not in the dimension you grouped by. That is a
+  reason to try a DIFFERENT dimension or concept, not to conclude the hunt.
+
+${actionSchemaTable()}
 
 WHAT TO RETURN
 
 Return exactly ONE JSON object and nothing else. No prose, no markdown, no code
 fences, no explanation before or after. The object must have a "type" field naming
-one of the allowed actions, and exactly the fields that action type defines —
-unknown properties are refused rather than ignored.
+one of the allowed actions, and exactly the fields listed for that type above —
+unknown properties are refused rather than ignored, and a missing required field
+is refused too.
 
-Include a short "reason" sentence. You may also include "expectedInformationGain"
-and "uncertainty" (a number in 0..1). These are recorded for human review only.
-They never affect what you may do, and they never expand a budget.
+Every action requires "reason" (one short sentence). "expectedInformationGain"
+(a short string) and "uncertainty" (a number in 0..1) are optional. These are
+recorded for human review only. They never affect what you may do, and they never
+expand a budget.
 
 Do not include step-by-step reasoning, deliberation, or private thought. Explain
 the action in one sentence and stop.`
+
+/**
+ * The per-action field schema, generated from the decoder's own table.
+ *
+ * WHY GENERATED AND NOT HAND-WRITTEN
+ *
+ * The contract used to say "exactly the fields that action type defines" without
+ * ever defining them, and a live model responded by inventing its own names —
+ * `concept` for `concepts`, `purpose` for `objective` — and omitting every field
+ * it was not told about. The schema was the one thing the prompt omitted and the
+ * one thing the decoder enforced.
+ *
+ * Writing it out by hand would make a second copy, and the failure mode of drift
+ * is the worst available: a prompt advertising a field the decoder rejects. So
+ * the table is read from `decode.ts`, which is where the enforcement lives. If a
+ * field is added there and not here, it appears here automatically — the drift
+ * this avoids is the model being told less than the decoder allows.
+ *
+ * TYPES ARE STATED, NOT JUST NAMES. `concepts` and `groupBy` being arrays is not
+ * visible in the name, and a model that writes `"concepts": "process creation"`
+ * produces a payload the shape check refuses. Saying "array of strings" once, in
+ * the prompt, is cheaper than a refusal loop.
+ */
+function actionSchemaTable(): string {
+  const typeOf: Readonly<Record<string, string>> = {
+    type: "the action name",
+    reason: "string (one short sentence; required on every action)",
+    expectedInformationGain: "string (optional)",
+    uncertainty: "number in 0..1 (optional)",
+    hypothesisId: "string (an id from currentHypotheses)",
+    statement: "string",
+    observables: "array of strings",
+    alternativeExplanations: "array of strings",
+    subjects: "array of strings",
+    knowledgeKinds: "array of strings, from: telemetry, fields, guidelines, detections, data-models",
+    concepts: "array of strings",
+    objective: "string (one sentence)",
+    desiredTimeRangeSeconds: "number (positive; the system clamps it to its budget)",
+    windowEndOffsetSeconds:
+      "number (optional, >= 0; ends the window this many seconds before the estate's newest event)",
+    groupBy: "array of strings (field ROLE names, e.g. host, user, process)",
+    candidateEntityIds:
+      "array of strings (ids from a prior aggregate's candidate entities; OPTIONAL on RUN_AGGREGATE_SEARCH, where it narrows the aggregate to those entities)",
+    maxSamplesRequested: "number",
+    revisedStatement: "string",
+    revisedObservables: "array of strings",
+    conclusion: "one of: supported, refuted, inconclusive, insufficient-environment",
+  }
+  const lines: string[] = ["ACTIONS AND THEIR EXACT FIELDS"]
+  for (const type of actionTypes()) {
+    const fields = allowedFieldsFor(type)
+    lines.push("")
+    lines.push(`${type}`)
+    lines.push(`  fields: ${fields.join(", ")}`)
+    // EVERY allowed field is listed, including the shared `type`/`reason` and the
+    // two optional rationale fields. The decoder's refusal says "a missing
+    // required field is refused", so a model that cannot see `reason` in the
+    // table has no way to learn it is required — it is only mentioned in prose
+    // further down, which is exactly the reading order failure this section
+    // exists to fix. Listing the full accepted set also means the section states
+    // the exact-key allowlist: anything not named here is refused, not ignored.
+    for (const field of fields) {
+      lines.push(`    ${field}: ${typeOf[field] ?? "string"}`)
+    }
+  }
+  return lines.join("\n")
+}
 
 /**
  * §8: the per-turn state, rendered as compact text.

@@ -32,7 +32,7 @@ import {
   DEFAULT_HUNT_BUDGET,
 } from "../../src/threat-hunting/hunt-orchestrator.ts"
 import { SplunkMCPProvider } from "../../src/threat-hunting/splunk/splunk-mcp-provider.ts"
-import { FakeKnowledgeProvider } from "../../src/threat-hunting/knowledge/fake-knowledge-provider.ts"
+import { FakeKnowledgeProvider } from "../support/fake-knowledge-provider.ts"
 import type {
   BoundedQuery,
   SplunkMCPTransport,

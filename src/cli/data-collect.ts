@@ -30,8 +30,7 @@
  *
  * THERE IS NO SYNTHETIC FALLBACK
  *
- * Unlike a hunt — which has an offline demo mode — these commands read the
- * ESTATE. A synthetic answer here would be indistinguishable from a real one
+ * Like a hunt, these commands read the ESTATE. A synthetic answer here would be indistinguishable from a real one
  * except for one label line, and the whole point is to know what the running
  * system actually has. With no `SPLUNK_MCP_ENDPOINT` they refuse and say so.
  * Tests inject a provider through `dependencies`; the production path has none

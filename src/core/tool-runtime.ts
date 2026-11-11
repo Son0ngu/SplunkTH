@@ -13,13 +13,17 @@
  * Ordering is enforced by array index, never by completion time.
  */
 
+import { createHash } from "node:crypto"
+
 import type { ToolUseBlock } from "../types/message.ts"
 import type { ToolResultBlock } from "../types/message.ts"
 import type { RegisteredTool as RegisteredToolShape } from "../types/tools.ts"
 import type { ToolContext, ToolOutput } from "../types/tools.ts"
+import { canonicalJson, type JsonValue } from "../types/json.ts"
 import type {
   ApprovalResolution,
   ApprovalResolver,
+  PreparedEvaluation,
   PermissionCoordinator,
   PermissionDecision,
   PermissionPreparationContext,
@@ -47,6 +51,38 @@ export interface ToolRuntimeOptions {
 }
 
 const DEFAULT_MAX_PARALLEL = 4
+
+interface PreparedToolExecutionBase {
+  readonly toolUse: ToolUseBlock
+  readonly startedAt: number
+}
+
+export type PreparedToolExecution =
+  | (PreparedToolExecutionBase & {
+      readonly kind: "denied"
+      readonly decision: Extract<PermissionDecision, { kind: "deny" }>
+      readonly result: ToolResultBlock
+    })
+  | (PreparedToolExecutionBase & {
+      readonly kind: "ready"
+      readonly decision: Extract<PermissionDecision, { kind: "allow" }>
+      readonly tool: RegisteredToolShape
+      readonly prepared: PreparedEvaluation
+      readonly requestDigest: string
+    })
+  | (PreparedToolExecutionBase & {
+      readonly kind: "approval-required"
+      readonly decision: Extract<PermissionDecision, { kind: "ask" }>
+      readonly tool: RegisteredToolShape
+      readonly prepared: PreparedEvaluation
+      readonly requestDigest: string
+    })
+
+export interface ToolApprovalGrant {
+  readonly kind: "allow-once" | "allow-scope"
+  /** Must equal the digest returned by `prepare`; prevents approval replay. */
+  readonly requestDigest: string
+}
 
 /** Serialize a tool output the same way every time (invariant T5). */
 function defaultSerializer(output: ToolOutput): ToolResultBlock["content"] {
@@ -136,6 +172,126 @@ export class ToolRuntime {
     })
   }
 
+  /**
+   * Phase one of durable execution. It performs every authorization step but
+   * never calls the tool. A web worker may persist an `approval-required`
+   * result and exit without holding a Promise open.
+   */
+  async prepare(
+    toolUse: ToolUseBlock,
+    registryLookup: (name: string) => RegisteredToolShape | undefined,
+  ): Promise<PreparedToolExecution> {
+    const startedAt = Date.now()
+    const tool = registryLookup(toolUse.name)
+    if (tool === undefined) {
+      const decision: Extract<PermissionDecision, { kind: "deny" }> = {
+        kind: "deny",
+        reason: "tool is not registered or is disabled",
+      }
+      return {
+        kind: "denied",
+        toolUse,
+        startedAt,
+        decision,
+        result: this.#toResultBlock(
+          toolUse.toolUseId,
+          { kind: "error", message: `unknown or disabled tool: ${toolUse.name}` },
+          undefined,
+          startedAt,
+        ),
+      }
+    }
+
+    let outcome
+    try {
+      outcome = await this.#options.coordinator.evaluate(
+        tool,
+        toolUse.input,
+        this.#options.preparationContext,
+      )
+    } catch (error) {
+      const reason = `permission evaluation crashed: ${errorText(error)}`
+      const decision: Extract<PermissionDecision, { kind: "deny" }> = { kind: "deny", reason }
+      return {
+        kind: "denied",
+        toolUse,
+        startedAt,
+        decision,
+        result: this.#toResultBlock(
+          toolUse.toolUseId,
+          { kind: "error", message: `denied: ${reason}` },
+          tool,
+          startedAt,
+        ),
+      }
+    }
+
+    if (outcome.kind === "deny") {
+      const decision = outcome.decision as Extract<PermissionDecision, { kind: "deny" }>
+      return {
+        kind: "denied",
+        toolUse,
+        startedAt,
+        decision,
+        result: this.#toResultBlock(
+          toolUse.toolUseId,
+          { kind: "error", message: `denied: ${decision.reason}` },
+          tool,
+          startedAt,
+        ),
+      }
+    }
+
+    const requestDigest = digestPrepared(toolUse, outcome.prepared)
+    if (outcome.kind === "ask") {
+      return {
+        kind: "approval-required",
+        toolUse,
+        startedAt,
+        tool,
+        prepared: outcome.prepared,
+        decision: outcome.decision as Extract<PermissionDecision, { kind: "ask" }>,
+        requestDigest,
+      }
+    }
+    return {
+      kind: "ready",
+      toolUse,
+      startedAt,
+      tool,
+      prepared: outcome.prepared,
+      decision: outcome.decision as Extract<PermissionDecision, { kind: "allow" }>,
+      requestDigest,
+    }
+  }
+
+  /** Phase two. Approval-required calls execute only with the exact digest. */
+  async executePrepared(
+    execution: Extract<PreparedToolExecution, { kind: "ready" | "approval-required" }>,
+    toolContext: ToolContext,
+    grant?: ToolApprovalGrant,
+  ): Promise<ToolResultBlock> {
+    if (execution.kind === "approval-required") {
+      if (grant === undefined) {
+        return this.#toResultBlock(
+          execution.toolUse.toolUseId,
+          { kind: "error", message: "denied: approval is required" },
+          execution.tool,
+          execution.startedAt,
+        )
+      }
+      if (grant.requestDigest !== execution.requestDigest) {
+        return this.#toResultBlock(
+          execution.toolUse.toolUseId,
+          { kind: "error", message: "denied: approval digest does not match the prepared request" },
+          execution.tool,
+          execution.startedAt,
+        )
+      }
+    }
+    return this.#executeAuthorized(execution, toolContext)
+  }
+
   #isConcurrencySafe(tool: RegisteredToolShape, toolUse: ToolUseBlock): boolean {
     try {
       return tool.descriptor.isConcurrencySafe(toolUse.input as never)
@@ -180,86 +336,56 @@ export class ToolRuntime {
     toolContext: ToolContext,
     registryLookup: (name: string) => RegisteredToolShape | undefined,
   ): Promise<ToolResultBlock> {
-    const startedAt = Date.now()
-
-    const tool = registryLookup(toolUse.name)
-    if (tool === undefined) {
-      const result = this.#toResultBlock(
-        toolUse.toolUseId,
-        { kind: "error", message: `unknown or disabled tool: ${toolUse.name}` },
-        undefined,
-        startedAt,
-      )
-      this.#options.onDecision?.(
-        toolUse.toolUseId,
-        toolUse.name,
-        { kind: "deny", reason: "tool is not registered or is disabled" },
-      )
-      return result
+    const prepared = await this.prepare(toolUse, registryLookup)
+    if (prepared.kind === "denied") {
+      this.#options.onDecision?.(toolUse.toolUseId, toolUse.name, prepared.decision)
+      return prepared.result
     }
 
-    let outcome
-    try {
-      outcome = await this.#options.coordinator.evaluate(
-        tool,
-        toolUse.input,
-        this.#options.preparationContext,
-      )
-    } catch (error) {
-      // The coordinator is designed never to throw; if it does, fail closed.
-      const reason = `permission evaluation crashed: ${errorText(error)}`
-      this.#options.onDecision?.(toolUse.toolUseId, toolUse.name, { kind: "deny", reason })
-      return this.#toResultBlock(
-        toolUse.toolUseId,
-        { kind: "error", message: `denied: ${reason}` },
-        tool,
-        startedAt,
-      )
-    }
-
-    let effective: PermissionDecision = outcome.decision
-
-    if (outcome.kind === "ask") {
+    if (prepared.kind === "approval-required") {
       // The ask branch is only reachable for a REAL ask decision. A preparation
       // failure is already a deny, so it can never reach a prompt.
       const resolution = await this.#options.approvalResolver.resolve(
-        outcome.decision as Extract<PermissionDecision, { kind: "ask" }>,
-        { facts: outcome.prepared.facts, winner: null },
+        prepared.decision,
+        { facts: prepared.prepared.facts, winner: null },
         this.#options.preparationContext,
       )
       this.#options.onDecision?.(
         toolUse.toolUseId,
         toolUse.name,
-        outcome.decision,
+        prepared.decision,
         resolution,
       )
       if (resolution.kind === "deny") {
-        effective = { kind: "deny", reason: "denied by the user" }
-      } else {
-        effective = { kind: "allow", reason: `approved (${resolution.kind})` }
+        return this.#toResultBlock(
+          toolUse.toolUseId,
+          { kind: "error", message: "denied: denied by the user" },
+          prepared.tool,
+          prepared.startedAt,
+        )
       }
-    } else {
-      this.#options.onDecision?.(toolUse.toolUseId, toolUse.name, outcome.decision)
+      return this.executePrepared(prepared, toolContext, {
+        kind: resolution.kind === "allow-and-save" ? "allow-scope" : "allow-once",
+        requestDigest: prepared.requestDigest,
+      })
     }
 
-    if (effective.kind !== "allow") {
-      // T4: a denied call STILL produces a ToolResultBlock.
-      return this.#toResultBlock(
-        toolUse.toolUseId,
-        { kind: "error", message: `denied: ${effective.reason}` },
-        tool,
-        startedAt,
-      )
-    }
+    this.#options.onDecision?.(toolUse.toolUseId, toolUse.name, prepared.decision)
+    return this.executePrepared(prepared, toolContext)
+  }
 
+  async #executeAuthorized(
+    execution: Extract<PreparedToolExecution, { kind: "ready" | "approval-required" }>,
+    toolContext: ToolContext,
+  ): Promise<ToolResultBlock> {
     // T9: the exact frozen object that was evaluated goes to execute().
-    const authorizedInput = outcome.prepared.validatedInput
+    const authorizedInput = execution.prepared.validatedInput
 
     const boundContext: ToolContext = {
       ...toolContext,
       emit: (event) => {
         if (event.kind === "progress") {
-          this.#options.onProgress?.(toolUse.toolUseId, event.message)
+          this.#options.onProgress?.(execution.toolUse.toolUseId, event.message)
         }
       },
       // Reads are recorded here, where the toolUseId is known.
@@ -268,7 +394,7 @@ export class ToolRuntime {
 
     let output: ToolOutput
     try {
-      output = await tool.descriptor.execute(
+      output = await execution.tool.descriptor.execute(
         authorizedInput as never,
         boundContext,
         this.#options.preparationContext.signal,
@@ -281,7 +407,12 @@ export class ToolRuntime {
       }
     }
 
-    return this.#toResultBlock(toolUse.toolUseId, output, tool, startedAt)
+    return this.#toResultBlock(
+      execution.toolUse.toolUseId,
+      output,
+      execution.tool,
+      execution.startedAt,
+    )
   }
 
   #toResultBlock(
@@ -315,4 +446,13 @@ export class ToolRuntime {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function digestPrepared(toolUse: ToolUseBlock, prepared: PreparedEvaluation): string {
+  const value = {
+    toolName: toolUse.name,
+    validatedInput: prepared.validatedInput,
+    facts: prepared.facts,
+  } as unknown as JsonValue
+  return createHash("sha256").update(canonicalJson(value), "utf8").digest("hex")
 }

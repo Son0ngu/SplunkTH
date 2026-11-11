@@ -235,6 +235,21 @@ describe("JsonFileHuntProgramStore", () => {
     )
   })
 
+  it("merges appends from store instances that were opened before either write", () => {
+    const path = temporaryPath()
+    const left = new JsonFileHuntProgramStore({ path })
+    const right = new JsonFileHuntProgramStore({ path })
+
+    left.appendExecution(execution({ huntId: "hunt-left" }))
+    right.appendExecution(execution({ huntId: "hunt-right" }))
+
+    const reloaded = new JsonFileHuntProgramStore({ path })
+    assert.deepEqual(
+      reloaded.executions().map((entry) => entry.huntId),
+      ["hunt-left", "hunt-right"],
+    )
+  })
+
   it("persists a status change and a gap disposition", () => {
     const path = temporaryPath()
     const first = new JsonFileHuntProgramStore({ path })
