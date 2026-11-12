@@ -155,6 +155,11 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   leading value becomes a candidate entity you can narrow to or leave out.
 - "measure": "max-length" with "measureField" ranks groups by the longest
   value of that field (a command line, a query name, a request).
+- "measure": "rare" ranks the values of one groupBy field fewest first, inside
+  a population you narrowed with "candidateEntityIds" (the destinations of one
+  host, the files one server fetched). The system then checks the window just
+  before: a value with few events and none there is a "rarity" observation, a
+  one-off worth reading. Rarity alone never carries "supported".
 - "evidence.observations" lists the entities already measured as outliers and
   on which dimension. A hypothesis about volume and breadth needs both measured
   on the same group-by field: one aggregate with the default measure, one with
@@ -186,9 +191,22 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   it in "excludeEntityIds" to see who else stands out. But an approved host
   can still be compromised; name it when its own measurements and raw events
   show behaviour the label does not explain.
-- CONCLUDE ABOUT ONE ENTITY. When the searches point at one entity, name it in
-  "entityId" and cite, in "measurementIds", the ids from "evidence.searches" of
-  the searches that measured it. Write no number yourself: the system reads
+- A SEARCH IS LOOKED AT BEFORE IT RUNS. The system first reads the 100
+  latest events your aggregate's filters match. If none match, or none carries
+  a field you group by or measure, the aggregate is refused with the fields
+  those events do carry: measure one of them, or narrow (with an entity or a
+  value) to the events that carry the field you want. The leading values of
+  that sample become candidate entities, so you can narrow to a method, a
+  path or an event code without ranking it first; entities of different
+  fields narrow together (all must match).
+- CONCLUDE ABOUT EVERY ENTITY THAT STANDS OUT. A hunt often surfaces more
+  than one actor: a scanner and a password guesser in the same traffic, a
+  workstation and the server it encrypts. Name the strongest in "entityId"
+  with its "measurementIds", and each other one in "findings" (up to four
+  more, each { "entityId", "measurementIds" }). An analyst confirms or rejects
+  each: naming a false lead costs less than leaving a true one out. For each
+  entity, cite in "measurementIds" the ids from "evidence.searches" of the
+  searches that measured it. Write no number yourself: the system reads
   each number from the search you cite, and a search that did not measure that
   entity is refused. This is how a conclusion says WHO, and how you propose
   "supported" where peers are too few to rank (a handful of sources, one of
@@ -268,7 +286,7 @@ function actionSchemaTable(): string {
     excludeEntityIds:
       "array of strings (OPTIONAL; candidate entity ids to leave out of this aggregate, to see who stands out behind a dominant one)",
     questionIds: "array of strings (ids from evidence.questions that this search answers, e.g. [\"q2\"])",
-    measure: "one of: count, distinct, profile, max-length, describe (optional on RUN_AGGREGATE_SEARCH; default count)",
+    measure: "one of: count, distinct, profile, max-length, describe, rare (optional on RUN_AGGREGATE_SEARCH; default count; rare needs candidateEntityIds)",
     measureField: "string (a field of the same mapping; required when measure is distinct or max-length, and only then)",
     measureFields: "array of 1 to 4 strings (fields of the same mapping; required when measure is profile, and only then)",
     maxSamplesRequested: "number",

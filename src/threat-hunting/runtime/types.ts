@@ -70,9 +70,11 @@ export interface HuntRunRecord {
   readonly programRecordedBy?: string
   readonly programDisposition?: string
   /**
-   * The analyst's answer to the finding the planner proposed (`HuntSummary.finding`).
-   * It is recorded beside the proposal and never changes the hunt's verdict.
+   * The analyst's answer to each finding the planner proposed, by entity id.
+   * Recorded beside the proposals; it never changes the hunt's verdict.
    */
+  readonly findingDecisions?: Readonly<Record<string, FindingDecisionRecord>>
+  /** Before findings were a list: the answer to the one finding. Read through `findingDecisionOf`. */
   readonly findingDecision?: FindingDecision
   readonly findingDecidedBy?: string
   readonly findingDecidedAt?: string
@@ -88,6 +90,33 @@ export interface HuntRunRecord {
 /** What an analyst may answer to a proposed finding. A closed set. */
 export const FINDING_DECISIONS = ["confirmed", "rejected"] as const
 export type FindingDecision = (typeof FINDING_DECISIONS)[number]
+
+export interface FindingDecisionRecord {
+  readonly decision: FindingDecision
+  readonly decidedBy: string
+  readonly decidedAt: string
+  readonly note?: string
+}
+
+/**
+ * The answer recorded for one finding of a run, if any. A run from before
+ * findings were a list kept one answer, which belongs to its only finding.
+ */
+export function findingDecisionOf(
+  run: Pick<HuntRunRecord, "findingDecisions" | "findingDecision" | "findingDecidedBy" | "findingDecidedAt" | "findingNote">,
+  entityId: string,
+  findingCount: number,
+): FindingDecisionRecord | undefined {
+  const recorded = run.findingDecisions?.[entityId]
+  if (recorded !== undefined) return recorded
+  if (run.findingDecision === undefined || findingCount !== 1) return undefined
+  return {
+    decision: run.findingDecision,
+    decidedBy: run.findingDecidedBy ?? "",
+    decidedAt: run.findingDecidedAt ?? "",
+    ...(run.findingNote === undefined ? {} : { note: run.findingNote }),
+  }
+}
 
 export type HuntEventType =
   | "run.created"

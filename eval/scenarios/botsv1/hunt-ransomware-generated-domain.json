@@ -1,0 +1,16 @@
+{
+  "id": "hunt-ransomware-generated-domain",
+  "threat": {
+    "id": "hunt-ransomware-generated-domain",
+    "kind": "threat-intelligence",
+    "title": "Workstation resolving a long, random-looking domain after infection",
+    "text": "Threat context:\nHypothesis: Ransomware may contact or direct the victim to a machine-generated domain at the end of encryption.\n\nHunt DNS telemetry from workstations for names that are long, random-looking, resolved once or by one host, under unusual top-level domains.\n\nIdentify the workstation, the domain and when it was resolved relative to other suspicious activity on that host."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "xmfir0.win",
+      "192.168.250.100"
+    ]
+  }
+}

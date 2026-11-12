@@ -1,0 +1,15 @@
+{
+  "id": "hunt-cms-path-probing",
+  "threat": {
+    "id": "hunt-cms-path-probing",
+    "kind": "threat-intelligence",
+    "title": "Client probing the paths of several content management systems",
+    "text": "Threat context:\nHypothesis: A reconnaissance tool may be testing which CMS a site runs by requesting the characteristic paths of several CMS products.\n\nHunt HTTP telemetry for a client that requested administration or install paths belonging to more than one CMS family, far more distinct paths than other clients.\n\nIdentify the client, the CMS the site actually runs, and the paths that revealed it."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "40.80.148.42"
+    ]
+  }
+}

@@ -9,9 +9,10 @@
 
 import type { HuntGraph, HuntGraphNode, HuntGraphNodeKind } from "../threat-hunting/runtime/hunt-graph.ts"
 import { verdictWord } from "../threat-hunting/runtime/hunt-graph.ts"
-import type { HuntFinding, HuntSummary } from "../threat-hunting/autonomy/hunt-summary.ts"
+import { findingsOf, type HuntFinding, type HuntSummary } from "../threat-hunting/autonomy/hunt-summary.ts"
 import { summaryOf } from "../threat-hunting/runtime/run-summary.ts"
-import type { HuntEvent, HuntRunRecord } from "../threat-hunting/runtime/types.ts"
+import { findingDecisionOf, type HuntEvent, type HuntRunRecord } from "../threat-hunting/runtime/types.ts"
+import type { JsonValue } from "../types/json.ts"
 import { writeXlsx, type XlsxCell } from "./xlsx.ts"
 
 export const HUNT_EXPORT_FORMATS = ["txt", "json", "xlsx"] as const
@@ -116,6 +117,7 @@ function statisticsPairs(summary: HuntSummary | undefined): [string, string | un
     ["Aggregate searches", String(s.searches.aggregate)],
     ["Raw-event searches", String(s.searches.evidence)],
     ["Time-profile searches", String(s.searches.timeProfile)],
+    ["Sample reads", String(s.searches.samples ?? 0)],
     ["Failed searches", String(s.searches.failed)],
     ["Searches not run", String(s.searches.notRun)],
     ["Events counted", String(s.eventsCounted)],
@@ -136,7 +138,8 @@ function findingKind(finding: HuntFinding): string {
     : "the planner's judgement of the measurements; a person decides"
 }
 
-function findingPairs(finding: HuntFinding, run: HuntRunRecord): readonly (readonly [string, string])[] {
+function findingPairs(finding: HuntFinding, run: HuntRunRecord, count: number): readonly (readonly [string, string])[] {
+  const decided = findingDecisionOf(run, finding.entityId, count)
   const pairs: [string, string | undefined][] = [
     ["Entity", finding.entityId],
     ["Field", finding.field],
@@ -144,18 +147,19 @@ function findingPairs(finding: HuntFinding, run: HuntRunRecord): readonly (reado
     ["Proposed conclusion", finding.conclusion],
     ["Kind", findingKind(finding)],
     ["Planner's statement", finding.statement],
-    ["Analyst decision", run.findingDecision ?? "not decided"],
-    ["Decided by", run.findingDecidedBy],
-    ["Decided at", run.findingDecidedAt],
-    ["Analyst note", run.findingNote],
+    ["Analyst decision", decided?.decision ?? "not decided"],
+    ["Decided by", decided?.decidedBy],
+    ["Decided at", decided?.decidedAt],
+    ["Analyst note", decided?.note],
   ]
   return pairs.filter((pair): pair is [string, string] => pair[1] !== undefined)
 }
 
-const MEASUREMENT_HEADERS = ["Search", "Source", "Question", "From", "To", "Value", "Ratio to median", "Population", "Share of total"] as const
+const MEASUREMENT_HEADERS = ["Entity", "Search", "Source", "Question", "From", "To", "Value", "Ratio to median", "Population", "Share of total"] as const
 
 function measurementRows(finding: HuntFinding): Table {
   return finding.measurements.map((measurement) => [
+    finding.entityId,
     measurement.searchId,
     measurement.source,
     measurement.question,
@@ -169,11 +173,12 @@ function measurementRows(finding: HuntFinding): Table {
 }
 
 function findingSheets(input: HuntExportInput): readonly { name: string; rows: Table }[] {
-  const finding = summaryOf(input.events)?.finding
-  if (finding === undefined) return []
+  const summary = summaryOf(input.events)
+  const findings = summary === undefined ? [] : findingsOf(summary)
+  if (findings.length === 0) return []
   return [
-    { name: "Finding", rows: [["Field", "Value"], ...findingPairs(finding, input.run)] },
-    { name: "Measurements", rows: [[...MEASUREMENT_HEADERS], ...measurementRows(finding)] },
+    { name: "Finding", rows: [["Field", "Value"], ...findings.flatMap((finding, index) => [...(index === 0 ? [] : [["", ""]]), ...findingPairs(finding, input.run, findings.length)])] },
+    { name: "Measurements", rows: [[...MEASUREMENT_HEADERS], ...findings.flatMap(measurementRows)] },
   ]
 }
 
@@ -230,16 +235,7 @@ function record(input: HuntExportInput): unknown {
       ...(run.proposal === undefined ? {} : { proposal: run.proposal }),
     },
     ...(summaryOf(events) === undefined ? {} : { summary: summaryOf(events) }),
-    ...(run.findingDecision === undefined
-      ? {}
-      : {
-          findingDecision: {
-            decision: run.findingDecision,
-            decidedBy: run.findingDecidedBy ?? "",
-            decidedAt: run.findingDecidedAt ?? "",
-            ...(run.findingNote === undefined ? {} : { note: run.findingNote }),
-          },
-        }),
+    ...findingDecisionsJson(run, summaryOf(events)),
     trace: events.map((event) => ({ sequence: event.sequence, at: event.at, type: event.type, line: traceLine(event) })),
     hypotheses: nodeRecords(graph, "hypothesis"),
     telemetry: nodeRecords(graph, "telemetry"),
@@ -259,14 +255,13 @@ function report(input: HuntExportInput): string {
       ...node.facts.map((fact) => `    ${fact.name}: ${fact.value}`),
       ...(node.code === undefined ? [] : [`    SPL: ${node.code}`]),
     ])
-  const finding = summaryOf(events)?.finding
+  const summary = summaryOf(events)
+  const findings = summary === undefined ? [] : findingsOf(summary)
   return [
     "SplunkTH hunt export",
     ...section("Summary", summaryPairs(input).map(([name, value]) => `${name}: ${value}`)),
-    ...(finding === undefined
-      ? []
-      : [
-          ...section("Finding", findingPairs(finding, input.run).map(([name, value]) => `${name}: ${value}`)),
+    ...findings.flatMap((finding, index) => [
+          ...section(findings.length === 1 ? "Finding" : `Finding ${index + 1} of ${findings.length}`, findingPairs(finding, input.run, findings.length).map(([name, value]) => `${name}: ${value}`)),
           ...section(
             "Measurements",
             finding.measurements.map(
@@ -283,4 +278,15 @@ function report(input: HuntExportInput): string {
     ...section("Trace", events.map((event) => `${String(event.sequence).padStart(4)}  ${event.at}  ${traceLine(event)}`)),
     "",
   ].join("\n")
+}
+
+/** Every finding's recorded answer, by entity id; absent when none was decided. */
+function findingDecisionsJson(run: HuntRunRecord, summary: HuntSummary | undefined): { findingDecisions?: Record<string, JsonValue> } {
+  const findings = summary === undefined ? [] : findingsOf(summary)
+  const decided: Record<string, JsonValue> = {}
+  for (const finding of findings) {
+    const answer = findingDecisionOf(run, finding.entityId, findings.length)
+    if (answer !== undefined) decided[finding.entityId] = answer as unknown as JsonValue
+  }
+  return Object.keys(decided).length === 0 ? {} : { findingDecisions: decided }
 }

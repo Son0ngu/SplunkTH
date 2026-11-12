@@ -103,7 +103,8 @@ export interface ObservedEntity {
  * different (`breadth`), or that its value is also present in another
  * telemetry source (`linkage`), which is what a claim about stages rests on.
  */
-export type MeasuredDimension = "volume" | "breadth" | "linkage" | "length"
+/** `rarity`: few events and none in the window before, inside a narrowed population. A lead, never claimed by a brief. */
+export type MeasuredDimension = "volume" | "breadth" | "linkage" | "length" | "rarity"
 
 /** One entity measured as an outlier on one dimension, with the numbers. */
 export interface MeasuredObservation {

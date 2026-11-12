@@ -27,7 +27,7 @@ import {
   type RoutineCheck,
 } from "../analysis/recurrence.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
-import { SplOptimizer } from "../planning/spl-optimizer.ts"
+import { INDEXED_SOURCETYPE_FIELD, SplOptimizer } from "../planning/spl-optimizer.ts"
 import { PLATFORM_FIELDS } from "../planning/telemetry-mapper.ts"
 import { guardedSearch, type SplunkProvider } from "../splunk/splunk-provider.ts"
 import { live } from "../types/provenance.ts"
@@ -105,6 +105,10 @@ export class RoutineChecker {
     const entityDays = new Map<number, number>()
     // Days the source had data: every day the entity was seen, plus what a source count read where it was not.
     const sourceDays = new Map<number, number>()
+    // False once the source's count proved unreadable: then every whole day counts.
+    let sourceReadable = true
+    // The names the index summaries know the source by, once a sample was read to learn them.
+    let indexed: readonly string[] | undefined
     let judged: ReturnType<typeof judgeRoutine> | undefined
     let previous = 0
     let fromMs = anchor
@@ -121,14 +125,31 @@ export class RoutineChecker {
         sourceDays.set(day, count)
       }
       // A day without the entity counts against it only if the source itself had events that day.
-      if (wholeDays(fromMs, rangeEnd).some((day) => !entityRows.has(day))) {
-        const sourceRows = await this.#days(request, window, false, environment, searches)
+      if (sourceReadable && wholeDays(fromMs, rangeEnd).some((day) => !entityRows.has(day))) {
+        let sourceRows = await this.#days(request, window, false, environment, searches, indexed)
         if (sourceRows === undefined) return finish({ ...base, verdict: "unknown", daysChecked: 0, daysPresent: 0 })
-        for (const [day, count] of sourceRows) if (!entityRows.has(day)) sourceDays.set(day, count)
+        // Nothing for the source while the entity itself had events: the index
+        // summaries know this source under another name (a sourcetype renamed
+        // at search time). A sample of its events names it; counted again under
+        // that name. Still nothing, and its silence says nothing: the absent days
+        // then count against the entity, which can only keep it from being proposed.
+        if (sourceRows.size === 0 && entityRows.size > 0 && indexed === undefined) {
+          const sampled = await this.#aggregate(request, window, "sample", environment, searches)
+          if (sampled === undefined) return finish({ ...base, verdict: "unknown", daysChecked: 0, daysPresent: 0 })
+          indexed = (describedFields(sampled).find((field) => field.field === INDEXED_SOURCETYPE_FIELD)?.top ?? [])
+            .map((value) => value.value)
+            .filter((name) => name !== "" && name !== request.sourcetype)
+          if (indexed.length > 0) {
+            sourceRows = await this.#days(request, window, false, environment, searches, indexed)
+            if (sourceRows === undefined) return finish({ ...base, verdict: "unknown", daysChecked: 0, daysPresent: 0 })
+          }
+        }
+        if (sourceRows.size === 0 && entityRows.size > 0) sourceReadable = false
+        else for (const [day, count] of sourceRows) if (!entityRows.has(day)) sourceDays.set(day, count)
       }
       judged = judgeRoutine({
         entityDays,
-        sourceDays,
+        ...(sourceReadable ? { sourceDays } : {}),
         fromMs,
         toMs: anchor,
         period: { fromMs: periodFrom, toMs: anchor },
@@ -197,8 +218,9 @@ export class RoutineChecker {
     ofEntity: boolean,
     environment: SplunkEnvironmentProfile,
     searches: RoutineCheckSearch[],
+    indexed?: readonly string[],
   ): Promise<Map<number, number> | undefined> {
-    const rows = await this.#aggregate(request, window, ofEntity ? "entity" : "source", environment, searches)
+    const rows = await this.#aggregate(request, window, ofEntity ? "entity" : "source", environment, searches, indexed)
     if (rows === undefined) return undefined
     const days = new Map<number, number>()
     for (const row of rows) {
@@ -210,15 +232,20 @@ export class RoutineChecker {
     return days
   }
 
-  /** One guarded aggregate: the entity's days, the source's days, or every field of the entity's events. */
+  /**
+   * One guarded aggregate: the entity's days, the source's days (under its
+   * indexed names when known), every field of the entity's events, or a
+   * sample of the source's latest events.
+   */
   async #aggregate(
     request: RoutineCheckRequest,
     window: SearchWindow,
-    kind: "entity" | "source" | "describe",
+    kind: "entity" | "source" | "describe" | "sample",
     environment: SplunkEnvironmentProfile,
     searches: RoutineCheckSearch[],
+    indexed?: readonly string[],
   ): Promise<readonly Readonly<Record<string, string | number>>[] | undefined> {
-    const ofEntity = kind !== "source"
+    const ofEntity = kind === "entity" || kind === "describe"
     const id = `routine:${request.runId}`
     const provenance = live(`${this.#options.provider.sourceId}#routine`, 1, environment.lastVerifiedAt)
     const intent: QueryIntent = {
@@ -227,7 +254,9 @@ export class RoutineChecker {
       purpose:
         kind === "describe"
           ? `what the events of ${request.field}=${request.value} carry`
-          : ofEntity
+          : kind === "sample"
+            ? `which name the index summaries know ${request.index}/${request.sourcetype ?? ""} by`
+            : ofEntity
             ? `events per day of ${request.field}=${request.value}`
             : `events per day of ${request.index}/${request.sourcetype ?? ""}`,
       concept: "routine check",
@@ -238,9 +267,10 @@ export class RoutineChecker {
       timeRangeSeconds: window.widthSeconds,
       window,
       groupBy: [],
-      aggregate: kind === "describe" ? { kind: "describe" } : { kind: "timeline", spanSeconds: 86_400 },
+      aggregate: kind === "describe" ? { kind: "describe" } : kind === "sample" ? { kind: "describe", sample: 100 } : { kind: "timeline", spanSeconds: 86_400 },
       requiredFields: kind === "entity" ? [request.field] : [],
       ...(ofEntity ? { entities: [{ field: request.field, value: request.value }] } : {}),
+      ...(kind === "source" && indexed !== undefined && indexed.length > 0 ? { indexedSourcetypes: indexed } : {}),
       provenance,
     }
     const mapping: TelemetryMapping = {

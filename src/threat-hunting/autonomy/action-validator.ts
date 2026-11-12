@@ -26,6 +26,8 @@
 import {
   FORBIDDEN_ACTION_FIELDS,
   FORBIDDEN_ACTION_TYPES,
+  MAX_FINDINGS,
+  namedFindings,
   type HuntAction,
   type HuntActionType,
   type HuntConclusion,
@@ -385,8 +387,16 @@ export function validateAction(raw: unknown): ValidationResult {
         if ((asStringArray(raw["candidateEntityIds"]) ?? []).length === 0) {
           violations.push({ code: "missing-field", field: "candidateEntityIds", message: "`measure: \"describe\"` describes the events of named entities: give `candidateEntityIds`." })
         }
-      } else if ((measure === "profile" || measure === "max-length") && (groupBy ?? []).length === 0) {
+      } else if ((measure === "profile" || measure === "max-length" || measure === "rare") && (groupBy ?? []).length === 0) {
         violations.push({ code: "missing-field", field: "groupBy", message: `\`measure: "${measure}"\` ranks groups: give one \`groupBy\` field.` })
+      }
+      // Across a whole estate the rare values are a long tail of noise; inside a narrowed population they are leads.
+      if (measure === "rare" && (asStringArray(raw["candidateEntityIds"]) ?? []).length === 0) {
+        violations.push({
+          code: "missing-field",
+          field: "candidateEntityIds",
+          message: "`measure: \"rare\"` finds the rare values inside a narrowed population: give `candidateEntityIds` (for example one host, then group by its destinations).",
+        })
       }
       const measureField = raw["measureField"]
       if (measure === "distinct" || measure === "max-length") {
@@ -514,6 +524,32 @@ export function validateAction(raw: unknown): ValidationResult {
           })
         }
       }
+      const findings = raw["findings"]
+      if (findings !== undefined) {
+        const ids = Array.isArray(findings) ? findings.map((entry) => (entry !== null && typeof entry === "object" ? (entry as Record<string, unknown>)["entityId"] : undefined)) : []
+        const all = [...(typeof raw["entityId"] === "string" ? [raw["entityId"]] : []), ...ids]
+        const wellFormed =
+          Array.isArray(findings) &&
+          all.length <= MAX_FINDINGS &&
+          new Set(all).size === all.length &&
+          findings.every((entry) => {
+            if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false
+            const record = entry as Record<string, unknown>
+            const cited = asStringArray(record["measurementIds"])
+            return (
+              typeof record["entityId"] === "string" && record["entityId"].trim() !== "" &&
+              cited !== undefined && cited.length > 0 && cited.every((id) => /^s[1-9]\d*$/.test(id))
+            )
+          })
+        if (!wellFormed) {
+          violations.push({
+            code: "wrong-field-type",
+            field: "findings",
+            message:
+              `\`findings\` is an array of objects, each \`{ "entityId": <candidate entity id>, "measurementIds": [<search ids>] }\`; with \`entityId\` at most ${MAX_FINDINGS} entities, each named once.`,
+          })
+        }
+      }
       break
     }
 
@@ -536,7 +572,7 @@ export function validateAction(raw: unknown): ValidationResult {
 }
 
 /** The closed set of aggregate measures a planner may ask for. */
-export const MEASURES = ["count", "distinct", "profile", "max-length", "describe"] as const
+export const MEASURES = ["count", "distinct", "profile", "max-length", "describe", "rare"] as const
 export const MAX_PROFILE_FIELDS = 4
 
 /** An optional list of ids: when present, a non-empty array of strings of the given form. */
@@ -759,27 +795,28 @@ export function validateAgainstState(
   // A conclusion about one entity cites searches that measured THAT entity.
   // The numbers are then read from those searches, never from the planner.
   let proposesFinding = false
-  if (action.type === "CONCLUDE_HUNT" && action.entityId !== undefined) {
-    const measured = context.entityMeasurements?.[action.entityId]
-    if (!context.candidateEntityIds.includes(action.entityId) || measured === undefined) {
+  for (const named of action.type === "CONCLUDE_HUNT" ? namedFindings(action) : []) {
+    const measured = context.entityMeasurements?.[named.entityId]
+    if (!context.candidateEntityIds.includes(named.entityId) || measured === undefined) {
       violations.push({
         code: "unknown-entity",
         field: "entityId",
-        message: `\`${action.entityId}\` is not an entity any search of this hunt measured. Name one from \`evidence.candidateEntities\`.`,
+        message: `\`${named.entityId}\` is not an entity any search of this hunt measured. Name one from \`evidence.candidateEntities\`.`,
       })
-    } else {
-      const foreign = (action.measurementIds ?? []).filter((id) => !measured.includes(id))
-      if (foreign.length > 0) {
-        violations.push({
-          code: "conclusion-not-justified",
-          field: "measurementIds",
-          message:
-            `search(es) ${foreign.join(", ")} did not measure \`${action.entityId}\`. The searches that did: ` +
-            `${measured.join(", ") || "(none)"}. Cite only those; the numbers are read from them.`,
-        })
-      } else {
-        proposesFinding = (context.entitiesRead ?? []).includes(action.entityId)
-      }
+      continue
+    }
+    const foreign = named.measurementIds.filter((id) => !measured.includes(id))
+    if (foreign.length > 0) {
+      violations.push({
+        code: "conclusion-not-justified",
+        field: "measurementIds",
+        message:
+          `search(es) ${foreign.join(", ")} did not measure \`${named.entityId}\`. The searches that did: ` +
+          `${measured.join(", ") || "(none)"}. Cite only those; the numbers are read from them.`,
+      })
+    } else if ((context.entitiesRead ?? []).includes(named.entityId)) {
+      // One named entity whose raw events were read is enough to propose.
+      proposesFinding = true
     }
   }
 
@@ -859,8 +896,8 @@ function checkConclusion(
       return (
         "cannot conclude `supported` — no evidence-ledger entry has a `supporting` stance. A conclusion the " +
         "evidence does not carry is refused (§21); the analyzer's verdict decides, not the planner's confidence. " +
-        "If the measurements point at one entity whose raw events you have read, name it with `entityId` and " +
-        "`measurementIds`: that is recorded as a proposed finding for a person to decide."
+        "If the measurements point at entities whose raw events you have read, name the first with `entityId` and " +
+        "`measurementIds` and any others in `findings`: each is recorded as a proposed finding for a person to decide."
       )
     }
     if (context.analyzerVerdict === "refuted") {

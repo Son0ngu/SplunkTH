@@ -540,8 +540,9 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       // Opening a source the brief's wording did not point at costs one of these.
       maxTelemetryVerifications: 6,
       maxAggregateSearches: 10,
-      maxEvidenceSearches: 4,
-      maxTotalQueries: 12,
+      // One raw read per entity a conclusion may name; aggregates cannot use them up.
+      maxEvidenceSearches: 5,
+      maxTotalQueries: 15,
       // Eight windows of history per sourcetype are read for when it was busy.
       maxActivityProfileSearches: 8,
       // A live model sometimes wraps its JSON in prose; the decoder refuses it
@@ -550,7 +551,6 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       // A model behind a proxy fails in runs; two failures in a row were ending
       // live hunts one step before their conclusion.
       maxPlannerFailures: 4,
-      // The three entities that stand out most are checked for a daily routine.
     },
     // The estate decides what can be asked: every live sourcetype and field.
     estateSources: true,
@@ -558,6 +558,9 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     // That is a protocol with the model planner; an injected planner follows
     // whatever script its caller wrote.
     questionPlan: options.dependencies?.planner === undefined,
+    // A short read of the latest matching events before each aggregate: no
+    // match, or a field none of them carries, is refused before a long search.
+    fieldPreflight: options.dependencies?.planner === undefined,
     // 30s was too tight for a live reasoning model behind a proxy.
     plannerTimeoutMs: 90_000,
     now,

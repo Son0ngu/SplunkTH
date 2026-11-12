@@ -37,9 +37,12 @@ a route changes this file in the same task.
     (absent for a run from before summaries existed), and the decision fields
     `findingDecision` (`confirmed` or `rejected`), `findingDecidedBy`,
     `findingDecidedAt` and `findingNote` once an analyst has answered.
-  - `POST /api/hunts/:runId/finding` records the analyst's answer to
-    `summary.finding`. Body: `{ expectedRevision, reviewerId, decision, note? }`
-    with `decision` one of `confirmed`, `rejected`. `200` returns the run.
+  - `POST /api/hunts/:runId/finding` records the analyst's answer to one of
+    `summary.findings` (older runs: `summary.finding`). Body:
+    `{ expectedRevision, reviewerId, decision, entityId?, note? }` with
+    `decision` one of `confirmed`, `rejected`; `entityId` is required when the
+    hunt proposed several findings (`409` without it). Answers are kept in the
+    run's `findingDecisions`, by entity id. `200` returns the run.
     `400`: blank `reviewerId`, another `decision`, a `note` that is not a
     string. `404`: unknown run. `409`: stale revision (with
     `currentRevision`), a hunt that has not finished, a hunt that proposed no

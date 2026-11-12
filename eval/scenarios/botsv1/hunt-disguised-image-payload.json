@@ -1,0 +1,17 @@
+{
+  "id": "hunt-disguised-image-payload",
+  "threat": {
+    "id": "hunt-disguised-image-payload",
+    "kind": "threat-intelligence",
+    "title": "Download whose name claims an image, fetched just before an executable appears",
+    "text": "Threat context:\nHypothesis: A payload may be downloaded under an image file name to avoid inspection.\n\nHunt HTTP telemetry from workstations for image-named downloads from rarely visited external sites, and compare their time with new executables starting on the same host.\n\nIdentify the host, the site, the downloaded file and its size."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "mhtr.jpg",
+      "37.187.37.150",
+      "solidaritedeproximite.org"
+    ]
+  }
+}

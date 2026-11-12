@@ -108,7 +108,7 @@ describe("a conclusion about one entity", () => {
     assert.equal(result.termination, "concluded")
     assert.equal(result.finalStatus, "inconclusive")
     assert.match(result.terminationDetail, /proposed `supported` on src_ip:203\.0\.113\.7 from 3 recorded measurement\(s\); the evidence rules do not carry it, so a person decides/)
-    const finding = result.summary.finding
+    const finding = result.summary.findings?.[0]
     assert.equal(finding?.entityId, ACTOR_ID)
     assert.equal(finding?.conclusion, "supported")
     assert.equal(finding?.carriedByEvidence, false)
@@ -117,7 +117,7 @@ describe("a conclusion about one entity", () => {
 
   it("reads every number from the cited searches, none from the planner", async () => {
     const { outcome } = hunt([...INVESTIGATION, conclude({ entityId: ACTOR_ID, measurementIds: ["s2", "s3", "s4"] })])
-    const measurements = (await outcome).summary.finding?.measurements ?? []
+    const measurements = (await outcome).summary.findings?.[0]?.measurements ?? []
     // 412 requests and 412 different form values inside POST; 10 raw events read.
     assert.deepEqual(measurements.map((measurement) => [measurement.searchId, measurement.question, measurement.value]), [
       ["s2", 'count by src_ip within method="POST"', 412],
@@ -132,7 +132,7 @@ describe("a conclusion about one entity", () => {
   it("refuses a search that did not measure the entity, and says which did", async () => {
     const { planner, outcome } = hunt([...INVESTIGATION, conclude({ entityId: ACTOR_ID, measurementIds: ["s1", "s2"] }), INCONCLUSIVE])
     const result = await outcome
-    assert.equal(result.summary.finding, undefined)
+    assert.equal(result.summary.findings?.[0], undefined)
     assert.match(
       planner.states.at(-1)?.rejectedConclusions[0]?.reason ?? "",
       /search\(es\) s1 did not measure `src_ip:203\.0\.113\.7`\. The searches that did: s2, s3, s4/,
@@ -142,7 +142,7 @@ describe("a conclusion about one entity", () => {
   it("refuses `supported` on an entity whose raw events were not read", async () => {
     const { planner, outcome } = hunt([VERIFY, METHODS, COUNT_IN_POST, conclude({ entityId: ACTOR_ID, measurementIds: ["s2"] }), INCONCLUSIVE])
     const result = await outcome
-    assert.equal(result.summary.finding, undefined)
+    assert.equal(result.summary.findings?.[0], undefined)
     assert.match(planner.states.at(-1)?.rejectedConclusions[0]?.reason ?? "", /no evidence-ledger entry has a `supporting` stance/)
   })
 
@@ -157,8 +157,8 @@ describe("a conclusion about one entity", () => {
     const { outcome } = hunt([...INVESTIGATION, conclude({ conclusion: "inconclusive", entityId: ACTOR_ID, measurementIds: ["s3"] })])
     const result = await outcome
     assert.equal(result.finalStatus, "inconclusive")
-    assert.equal(result.summary.finding?.conclusion, "inconclusive")
-    assert.deepEqual(result.summary.finding?.measurements.map((measurement) => measurement.value), [412])
+    assert.equal(result.summary.findings?.[0]?.conclusion, "inconclusive")
+    assert.deepEqual(result.summary.findings?.[0]?.measurements.map((measurement) => measurement.value), [412])
   })
 
   it("is carried by the evidence when the rules support that entity", async () => {
@@ -171,10 +171,10 @@ describe("a conclusion about one entity", () => {
     )
     const result = await outcome
     assert.equal(result.finalStatus, "supported")
-    assert.equal(result.summary.finding?.carriedByEvidence, true)
+    assert.equal(result.summary.findings?.[0]?.carriedByEvidence, true)
     assert.match(result.terminationDetail, /concluded `supported` on src_ip:203\.0\.113\.7/)
     // 21,000 against a median of 300.
-    assert.equal(result.summary.finding?.measurements[0]?.ratioToMedian, 70)
+    assert.equal(result.summary.findings?.[0]?.measurements[0]?.ratioToMedian, 70)
   })
 
   it("takes the entity and its searches together or not at all", () => {
@@ -203,7 +203,7 @@ describe("the summary of a hunt", () => {
   it("counts what was searched and read, from the hunt's own records", async () => {
     const { outcome } = hunt([...INVESTIGATION, INCONCLUSIVE])
     const summary = (await outcome).summary
-    assert.deepEqual(summary.statistics.searches, { timeProfile: 0, aggregate: 3, evidence: 1, failed: 0, notRun: 0 })
+    assert.deepEqual(summary.statistics.searches, { timeProfile: 0, samples: 0, aggregate: 3, evidence: 1, failed: 0, notRun: 0 })
     // 9,429 by method, then 429 and 427 inside POST.
     assert.equal(summary.statistics.eventsCounted, 9_429 + 429 + 427)
     assert.equal(summary.statistics.rawEventsRead, 10)
@@ -231,5 +231,63 @@ describe("the summary of a hunt", () => {
     assert.ok(lines.some((line) => line.startsWith("finding proposed by the planner (its judgement of the measurements; a person decides): supported on src_ip:203.0.113.7")))
     // 412 against a median of 14 is 29.43; the line says how few peers that is among.
     assert.ok(lines.some((line) => line === '  s3: 412 in distinct form_data by src_ip within method="POST" on web/web:access, 29.43 times the median across 3 entities'))
+  })
+})
+
+describe("a conclusion about several entities", () => {
+  const OTHER_ID = "src_ip:198.51.100.4"
+  it("records a finding per named entity, each with the numbers its own searches measured", async () => {
+    const both = conclude({ entityId: ACTOR_ID, measurementIds: ["s2", "s3"], findings: [{ entityId: OTHER_ID, measurementIds: ["s2"] }] })
+    const ran = hunt([...INVESTIGATION, both, INCONCLUSIVE])
+    const result = await ran.outcome
+    assert.deepEqual(result.summary.findings?.map((finding) => finding.entityId), [ACTOR_ID, OTHER_ID])
+    assert.deepEqual(result.summary.findings?.[1]?.measurements.map((measurement) => measurement.value), [14])
+    assert.ok(summaryLines(result.summary).filter((line) => line.startsWith("finding proposed by the planner")).length === 2)
+  })
+
+  it("refuses a conclusion naming an entity no search measured, and a malformed list", async () => {
+    const stranger = conclude({ entityId: ACTOR_ID, measurementIds: ["s2"], findings: [{ entityId: "src_ip:10.9.9.9", measurementIds: ["s2"] }] })
+    const { controller, outcome } = hunt([...INVESTIGATION, stranger, INCONCLUSIVE])
+    await outcome
+    const refused = controller.plannerLedger.all().find((record) => record.chosenAction?.type === "CONCLUDE_HUNT" && !record.validation.accepted)
+    assert.match(refused?.validation.violations.map((violation) => violation.message).join(" ") ?? "", /`src_ip:10\.9\.9\.9` is not an entity any search of this hunt measured/)
+    const malformed = validateAction({ type: "CONCLUDE_HUNT", hypothesisId: H, conclusion: "inconclusive", reason: "r", findings: [{ entityId: ACTOR_ID }] })
+    assert.equal(malformed.ok, false)
+    assert.match(JSON.stringify(malformed), /`findings` is an array of objects/)
+    const repeated = validateAction({ type: "CONCLUDE_HUNT", hypothesisId: H, conclusion: "inconclusive", reason: "r", entityId: ACTOR_ID, measurementIds: ["s1"], findings: [{ entityId: ACTOR_ID, measurementIds: ["s2"] }] })
+    assert.equal(repeated.ok, false)
+    const six = Array.from({ length: 5 }, (_, index) => ({ entityId: `src_ip:10.0.0.${index}`, measurementIds: ["s1"] }))
+    assert.equal(validateAction({ type: "CONCLUDE_HUNT", hypothesisId: H, conclusion: "inconclusive", reason: "r", entityId: ACTOR_ID, measurementIds: ["s1"], findings: six }).ok, false)
+  })
+
+  it("does not read the same entity's raw events twice: the budget goes to the next entity", async () => {
+    const again: HuntAction = { ...READ, desiredTimeRangeSeconds: 24 * 60 * 60, reason: "read it again in a day" }
+    const { planner, controller, outcome } = hunt([...INVESTIGATION, again, INCONCLUSIVE])
+    await outcome
+    const refused = controller.plannerLedger.all().find((record) => record.execution.status === "refused" && /already read/.test(record.execution.detail))
+    assert.match(refused?.execution.detail ?? "", /^the raw events of src_ip=203\.0\.113\.7 were already read in query-/)
+    assert.equal(controller.queryLedger.all().filter((record) => record.stage === "EVIDENCE").length, 1)
+    assert.equal(planner.states.at(-1)?.budgetRemaining.evidenceSearchesRemaining, 2)
+  })
+
+  it("reads the same entity again in another source: following a value is how stages are linked", async () => {
+    const proxy = (): ScriptedEstate => {
+      const base = estate()
+      return {
+        ...base,
+        sourcetypes: [...base.sourcetypes, { name: "proxy:log", index: "web", eventCount: 900, lastSeen: WEB_ESTATE_WINDOW.latest }],
+        fields: [...base.fields, ...["src_ip", "url"].map((name) => ({ name, type: "string", coverage: 1, sampleValues: ["observed"], sourcetype: "proxy:log", verifiedAt: WEB_ESTATE_WINDOW.latest }))],
+      }
+    }
+    const elsewhere = { ...READ, concepts: ["proxy:log"], reason: "follow the address into the proxy" } as HuntAction
+    const splunk = new ScriptedSplunkProvider(proxy(), REPLIES)
+    const controller = new HuntController({
+      knowledge: webKnowledge(), splunk, planner: new FakeHuntPlanner([...INVESTIGATION, elsewhere, INCONCLUSIVE]), queryBudget: DEFAULT_HUNT_BUDGET, estateSources: true, now: WEB_NOW,
+      huntBudget: { maxPlannerTurns: 12, maxHypotheses: 3, maxKnowledgeLookups: 4, maxTelemetryVerifications: 4, maxAggregateSearches: 6, maxEvidenceSearches: 3, maxTotalQueries: 9, maxRefinements: 3, maxRepeatedActions: 2, maxInvalidActions: 3, maxActivityProfileSearches: 0, maxPlannerFailures: 2 },
+    })
+    await controller.run(WEB_SCAN_THREAT)
+    const reads = controller.queryLedger.all().filter((record) => record.stage === "EVIDENCE").map((record) => record.intent.sourcetypes?.[0])
+    assert.deepEqual(reads, [WEB_SOURCETYPE, "proxy:log"])
+    assert.ok(!controller.plannerLedger.all().some((record) => /already read/.test(record.execution.detail)))
   })
 })

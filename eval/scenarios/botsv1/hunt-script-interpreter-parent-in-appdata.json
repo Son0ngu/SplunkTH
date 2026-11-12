@@ -1,0 +1,16 @@
+{
+  "id": "hunt-script-interpreter-parent-in-appdata",
+  "threat": {
+    "id": "hunt-script-interpreter-parent-in-appdata",
+    "kind": "threat-intelligence",
+    "title": "Script interpreter started by a process living in roaming application data",
+    "text": "Threat context:\nHypothesis: Ransomware running from the user's roaming application data folder may start script interpreters for its ransom note or persistence.\n\nHunt process-creation telemetry for script interpreters whose parent image lies in a user-writable folder rather than a system or program directory.\n\nIdentify the host, the parent image, the interpreter and its command line."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "osk.exe",
+      "we8105desk"
+    ]
+  }
+}

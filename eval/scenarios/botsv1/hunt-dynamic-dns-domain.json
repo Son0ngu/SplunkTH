@@ -1,0 +1,18 @@
+{
+  "id": "hunt-dynamic-dns-domain",
+  "threat": {
+    "id": "hunt-dynamic-dns-domain",
+    "kind": "threat-intelligence",
+    "title": "Domain under a dynamic DNS provider resolved inside the network",
+    "text": "Threat context:\nHypothesis: Attacker infrastructure may be reached through a dynamic DNS host name, resolved by an internal server or resolver.\n\nHunt DNS telemetry for names resolved by few internal hosts that belong to free dynamic DNS zones or look machine-generated, and follow the resolved address into HTTP or network telemetry.\n\nIdentify the host name, the address it resolved to, and the internal hosts that asked for it."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "jumpingcrab.com",
+      "23.22.63.114",
+      "192.168.250.20",
+      "192.168.250.70"
+    ]
+  }
+}

@@ -84,14 +84,19 @@ export interface HuntSummary {
     /** Why the analyzer said what it last said. */
     analyzerReason?: string
   }
+  /** Before findings were a list: the one finding a run proposed. Read through `findingsOf`. */
   finding?: HuntFinding
+  /** Every entity the planner named in its conclusion, each a finding a person decides on. */
+  findings?: readonly HuntFinding[]
   statistics: {
     plannerTurns: number
     /** Planner replies that were refused (malformed, not allowed, not justified). */
     refusedActions: number
     /** Planner calls that returned no action (provider error, timeout). */
     plannerFailures: number
-    searches: { timeProfile: number; aggregate: number; evidence: number; failed: number; notRun: number }
+    /** `samples`: the short reads of the latest matching events taken before an aggregate or a time profile. */
+    /** `baselines`: the searches of the window before that a rare aggregate compared against. */
+    searches: { timeProfile: number; samples?: number; baselines?: number; aggregate: number; evidence: number; failed: number; notRun: number }
     /** Events matched by the aggregate searches, summed. The same event can be counted by several searches. */
     eventsCounted: number
     rawEventsRead: number
@@ -121,6 +126,12 @@ export interface HuntSummary {
       linkedTo?: string
       events?: number
     }[]
+    /**
+     * Entities measured as outliers on a dimension the brief claims, strongest
+     * first, whether or not the planner named them: code's list, not the
+     * planner's. A lead for a person, never a verdict.
+     */
+    suspects?: readonly { entityId: string; dimensions: readonly string[]; ratioToMedian: number; named: boolean }[]
     /**
      * The entities that stood out most, heaviest ratio first, with the source
      * and window of the search that ranked them: where a routine check reads.
@@ -239,7 +250,9 @@ export function measurementsOf(
 
 export function buildHuntSummary(input: {
   verdict: HuntSummary["verdict"]
-  finding?: HuntFinding
+  findings?: readonly HuntFinding[]
+  /** The dimensions the brief claims (volume, breadth, …): the measures a suspect stands out on. */
+  claimed?: readonly string[]
   plannerTurns: number
   refusedActions: number
   plannerFailures: number
@@ -284,13 +297,17 @@ export function buildHuntSummary(input: {
 
   return {
     verdict: input.verdict,
-    ...(input.finding === undefined ? {} : { finding: input.finding }),
+    ...(input.findings === undefined || input.findings.length === 0 ? {} : { findings: input.findings }),
     statistics: {
       plannerTurns: input.plannerTurns,
       refusedActions: input.refusedActions,
       plannerFailures: input.plannerFailures,
       searches: {
-        timeProfile: input.records.filter((record) => record.stage === "DISCOVERY").length,
+        timeProfile: input.records.filter((record) => record.stage === "DISCOVERY" && record.intent.aggregate?.kind === "timeline").length,
+        samples: input.records.filter((record) => record.stage === "DISCOVERY" && record.intent.aggregate?.kind === "describe").length,
+        ...(input.records.some((record) => record.intent.id.startsWith("intent-baseline"))
+          ? { baselines: input.records.filter((record) => record.intent.id.startsWith("intent-baseline")).length }
+          : {}),
         aggregate: planned.filter((record) => record.stage === "AGGREGATION" && ran(record)).length,
         evidence: planned.filter((record) => record.stage !== "AGGREGATION" && ran(record)).length,
         failed: input.records.filter((record) => record.executionStatus === "error").length,
@@ -309,6 +326,7 @@ export function buildHuntSummary(input: {
       ...(input.questions === undefined || input.questions.length === 0 ? {} : { questions: input.questions }),
       ...(input.profiles === undefined || input.profiles.length === 0 ? {} : { profiles: input.profiles }),
       ...(input.routine === undefined || input.routine.length === 0 ? {} : { routine: input.routine }),
+      ...suspectsOf(input),
       peaks: input.peaks,
       searches: planned.map((record) => searchSummary(record, ids.get(record.id)!)),
       observations: input.observations.map((observation) => ({
@@ -358,15 +376,16 @@ export function summaryLines(summary: HuntSummary): string[] {
   for (const observation of strongest) {
     lines.push(
       observation.linkedTo === undefined
-        ? `measured: ${observation.entityId} ${observation.dimension}${observation.measuredField === undefined ? "" : ` (${observation.dimension === "length" ? "longest" : "distinct"} ${observation.measuredField})`} ${observation.ratioToMedian} times the median across ${observation.population} entities${observation.within === undefined ? "" : ` within ${observation.within}`}`
+        ? observation.dimension === "rarity"
+          ? `measured: ${observation.entityId} rarity: ${observation.ratioToMedian} times rarer than the median of ${observation.population} values, and absent from the window before${observation.within === undefined ? "" : ` within ${observation.within}`}`
+          : `measured: ${observation.entityId} ${observation.dimension}${observation.measuredField === undefined ? "" : ` (${observation.dimension === "length" ? "longest" : "distinct"} ${observation.measuredField})`} ${observation.ratioToMedian} times the median across ${observation.population} entities${observation.within === undefined ? "" : ` within ${observation.within}`}`
         : `measured: ${observation.entityId} also present in ${observation.linkedTo} (${observation.events} event(s))`,
     )
   }
   if (summary.traced.observations.length > strongest.length) {
     lines.push(`measured: ${summary.traced.observations.length - strongest.length} more, weaker; the summary data lists them all`)
   }
-  const finding = summary.finding
-  if (finding !== undefined) {
+  for (const finding of findingsOf(summary)) {
     lines.push(
       `finding proposed by the planner (${finding.carriedByEvidence ? "carried by the evidence rules" : "its judgement of the measurements; a person decides"}): ` +
         `${finding.conclusion} on ${finding.entityId} — ${finding.statement}`,
@@ -380,4 +399,36 @@ export function summaryLines(summary: HuntSummary): string[] {
   }
   for (const open of summary.open) lines.push(`open: ${open}`)
   return lines
+}
+
+/** The findings of a summary, a list whether it was written before or after findings were one. */
+export function findingsOf(summary: Pick<HuntSummary, "finding" | "findings">): readonly HuntFinding[] {
+  return summary.findings ?? (summary.finding === undefined ? [] : [summary.finding])
+}
+
+const MAX_SUSPECTS = 10
+
+/** Entities that are outliers on a claimed dimension, strongest first; empty when the brief claims none. */
+function suspectsOf(input: {
+  readonly observations: readonly MeasuredObservation[]
+  readonly claimed?: readonly string[]
+  readonly findings?: readonly HuntFinding[]
+}): { suspects?: NonNullable<HuntSummary["traced"]["suspects"]> } {
+  // Rarity is never claimed by a brief, and is always a lead.
+  const claimed = new Set([...(input.claimed ?? []), "rarity"])
+  const named = new Set((input.findings ?? []).map((finding) => finding.entityId))
+  const byEntity = new Map<string, { dimensions: Set<string>; ratio: number }>()
+  for (const observation of input.observations) {
+    if (!claimed.has(observation.dimension) || observation.dimension === "linkage") continue
+    const id = `${observation.field}:${observation.value}`
+    const entry = byEntity.get(id) ?? { dimensions: new Set<string>(), ratio: 0 }
+    entry.dimensions.add(observation.dimension)
+    entry.ratio = Math.max(entry.ratio, observation.ratioToMedian)
+    byEntity.set(id, entry)
+  }
+  const suspects = [...byEntity]
+    .map(([entityId, entry]) => ({ entityId, dimensions: [...entry.dimensions].sort(), ratioToMedian: entry.ratio, named: named.has(entityId) }))
+    .sort((left, right) => right.dimensions.length - left.dimensions.length || right.ratioToMedian - left.ratioToMedian)
+    .slice(0, MAX_SUSPECTS)
+  return suspects.length === 0 ? {} : { suspects }
 }

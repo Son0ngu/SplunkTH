@@ -14,6 +14,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
 import { runHunt } from "../src/cli/hunt-run.ts"
+import { findingsOf } from "../src/threat-hunting/autonomy/hunt-summary.ts"
 import { parseScenario, type EvalScenario } from "../src/model/eval/scenario.ts"
 import { scoreRun, summarize, type EvalFacts, type EvalScore } from "../src/model/eval/score.ts"
 
@@ -59,7 +60,7 @@ for (const scenario of scenarios) {
   writeFileSync(threatPath, JSON.stringify(scenario.threat))
   for (let run = 1; run <= repeat; run += 1) {
     const started = Date.now()
-    let facts: EvalFacts = { finalStatus: "open", termination: "did-not-run", plannerTurns: 0, invalidTurns: 0, searches: 0, evidenceEntities: [], elapsedMs: 0 }
+    let facts: EvalFacts = { finalStatus: "open", termination: "did-not-run", plannerTurns: 0, invalidTurns: 0, searches: 0, evidenceEntities: [], findings: [], elapsedMs: 0 }
     let summary: unknown
     const lines: string[] = []
     await runHunt({
@@ -72,7 +73,6 @@ for (const scenario of scenarios) {
         onOutcome: ({ outcome, controller }) => {
           const ledger = controller.plannerLedger.forHunt(outcome.huntId)
           const ran = controller.queryLedger.all().filter((record) => record.executionStatus === "ok" || record.executionStatus === "rewritten")
-          const finding = outcome.summary.finding
           summary = outcome.summary
           facts = {
             finalStatus: outcome.finalStatus,
@@ -86,7 +86,7 @@ for (const scenario of scenarios) {
                 ...(record.intent.entities ?? []),
                 ...(record.intent.terms ?? []).map((term) => ({ field: term.origin, value: term.value })),
               ]),
-            ...(finding === undefined ? {} : { finding: { field: finding.field, value: finding.value, carriedByEvidence: finding.carriedByEvidence } }),
+            findings: findingsOf(outcome.summary).map((finding) => ({ field: finding.field, value: finding.value, carriedByEvidence: finding.carriedByEvidence })),
             elapsedMs: 0,
           }
         },
@@ -103,7 +103,7 @@ for (const scenario of scenarios) {
     const failed = score.checks.filter((check) => !check.ok).map((check) => `${check.name}: ${check.detail}`)
     notes.push({ scenarioId: scenario.id, run, detail: failed.join("; "), summary })
     console.log(
-      `${scenario.id} run ${run}: ${score.passed ? "PASS" : "FAIL"} verdict=${facts.finalStatus} finding=${facts.finding === undefined ? "none" : `${facts.finding.field}:${facts.finding.value}`} ` +
+      `${scenario.id} run ${run}: ${score.passed ? "PASS" : "FAIL"} verdict=${facts.finalStatus} findings=${facts.findings.length === 0 ? "none" : facts.findings.map((finding) => `${finding.field}:${finding.value}`).join(",")} tp=${score.truePositives} fp=${score.falsePositives} ` +
         `turns=${facts.plannerTurns} invalid=${facts.invalidTurns} ${facts.elapsedMs}ms${failed.length === 0 ? "" : ` — ${failed.join("; ")}`}`,
     )
   }

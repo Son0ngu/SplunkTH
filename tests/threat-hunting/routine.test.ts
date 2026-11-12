@@ -260,6 +260,45 @@ describe("a routine check an analyst orders", () => {
     assert.equal(check.daysChecked, 27)
   })
 
+  it("learns the name the index summaries know a renamed source by, from a sample, and counts the source under it", async () => {
+    const renamed = new (class extends DailyProvider {
+      override async runAggregateSearch(search: Parameters<ScriptedSplunkProvider["runAggregateSearch"]>[0]) {
+        const empty = { meta: { totalEvents: 0, returnedRows: 0, executedSpl: search.spl, window: search.window, outcome: "no-data" }, columns: [], rows: [] } as unknown as AggregateResult
+        if (search.spl.startsWith("| tstats") && !search.spl.includes('(sourcetype="web:access:idx")')) {
+          this.seen.push(search.spl)
+          return empty
+        }
+        if (search.spl.includes("| head 100 | eval indexed_sourcetype=_sourcetype")) {
+          this.seen.push(search.spl)
+          const rows = [{ field: "indexed_sourcetype", count: 100, distinct_count: 1, values: JSON.stringify([{ value: "web:access:idx", count: 100 }]) }]
+          return { ...empty, rows, columns: ["field", "count", "distinct_count", "values"] } as AggregateResult
+        }
+        return super.runAggregateSearch(search.spl.startsWith("| tstats") ? { ...search, spl: search.spl.replace('(sourcetype="web:access:idx")', "sourcetype=web:access") } : search)
+      }
+    })(webEstate(), [])
+    const { check } = await checker(renamed).check(order(QUIET))
+    // The day the whole source was silent is not held against the entity once the source is counted.
+    assert.equal(check.verdict, "routine")
+    assert.equal(check.daysChecked, 27)
+    assert.equal(renamed.seen.filter((spl) => spl.includes("| head 100")).length, 1)
+  })
+
+  it("counts an absent day against the entity when the source's own count reads nothing (a renamed sourcetype)", async () => {
+    const renamed = new (class extends DailyProvider {
+      override async runAggregateSearch(search: Parameters<ScriptedSplunkProvider["runAggregateSearch"]>[0]) {
+        if (search.spl.startsWith("| tstats")) {
+          this.seen.push(search.spl)
+          return { meta: { totalEvents: 0, returnedRows: 0, executedSpl: search.spl, window: search.window, outcome: "no-data" }, columns: ["_time", "count"], rows: [] } as AggregateResult
+        }
+        return super.runAggregateSearch(search)
+      }
+    })(webEstate(), [])
+    const { check } = await checker(renamed).check(order(QUIET))
+    assert.equal(check.verdict, "not-daily")
+    // Once unreadable, the source is not counted again.
+    assert.equal(renamed.seen.filter((spl) => spl.startsWith("| tstats")).length, 1)
+  })
+
   it("judges no address outside the estate, and searches nothing for it", async () => {
     const splunk = new DailyProvider(webEstate(), [])
     const { check, searches } = await checker(splunk).check(order(OUTSIDE))

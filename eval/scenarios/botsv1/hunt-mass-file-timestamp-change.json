@@ -1,0 +1,17 @@
+{
+  "id": "hunt-mass-file-timestamp-change",
+  "threat": {
+    "id": "hunt-mass-file-timestamp-change",
+    "kind": "threat-intelligence",
+    "title": "One process changing the timestamps of many files",
+    "text": "Threat context:\nHypothesis: Ransomware may be rewriting a user's files, which shows on the\nendpoint as one process changing the creation time of a large number of\ndistinct files.\n\nHunt endpoint file-change telemetry and rank processes and hosts by the number\nof distinct target files whose creation time was changed. Note processes that\nrun from user-writable folders with system-looking names.\n\nIdentify the host, the process image and its folder, the user profile affected\nand the number of files."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "osk.exe",
+      "we8105desk",
+      "121214.tmp"
+    ]
+  }
+}

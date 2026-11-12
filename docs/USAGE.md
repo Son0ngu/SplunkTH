@@ -100,17 +100,20 @@ in the table below it:
 |---|---|
 | Statistics | Searches run (aggregate, raw-event, time-profile, failed), events counted, raw events read, sources searched and the period they covered, planner turns with the refused and unanswered ones |
 | Verdict | The status, why the run stopped, and the analyzer's reason |
-| Proposed finding | Present when the planner named one entity: the entity, the conclusion it proposes, the planner's sentence, and a table of measurements (search, source, question, window, value, ratio to median, population) |
+| Proposed finding | One block per entity the planner named (up to five): the entity, the conclusion it proposes, the planner's sentence, and a table of measurements (search, source, question, window, value, ratio to median, population) |
+| Measured suspects | Every entity the rules measured as an outlier on a dimension the brief claims, and every rarity lead, marked *named* or *not named* by the planner: code's list, never a verdict |
 | Searches, Measured, Entities that stood out, Evidence read, Activity peaks | What was traced |
 | Not established | What the hunt left open |
 
-A **proposed finding** is the planner's conclusion about one entity. The
-planner supplies the entity, the searches that measured it and one sentence;
+A **proposed finding** is the planner's conclusion about one entity; a
+conclusion may name up to five (`entityId` and `findings`), because a hunt
+often surfaces more than one actor. For each, the planner supplies the entity,
+the searches that measured it and one sentence;
 the numbers in the table are read by code from those searches' results. The
 finding is labelled either *carried by the evidence rules* or *the planner's
 judgement of the measurements*. An analyst answers it with **Confirm finding**
-or **Reject finding**, giving a name and an optional note. The answer is
-recorded once, beside the proposal, with who gave it and when. It does not
+or **Reject finding**, giving a name and an optional note, finding by finding.
+Each answer is recorded once, beside its proposal, with who gave it and when. It does not
 change the hunt's verdict: a finding the rules did not carry stays a proposal a
 person confirmed, and the verdict stays what the evidence carried.
 
@@ -333,6 +336,37 @@ and the summary says so, but the entity is still ranked, analysed and may be
 named in a finding, because an approved host can still be compromised. A
 revoked entry is marked as revoked in later hunts.
 
+**A look before each search.** Before a planner aggregate runs, the system
+reads the 100 latest events its filters match, in the same window
+(`| head 100 | fieldsummary`, recorded in the trace and counted as a *sample*
+in the summary). If none match, or none carries a field the aggregate groups by
+or measures, the aggregate is refused before it runs, its search is given back,
+and the planner is told which fields those events do carry. A field missing
+from the 100 latest events may still be in older ones, so the refusal says how
+many were read; narrowing to the events that carry the field (an entity or a
+value) is the way on. A sample that fails stops nothing.
+
+**Rare values.** `measure: "rare"` ranks the values of one field fewest first,
+inside a population the planner narrowed (`candidateEntityIds`: the
+destinations of one host, the files one server fetched). The system then reads
+the window just before, of the same width, for the values in the lower half: a
+value with few events and none there is a *rarity* observation, shown as *N
+times rarer than the median* and listed among the suspects. Rarity never
+carries `supported` alone. Without a window before (the start of the history)
+or when that search fails, nothing is called rare.
+
+**One raw read per entity.** The raw events of an entity already read are not
+read again in another window: the request is refused and its search given
+back, so the budget goes to the next entity. A read that came back empty may
+be tried elsewhere.
+
+**Renamed sourcetypes.** Splunk can rename a sourcetype at search time while
+its index summaries keep the old name (`WinEventLog` at search time,
+`WinEventLog:Security` in the summaries). A time profile that reads nothing for
+a source is therefore not taken as a quiet source: the system reads a sample of
+its events, learns the indexed name from `_sourcetype`, and profiles again under
+it. The routine check counts a source the same way.
+
 **The hunt plan.** Before the first search the agent restates the brief as
 questions, one per thing the brief asks to find, measure or determine. Every
 search names the question it answers, the summary shows which searches
@@ -521,7 +555,7 @@ JSON, capped at 1 MiB.
 | `GET /api/graph?version=v&entities=N\|all` | All hunts as one graph, same shape and same `unchanged` answer. `entities` caps the entities drawn, most important first (strongest reading, then hunts that met it, then searches); default all. `503` like the route above |
 | `GET /api/hunts/:runId` | One run's state, with `summary` once the hunt has written it and the `finding*` decision fields once an analyst has answered |
 | `POST /api/hunts/:runId/routine` | Check one entity of a finished hunt for a daily routine: `{ entityId }` (the signed-in user, or `operatorId`, default `local-soc`). Returns `{ check, searches }` and puts the check on the run's summary; `404` for an entity the hunt did not surface, `409` for an unfinished hunt or a run whose entities predate the check |
-| `POST /api/hunts/:runId/finding` | Record the analyst's answer to the proposed finding: `{ expectedRevision, reviewerId, decision: "confirmed" \| "rejected", note? }`. Once only; `409` for a stale revision, an unfinished hunt, no finding, or a finding already decided. The verdict is not changed |
+| `POST /api/hunts/:runId/finding` | Record the analyst's answer to one proposed finding: `{ expectedRevision, reviewerId, decision: "confirmed" \| "rejected", entityId?, note? }`; `entityId` is required when the hunt proposed several. Answers are kept in `findingDecisions`, by entity. Once only; `409` for a stale revision, an unfinished hunt, no finding, or a finding already decided. The verdict is not changed |
 | `GET /api/hunts/:runId/events?after=n` | Sequenced event stream |
 | `GET /api/hunts/:runId/export?format=txt\|json\|xlsx` | The run as a file (`Content-Disposition: attachment`): a readable report, a structured record, or a workbook with the sheets Summary, Trace, Queries, Findings and Entities. `400` for another format, `404` for an unknown run |
 | `POST /api/hunts/:runId/cancel` | Cancel a run |

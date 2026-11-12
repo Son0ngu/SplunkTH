@@ -66,7 +66,8 @@ import { parseDatabaseUrl } from "../storage/postgres.ts"
 import { HuntJobService } from "../threat-hunting/runtime/job-service.ts"
 import { StaleRunRevisionError } from "../threat-hunting/runtime/run-store.ts"
 import { summaryFromTrace, summaryOf } from "../threat-hunting/runtime/run-summary.ts"
-import { FINDING_DECISIONS, type FindingDecision } from "../threat-hunting/runtime/types.ts"
+import { FINDING_DECISIONS, findingDecisionOf, type FindingDecision } from "../threat-hunting/runtime/types.ts"
+import { findingsOf } from "../threat-hunting/autonomy/hunt-summary.ts"
 import type { ThreatHuntActionBoundary } from "../threat-hunting/runtime/action-executor.ts"
 import {
   TERMINAL_HUNT_RUN_STATES,
@@ -899,35 +900,11 @@ export async function startFrontendServer(
       }
       const note = body["note"]
       if (note !== undefined && typeof note !== "string") throw new RequestBodyError("`note` must be a string")
+      const entityId = body["entityId"]
+      if (entityId !== undefined && (typeof entityId !== "string" || entityId.trim() === "")) throw new RequestBodyError("`entityId` must be a finding's entity id")
       const run = huntJobs.runs.get(runId)
       if (run === undefined) {
         sendJson(res, 404, { ok: false, error: "no such hunt run" })
-        return
-      }
-      // Decided once. The recorded answer is returned so a second reviewer sees whose it is.
-      if (run.findingDecision !== undefined) {
-        sendJson(res, 409, {
-          ok: false,
-          error: "the finding has already been decided",
-          decision: {
-            findingDecision: run.findingDecision,
-            findingDecidedBy: run.findingDecidedBy ?? "",
-            findingDecidedAt: run.findingDecidedAt ?? "",
-            ...(run.findingNote === undefined ? {} : { findingNote: run.findingNote }),
-          },
-        })
-        return
-      }
-      if (run.revision !== expectedRevision) {
-        sendJson(res, 409, { ok: false, error: "stale hunt run revision", currentRevision: run.revision })
-        return
-      }
-      if (run.completedAt === undefined) {
-        sendJson(res, 409, { ok: false, error: "the hunt has not finished" })
-        return
-      }
-      if (summaryOf(huntJobs.events.list(runId))?.finding === undefined) {
-        sendJson(res, 409, { ok: false, error: "the hunt proposed no finding" })
         return
       }
       try {
@@ -937,11 +914,24 @@ export async function startFrontendServer(
           reviewerId,
           decision: decision as FindingDecision,
           ...(note === undefined ? {} : { note }),
+          ...(entityId === undefined ? {} : { entityId }),
         })
         sendJson(res, 200, { ok: true, data: publicRun(recorded) })
       } catch (error) {
         if (error instanceof StaleRunRevisionError) {
           sendJson(res, 409, { ok: false, error: error.message, currentRevision: error.actual })
+          return
+        }
+        const message = error instanceof Error ? error.message : String(error)
+        // Decided once: the recorded answer is returned so a second reviewer sees whose it is.
+        if (message === "the finding has already been decided") {
+          const findings = findingsOf(summaryOf(huntJobs.events.list(runId)) ?? { findings: [] })
+          const target = entityId ?? findings[0]?.entityId ?? ""
+          sendJson(res, 409, { ok: false, error: message, decision: findingDecisionOf(run, target, findings.length) as unknown as Json })
+          return
+        }
+        if (/has not finished|proposed no finding|proposed several findings/.test(message)) {
+          sendJson(res, 409, { ok: false, error: message })
           return
         }
         throw error

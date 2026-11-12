@@ -1,0 +1,17 @@
+{
+  "id": "hunt-script-host-temp-executable",
+  "threat": {
+    "id": "hunt-script-host-temp-executable",
+    "kind": "threat-intelligence",
+    "title": "Script interpreter launching an executable from a user-writable folder",
+    "text": "Threat context:\nHypothesis: A dropper script may launch its payload from the user profile's temporary or roaming application data folder.\n\nHunt process-creation telemetry for executables whose image lies in a user-writable folder, whose parent is a shell or script interpreter, and which are seen on one host only.\n\nIdentify the host, the user, the executable, its parent and its parent process id."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "121214.tmp",
+      "we8105desk",
+      "osk.exe"
+    ]
+  }
+}

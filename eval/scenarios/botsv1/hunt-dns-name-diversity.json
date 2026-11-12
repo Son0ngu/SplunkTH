@@ -1,0 +1,16 @@
+{
+  "id": "hunt-dns-name-diversity",
+  "threat": {
+    "id": "hunt-dns-name-diversity",
+    "kind": "threat-intelligence",
+    "title": "Workstation querying far more distinct names than other workstations",
+    "text": "Threat context:\nHypothesis: An infected workstation may resolve many distinct names (callbacks, generated domains, payload sites).\n\nHunt DNS telemetry for the variety of names each client queried, and compare clients with their peers; a resolver or server forwarding for others is expected to stand out too and must be told apart.\n\nIdentify every client that stands out and which of them are workstations."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "192.168.250.100",
+      "we8105desk"
+    ]
+  }
+}

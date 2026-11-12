@@ -127,7 +127,7 @@ export function fieldSchema(field: string, actionType: string, state: PlannerHun
     case "questionIds":
       return { type: "array", items: enumOrString(state.evidence.questions.map((question) => question.id)), minItems: 1 }
     case "measure":
-      return { enum: ["count", "distinct", "profile", "max-length", "describe"] }
+      return { enum: ["count", "distinct", "profile", "max-length", "describe", "rare"] }
     case "measureField":
       return usableFieldSchema(state)
     case "measureFields":
@@ -140,6 +140,20 @@ export function fieldSchema(field: string, actionType: string, state: PlannerHun
       return enumOrString(state.evidence.candidateEntities.map((entity) => entity.id))
     case "measurementIds":
       return { type: "array", items: enumOrString(state.evidence.searches.map((search) => search.id)), minItems: 1 }
+    case "findings":
+      return {
+        type: "array",
+        maxItems: 4,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            entityId: enumOrString(state.evidence.candidateEntities.map((entity) => entity.id)),
+            measurementIds: { type: "array", items: enumOrString(state.evidence.searches.map((search) => search.id)), minItems: 1 },
+          },
+          required: ["entityId", "measurementIds"],
+        },
+      }
     default:
       throw new Error(`no schema for action field "${field}"`)
   }
@@ -155,7 +169,11 @@ function describeValue(schema: JsonValue): string {
   }
   if (schema["type"] === "array") {
     const items = describeValue(schema["items"] ?? {})
-    return items === "" ? "array" : `array, each ${items}`
+    const most = typeof schema["maxItems"] === "number" ? `, at most ${schema["maxItems"]}` : ""
+    return items === "" ? `array${most}` : `array${most}, each ${items}`
+  }
+  if (schema["type"] === "object" && typeof schema["properties"] === "object" && schema["properties"] !== null && !Array.isArray(schema["properties"])) {
+    return `{ ${Object.keys(schema["properties"]).join(", ")} }`
   }
   if (schema["type"] === "integer" || schema["type"] === "number") {
     const { minimum, maximum } = schema
@@ -198,7 +216,7 @@ export function actionJsonSchema(state: PlannerHuntState): JsonValue {
         if ((name === "candidateEntityIds" || name === "excludeEntityIds") && noEntities && type === "RUN_AGGREGATE_SEARCH") continue
         if (name === "questionIds" && state.evidence.questions.length === 0) continue
         // Likewise a conclusion cannot name an entity before any was measured.
-        if ((name === "entityId" || name === "measurementIds") && (noEntities || state.evidence.searches.length === 0)) continue
+        if ((name === "entityId" || name === "measurementIds" || name === "findings") && (noEntities || state.evidence.searches.length === 0)) continue
         properties[name] = fieldSchema(name, type, state)
       }
       return {

@@ -127,7 +127,7 @@ export interface PlannerEvidenceSummary {
   /** Entities already measured as outliers, and on which dimension. */
   observations: readonly {
     entityId: string
-    dimension: "volume" | "breadth" | "linkage" | "length"
+    dimension: import("../types/evidence.ts").MeasuredDimension
     /** Absent for linkage, which is not a ranking. */
     ratioToMedian?: number
     population?: number

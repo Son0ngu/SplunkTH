@@ -1,0 +1,16 @@
+{
+  "id": "hunt-webshell-repeated-requests",
+  "threat": {
+    "id": "hunt-webshell-repeated-requests",
+    "kind": "threat-intelligence",
+    "title": "External client repeatedly calling one newly placed script on a web server",
+    "text": "Threat context:\nHypothesis: A web shell may have been planted on a public web server and operated remotely.\n\nHunt HTTP telemetry for a script resource that only one or two external clients request, many times, that ordinary visitors never request, especially after an upload or administrator session.\n\nIdentify the script, the clients using it and when it was first requested."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "23.22.63.114",
+      "agent.php"
+    ]
+  }
+}

@@ -211,7 +211,7 @@ export interface RunAggregateSearchAction extends ActionRationale {
    * - `describe`: no group-by; every field of the narrowed events with how
    *   many values it takes and which lead. Needs `candidateEntityIds`.
    */
-  measure?: "count" | "distinct" | "profile" | "max-length" | "describe"
+  measure?: "count" | "distinct" | "profile" | "max-length" | "describe" | "rare"
   /** A role or field of the mapping; required with `distinct` and `max-length`. */
   measureField?: string
   /** One to four roles or fields of the mapping; required with `profile`. */
@@ -305,6 +305,26 @@ export interface ConcludeHuntAction extends ActionRationale {
    */
   entityId?: string
   measurementIds?: readonly string[]
+  /**
+   * More entities the conclusion is about, each with the searches that
+   * measured it. A hunt often surfaces more than one actor (a scanner and a
+   * password guesser in the same traffic); each named entity becomes its own
+   * finding, and a person confirms or rejects each.
+   */
+  findings?: readonly { readonly entityId: string; readonly measurementIds: readonly string[] }[]
+}
+
+/** The most entities one conclusion may name. */
+export const MAX_FINDINGS = 5
+
+/** Every entity a conclusion names, `entityId` first, each once, at most `MAX_FINDINGS`. */
+export function namedFindings(action: ConcludeHuntAction): { entityId: string; measurementIds: readonly string[] }[] {
+  const named = [
+    ...(action.entityId === undefined ? [] : [{ entityId: action.entityId, measurementIds: action.measurementIds ?? [] }]),
+    ...(action.findings ?? []),
+  ]
+  const seen = new Set<string>()
+  return named.filter((entry) => !seen.has(entry.entityId) && seen.add(entry.entityId)).slice(0, MAX_FINDINGS)
 }
 
 /** §3: the closed union. */
@@ -445,6 +465,11 @@ export function actionFingerprint(input: unknown): string {
       if (action["entityId"] !== undefined) {
         parts.push(fingerprintElement(action["entityId"]))
         parts.push(sorted(action["measurementIds"] ?? []))
+      }
+      if (Array.isArray(action["findings"])) {
+        for (const entry of action["findings"]) {
+          parts.push(isRecordValue(entry) ? `${fingerprintElement(entry["entityId"])}:${sorted(entry["measurementIds"])}` : fingerprintElement(entry))
+        }
       }
       break
   }

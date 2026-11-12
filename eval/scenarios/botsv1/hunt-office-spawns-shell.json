@@ -1,0 +1,17 @@
+{
+  "id": "hunt-office-spawns-shell",
+  "threat": {
+    "id": "hunt-office-spawns-shell",
+    "kind": "threat-intelligence",
+    "title": "Office application starting a command shell",
+    "text": "Threat context:\nHypothesis: A malicious document may run commands through the office application that opened it.\n\nHunt process-creation telemetry for shells or script interpreters whose parent is a word processor, spreadsheet or presentation application.\n\nIdentify the host, the user, the document process, the child process and its command line."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "we8105desk",
+      "bob.smith",
+      "WINWORD"
+    ]
+  }
+}

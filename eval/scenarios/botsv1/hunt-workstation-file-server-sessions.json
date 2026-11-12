@@ -1,0 +1,16 @@
+{
+  "id": "hunt-workstation-file-server-sessions",
+  "threat": {
+    "id": "hunt-workstation-file-server-sessions",
+    "kind": "threat-intelligence",
+    "title": "Workstation sending an unusual volume of file-sharing requests to one server",
+    "text": "Threat context:\nHypothesis: A compromised workstation may be reading and rewriting files on a file server.\n\nHunt file-sharing (SMB) network telemetry for source and destination pairs whose request volume is far above the other pairs in the same period.\n\nIdentify the workstation, the file server and the period of the burst."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "192.168.250.20",
+      "192.168.250.100"
+    ]
+  }
+}
