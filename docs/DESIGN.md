@@ -127,6 +127,7 @@ flowchart TD
 | Finding | `CONCLUDE_HUNT.entityId`, `measurementIds` | The conclusion names one entity and cites searches; code reads every number |
 | Summary | `autonomy/hunt-summary.ts` | Searches, events, sources, period, plan coverage, measurements, entities, evidence, open questions |
 | Source scope | `planning/threat-interpreter.ts` | An address on the wrong side of the brief's "external"/"internal" does not carry the hypothesis |
+| Routine | `analysis/recurrence.ts`, `runtime/routine-checker.ts`, `runtime/known-benign-store.ts` | On an analyst's order, one entity is read per day back to a month; present every day at its usual rate with no outside address, it is proposed as known benign; approved, it is a label in hunts for 30 days, never a filter |
 
 A high ratio is a lead and never a verdict: the busiest entity is often a
 backup server, a NAT gateway or a scanner that hides the actor the brief is
@@ -241,6 +242,7 @@ outcome is uncertain is never replayed automatically.
 | `.splunkth/runs/` | Run records, event traces, checkpoints, approvals | The record of what happened |
 | PostgreSQL `graph_*` | The cross-hunt index | Derived from the runs; rebuilt on demand |
 | PostgreSQL `console_*` | Accounts, sessions, roles | The record of who may do what |
+| PostgreSQL `known_benign` | Routines proposed by checks an analyst ordered | `proposed` until an analyst approves; approved, in force 30 days as a label |
 | Provider cache | Discovery, field profiles, identical searches, five minutes | A memory, never a source of truth; a failure is not remembered |
 
 ## 8. Source layout

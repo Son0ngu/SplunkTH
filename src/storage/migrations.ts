@@ -87,4 +87,46 @@ CREATE TABLE console_roles (
 );
 `,
   },
+  {
+    id: 4,
+    name: "known_benign",
+    // Routine behaviour of one entity in one source, measured by a hunt or
+    // entered by an analyst. In force until expires_at, 30 days after the
+    // last time a hunt measured it; an analyst may approve or revoke it.
+    sql: `
+CREATE TABLE known_benign (
+  entry_id         TEXT PRIMARY KEY,
+  source           TEXT NOT NULL,
+  field            TEXT NOT NULL,
+  value            TEXT NOT NULL,
+  reason           TEXT NOT NULL,
+  origin           TEXT NOT NULL CHECK (origin IN ('agent', 'analyst')),
+  state            TEXT NOT NULL CHECK (state IN ('active', 'approved', 'revoked')),
+  median_per_day   DOUBLE PRECISION,
+  first_run        TEXT,
+  last_run         TEXT,
+  hits             INTEGER NOT NULL DEFAULT 0,
+  last_matched_at  TEXT,
+  decided_by       TEXT,
+  decided_at       TEXT,
+  decision_note    TEXT,
+  created_at       TEXT NOT NULL,
+  confirmed_at     TEXT NOT NULL,
+  expires_at       TEXT NOT NULL,
+  UNIQUE (source, field, value)
+);
+CREATE INDEX known_benign_expiry ON known_benign(expires_at);
+`,
+  },
+  {
+    id: 5,
+    name: "known_benign_proposed",
+    // A measured routine is a proposal until an analyst approves it: a daily
+    // beacon is as regular as a backup job.
+    sql: `
+ALTER TABLE known_benign DROP CONSTRAINT known_benign_state_check;
+UPDATE known_benign SET state = 'proposed' WHERE state = 'active';
+ALTER TABLE known_benign ADD CONSTRAINT known_benign_state_check CHECK (state IN ('proposed', 'approved', 'revoked'));
+`,
+  },
 ]

@@ -218,6 +218,11 @@ export interface PlannerCandidateEntity {
    * an outlier is a lead: the busiest source in an estate is very often a
    * backup server, a build agent or a NAT gateway.
    */
+  /**
+   * Set when an analyst approved this entity's daily behaviour as known
+   * benign. A label, not a verdict: it may still be the answer.
+   */
+  knownBenign?: string
   standing?: {
     ratioToMedian?: number
     shareOfTotal: number

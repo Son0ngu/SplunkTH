@@ -6,6 +6,7 @@
  * before summaries existed has no such event, and that is reported as absent.
  */
 
+import type { RoutineCheck } from "../analysis/recurrence.ts"
 import type { HuntSummary } from "../autonomy/hunt-summary.ts"
 import type { HuntEvent } from "./types.ts"
 
@@ -16,10 +17,22 @@ export function summaryOf(events: readonly HuntEvent[]): HuntSummary | undefined
     const summary = payload["kind"] === "summary" ? payload["summary"] : undefined
     // The shape was written by this codebase; the checks keep a damaged event from reaching a view.
     if (summary !== null && typeof summary === "object" && !Array.isArray(summary) && "statistics" in summary && "traced" in summary) {
-      return summary as unknown as HuntSummary
+      return withRoutineChecks(summary as unknown as HuntSummary, events.slice(index + 1))
     }
   }
   return undefined
+}
+
+/** Routine checks an analyst ordered after the summary was written; a later check of an entity replaces an earlier one. */
+function withRoutineChecks(summary: HuntSummary, later: readonly HuntEvent[]): HuntSummary {
+  const checks = later
+    .filter((event) => event.type === "routine.checked")
+    .map((event) => (event.payload as { check?: RoutineCheck } | null)?.check)
+    .filter((check): check is RoutineCheck => check !== undefined && check !== null && typeof check.entityId === "string")
+  if (checks.length === 0) return summary
+  const byEntity = new Map((summary.traced.routine ?? []).map((check) => [check.entityId, check]))
+  for (const check of checks) byEntity.set(check.entityId, check)
+  return { ...summary, traced: { ...summary.traced, routine: [...byEntity.values()] } }
 }
 
 const VERDICT_LINE = /^verdict\s+(\S+) \(([^)]*)\) — (.*)$/

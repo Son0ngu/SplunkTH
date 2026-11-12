@@ -48,6 +48,7 @@ import { analysisTraceData, queryTraceData, resultTraceData } from "../threat-hu
 import { summaryLines } from "../threat-hunting/autonomy/hunt-summary.ts"
 import { CachedSplunkProvider, ProviderCache } from "../threat-hunting/splunk/cached-provider.ts"
 import type { JsonValue } from "../types/json.ts"
+import type { KnownBenignRegistry } from "../threat-hunting/analysis/recurrence.ts"
 import type { HuntTraceData } from "../threat-hunting/runtime/types.ts"
 import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_PLANNER_BUDGET } from "../threat-hunting/autonomy/budget.ts"
@@ -99,6 +100,8 @@ export interface HuntRunDependencies {
   readonly signal?: AbortSignal
   readonly now?: () => Date
   readonly actionExecutor?: ThreatHuntActionBoundary
+  /** Where routine behaviour is kept between hunts; without it a hunt keeps what it measures to itself. */
+  readonly knownBenign?: KnownBenignRegistry
   readonly onOutcome?: (input: {
     outcome: HuntOutcome
     controller: HuntController
@@ -547,6 +550,7 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       // A model behind a proxy fails in runs; two failures in a row were ending
       // live hunts one step before their conclusion.
       maxPlannerFailures: 4,
+      // The three entities that stand out most are checked for a daily routine.
     },
     // The estate decides what can be asked: every live sourcetype and field.
     estateSources: true,
@@ -560,6 +564,7 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     ...(options.dependencies?.actionExecutor === undefined
       ? {}
       : { actionExecutor: options.dependencies.actionExecutor }),
+    ...(options.dependencies?.knownBenign === undefined ? {} : { knownBenign: options.dependencies.knownBenign }),
   })
 
   options.write(`threat        ${threat.id} (${threat.kind}) — ${threat.title}`)

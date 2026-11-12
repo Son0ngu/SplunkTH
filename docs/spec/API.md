@@ -90,6 +90,14 @@ active account holding `admin.platform`).
 | `POST /api/admin/roles` | `admin.platform` | Create or replace an added role: `{ id, label, description?, capabilities }` |
 | `POST /api/admin/roles/:roleId/delete` | `admin.platform` | Delete an added role nobody holds |
 
+Known benign (routine behaviour measured on an analyst's order; the check itself is `POST /api/hunts/:runId/routine`, `hunt.start`):
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/known-benign` | `hunt.read` | Every entry, expired ones included; `503` without a database |
+| `POST /api/known-benign/:id/approve` | `soc.manage` | Keep an entry; optional `note` |
+| `POST /api/known-benign/:id/revoke` | `soc.manage` | Hunts no longer set the entity aside while the entry is in force; optional `note` |
+
 A change to an account's roles or to a role's capabilities applies on the
 account's next request: grants are read with the session, not stored in it.
 

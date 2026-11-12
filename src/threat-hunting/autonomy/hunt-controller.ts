@@ -173,6 +173,12 @@ import { ThreatInterpreter } from "../planning/threat-interpreter.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
 import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
+import {
+  routineReason,
+  type KnownBenignEntry,
+  type KnownBenignRegistry,
+  type RoutineCheck,
+} from "../analysis/recurrence.ts"
 import { QueryPlanner } from "../planning/query-planner.ts"
 import { SplOptimizer } from "../planning/spl-optimizer.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
@@ -218,6 +224,8 @@ export interface HuntControllerOptions {
    * it answers, and a conclusion waits for questions no search has answered.
    */
   questionPlan?: boolean
+  /** Where known benign is kept between hunts. A hunt labels what an analyst approved. Optional. */
+  knownBenign?: KnownBenignRegistry
   /** Overridable so tests pin short windows. */
   defaultLookbackSeconds?: number
   /** §29: how long a planner call may take before it is a timeout. */
@@ -368,6 +376,11 @@ export class HuntController {
   #briefWords: ReadonlySet<string> = new Set()
   /** Sources the hunt has opened by naming or searching them. */
   readonly #openedSources = new Set<string>()
+  readonly #knownBenign: KnownBenignRegistry | undefined
+  /** Entries in force when the hunt began. */
+  #knownEntries: readonly KnownBenignEntry[] = []
+  /** What the hunt found about routine behaviour, by entity id; one check per entity. */
+  readonly #routine = new Map<string, RoutineCheck>()
   /** Per source, the fewest events a window held when an unnarrowed search of it ran out of time. */
   readonly #tooLarge = new Map<string, number>()
   /** What describe aggregates returned, in order. */
@@ -412,6 +425,7 @@ export class HuntController {
     this.#budget = new BudgetLedger(options.huntBudget ?? DEFAULT_HUNT_BUDGET)
     this.mapper = new TelemetryMapper({ estateSources: options.estateSources ?? false })
     this.#questionPlan = options.questionPlan ?? false
+    this.#knownBenign = options.knownBenign
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
     this.#now = options.now ?? (() => new Date())
@@ -461,6 +475,9 @@ export class HuntController {
     this.#profiles.length = 0
     this.#tooLarge.clear()
     this.#openedSources.clear()
+    this.#routine.clear()
+    // A registry that cannot be read leaves the hunt with nothing set aside, not without a hunt.
+    this.#knownEntries = this.#knownBenign === undefined ? [] : await this.#knownBenign.entries().catch(() => [])
     this.#briefWords = words(`${input.title} ${input.text}`)
     this.#fieldProfiles.clear()
     const huntId = `hunt-${input.id}`
@@ -977,6 +994,7 @@ export class HuntController {
       })),
       questions: this.#planQuestions(),
       profiles: this.#profiles,
+      routine: [...this.#routine.values()],
       open: this.#openQuestions,
     })
     return {
@@ -1808,6 +1826,7 @@ export class HuntController {
             })
           }
         }
+
         // A profile's other columns travel with the entity they belong to.
         if (intent.aggregate?.kind === "profile") {
           for (const row of rows.slice(0, MAX_PROFILED_ENTITIES)) {
@@ -1815,6 +1834,9 @@ export class HuntController {
             if (known !== undefined) known.measures = { ...known.measures, ...profileMeasures(row, intent) }
           }
         }
+        // Routine behaviour: what is already known, then the entities that
+        // stand out most, checked by the hunt itself.
+        await this.#applyRoutine(mapping, reduced.entities)
         return {
           summary: action.objective,
           outcomeLine: `${reduced.totalEvents} event(s) across ${reduced.entities.length} candidate entit(ies)`,
@@ -2050,7 +2072,10 @@ export class HuntController {
               lastVerdictReason: input.lastAssessment.reasoning.slice(0, 500),
             }
           : {}),
-        candidateEntities: input.candidateEntities,
+        candidateEntities: input.candidateEntities.map((entity) => {
+          const known = this.#routine.get(entity.id)
+          return known?.verdict === "known-benign" ? { ...entity, knownBenign: known.reason } : entity
+        }),
         observations: this.#observations.map((observation) => ({
           entityId: `${observation.field}:${observation.value}`,
           dimension: observation.dimension,
@@ -2206,6 +2231,35 @@ export class HuntController {
           `${entity.id} holds ${Math.round(entity.standing!.shareOfTotal * 100)}% of its ranking and can hide every other actor: ` +
           `rank again with "excludeEntityIds": ["${entity.id}"] before settling on an entity`,
       )
+  }
+
+  /**
+   * Labels what an analyst approved as known benign in this source, and what
+   * an analyst revoked. A label only: the entity is still ranked, analysed and
+   * may be named in a finding. Searches nothing.
+   */
+  async #applyRoutine(mapping: TelemetryMapping, entities: readonly ObservedEntity[]): Promise<void> {
+    const source = `${mapping.index}/${mapping.sourcetype ?? ""}`
+    const touched: string[] = []
+    for (const entity of entities) {
+      const id = `${entity.field}:${entity.value}`
+      if (this.#routine.has(id)) continue
+      const entry = this.#knownEntries.find((known) => known.source === source && known.field === entity.field && known.value === entity.value)
+      // A proposal nobody approved is not applied.
+      if (entry === undefined || entry.state === "proposed") continue
+      if (entry.state === "revoked") {
+        this.#routine.set(id, { entityId: id, field: entity.field, value: entity.value, source, verdict: "overruled", daysChecked: 0, daysPresent: 0, reason: routineReason({ entityId: id, field: entity.field, value: entity.value, source, verdict: "overruled", daysChecked: 0, daysPresent: 0 }), entryId: entry.id })
+        continue
+      }
+      touched.push(entry.id)
+      this.#routine.set(id, {
+        entityId: id, field: entity.field, value: entity.value, source, verdict: "known-benign", daysChecked: 0, daysPresent: 0,
+        ...(entry.medianPerDay === undefined ? {} : { medianPerDay: entry.medianPerDay }),
+        reason: `${routineReason({ entityId: id, field: entity.field, value: entity.value, source, verdict: "known-benign", daysChecked: 0, daysPresent: 0 })}. Approved because: ${entry.reason}`,
+        entryId: entry.id,
+      })
+    }
+    if (touched.length > 0) await this.#knownBenign?.touch(touched).catch(() => undefined)
   }
 
   #proposedFinding(): HuntFinding | undefined {

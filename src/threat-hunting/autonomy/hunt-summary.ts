@@ -103,6 +103,8 @@ export interface HuntSummary {
   traced: {
     /** The hunt plan: each question the brief was restated as, and the searches that answered it. */
     questions?: readonly { id: string; text: string; searches: readonly string[] }[]
+    /** Entities set aside as known benign, or checked for a daily routine on an analyst's order, and what was found. */
+    routine?: readonly import("../analysis/recurrence.ts").RoutineCheck[]
     /** What describe aggregates returned: per field, how many values and which lead. */
     profiles?: readonly { of: string; source: string; fields: readonly { field: string; distinct: number; top: readonly string[] }[] }[]
     /** Periods far busier than the median period, and whether a population search looked there. */
@@ -119,8 +121,18 @@ export interface HuntSummary {
       linkedTo?: string
       events?: number
     }[]
-    /** The entities that stood out most, heaviest ratio first. */
-    entities: readonly { entityId: string; count: number; ratioToMedian?: number; shareOfTotal?: number }[]
+    /**
+     * The entities that stood out most, heaviest ratio first, with the source
+     * and window of the search that ranked them: where a routine check reads.
+     */
+    entities: readonly {
+      entityId: string
+      count: number
+      ratioToMedian?: number
+      shareOfTotal?: number
+      source?: string
+      window?: { earliest: string; latest: string }
+    }[]
     /** What the analyzer made of each raw-event read. */
     evidence: readonly { id: string; stance: string; confidence: number; finding: string }[]
   }
@@ -238,6 +250,7 @@ export function buildHuntSummary(input: {
   peaks: HuntSummary["traced"]["peaks"]
   questions?: NonNullable<HuntSummary["traced"]["questions"]>
   profiles?: NonNullable<HuntSummary["traced"]["profiles"]>
+  routine?: NonNullable<HuntSummary["traced"]["routine"]>
   open: readonly string[]
 }): HuntSummary {
   const ids = searchIds(input.records)
@@ -248,6 +261,7 @@ export function buildHuntSummary(input: {
   // One line per entity: the strongest standing any aggregate gave it.
   const best = new Map<string, HuntSummary["traced"]["entities"][number]>()
   for (const entry of input.surfaced) {
+    const record = input.records.find((candidate) => candidate.id === entry.queryId)
     for (const entity of entry.entities) {
       const entityId = `${entity.field}:${entity.value}`
       const ratio = entity.standing?.ratioToMedian
@@ -258,6 +272,12 @@ export function buildHuntSummary(input: {
         count: entity.count,
         ...(ratio === undefined ? {} : { ratioToMedian: ratio }),
         ...(entity.standing === undefined ? {} : { shareOfTotal: entity.standing.shareOfTotal }),
+        ...(record === undefined
+          ? {}
+          : {
+              source: `${record.intent.indexes[0] ?? ""}/${record.intent.sourcetypes?.[0] ?? ""}`,
+              window: { earliest: record.window.earliest, latest: record.window.latest },
+            }),
       })
     }
   }
@@ -288,6 +308,7 @@ export function buildHuntSummary(input: {
     traced: {
       ...(input.questions === undefined || input.questions.length === 0 ? {} : { questions: input.questions }),
       ...(input.profiles === undefined || input.profiles.length === 0 ? {} : { profiles: input.profiles }),
+      ...(input.routine === undefined || input.routine.length === 0 ? {} : { routine: input.routine }),
       peaks: input.peaks,
       searches: planned.map((record) => searchSummary(record, ids.get(record.id)!)),
       observations: input.observations.map((observation) => ({
@@ -327,6 +348,7 @@ export function summaryLines(summary: HuntSummary): string[] {
   for (const question of summary.traced.questions ?? []) {
     lines.push(`question ${question.id}: ${question.text} — ${question.searches.length === 0 ? "no search answered it" : `answered by ${question.searches.join(", ")}`}`)
   }
+  for (const check of summary.traced.routine ?? []) lines.push(`routine: ${check.reason}`)
   for (const peak of summary.traced.peaks) {
     lines.push(`peak: ${peak.source} on ${peak.start.slice(0, 10)}, ${peak.ratioToMedian} times the median period${peak.covered ? "" : " (not searched)"}`)
   }

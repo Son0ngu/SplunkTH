@@ -1,4 +1,4 @@
-import { changePassword, download, get, identity, me, post } from "./api.js"
+import { can, changePassword, download, get, identity, me, post } from "./api.js"
 import { createHuntGraph } from "./hunt-graph.js"
 import {
   codeBlock,
@@ -177,7 +177,7 @@ function findingBlock(run, finding, onDecide) {
  * statistics, the verdict and its reason, the proposed finding, what was
  * traced, and what was left open.
  */
-function huntSummary(run, onDecide) {
+function huntSummary(run, onDecide, onCheckRoutine) {
   const summary = run.summary
   const stats = summary.statistics ?? {}
   const searches = stats.searches ?? {}
@@ -237,6 +237,24 @@ function huntSummary(run, onDecide) {
           ),
         ),
     summary.finding === undefined ? null : findingBlock(run, summary.finding, onDecide),
+    list(traced.routine).length === 0
+      ? null
+      : summaryBlock(
+          "full",
+          "Routine behaviour · approved known benign (a label, not a verdict), and checks an analyst ordered",
+          pill(`${list(traced.routine).filter((check) => check.verdict === "known-benign").length} known benign`, list(traced.routine).some((check) => check.verdict === "outbound") ? "open" : "neutral"),
+          table(
+            ["Entity", "Source", "Result", "Days present", "Usual per day", "What was found"],
+            list(traced.routine).map((check) => [
+              h("span", { class: "code" }, check.entityId),
+              h("span", { class: "code" }, check.source),
+              pill(ROUTINE_LABEL[check.verdict] ?? check.verdict, routineTone(check.verdict)),
+              check.daysChecked > 0 ? `${check.daysPresent} / ${check.daysChecked}` : "—",
+              countText(check.medianPerDay),
+              h("span", { class: "cell-wrap" }, check.reason),
+            ]),
+          ),
+        ),
     list(traced.profiles).map((profile) =>
       summaryBlock(
         "full",
@@ -269,7 +287,7 @@ function huntSummary(run, onDecide) {
       ),
     ),
     summaryBlock(
-      "half",
+      "full",
       "Measured",
       pill(String(list(traced.observations).length), "neutral"),
       table(
@@ -288,13 +306,14 @@ function huntSummary(run, onDecide) {
       ),
     ),
     summaryBlock(
-      "half",
+      "full",
       "Entities that stood out",
       pill(String(list(traced.entities).length), "neutral"),
       table(
-        ["Entity", "Count", "Ratio to median", "Share"],
+        ["Entity", "Routine", "Count", "Ratio to median", "Share"],
         list(traced.entities).map((entry) => [
           h("span", { class: "cell-wrap code" }, entry.entityId),
+          routineCell(entry, list(traced.routine).find((check) => check.entityId === entry.entityId), onCheckRoutine),
           countText(entry.count),
           ratioText(entry.ratioToMedian),
           entry.shareOfTotal === undefined ? "—" : entry.shareOfTotal > 0 && entry.shareOfTotal < 0.01 ? "<1%" : `${Math.round(entry.shareOfTotal * 100)}%`,
@@ -370,7 +389,7 @@ function runTable(headers, entries, cellsOf, empty = "Nothing to show.") {
           panel,
           run.summary === undefined
             ? h("p", { class: "small muted" }, "This run has no summary yet: it has not reached a verdict.")
-            : huntSummary(run, (event) => void decide(event, run)),
+            : huntSummary(run, (event) => void decide(event, run), (entityId, button) => void checkRoutine(run, entityId, button, show)),
         )
       } catch (error) {
         replaceContent(panel, errorState("The run could not be loaded", error.message))
@@ -417,6 +436,45 @@ function runTable(headers, entries, cellsOf, empty = "Nothing to show.") {
   }
   const head = h("thead", {}, h("tr", {}, headers.map((header) => h("th", { scope: "col" }, header))))
   return h("div", { class: "table-wrap" }, h("table", { class: "table-runs" }, head, body))
+}
+
+/** What is known of an entity's routine, or the button that orders the check. */
+function routineCell(entry, check, onCheckRoutine) {
+  if (check !== undefined) return pill(ROUTINE_LABEL[check.verdict] ?? check.verdict, routineTone(check.verdict))
+  if (entry.source === undefined || onCheckRoutine === undefined || !can("hunt.start")) return "—"
+  return h("button", { type: "button", class: "chip", title: `Read ${entry.entityId}'s events per day in ${entry.source}, three days to a month back`, onClick: (event) => onCheckRoutine(entry.entityId, event.currentTarget) }, "Check")
+}
+
+/** Orders a routine check of one entity; the run's summary then carries the result. */
+async function checkRoutine(run, entityId, button, refresh) {
+  button.disabled = true
+  button.textContent = "Checking…"
+  try {
+    const result = (await post(`/api/hunts/${encodeURIComponent(run.runId)}/routine`, { entityId })).data
+    toast(result?.check?.reason ?? "Routine checked.")
+    await refresh()
+  } catch (error) {
+    button.disabled = false
+    button.textContent = "Check"
+    toast(error.message, "error")
+  }
+}
+
+/** Outbound and revoked want attention; a label or a proposal is information. */
+function routineTone(verdict) {
+  return verdict === "outbound" || verdict === "changed" || verdict === "overruled" ? "open" : verdict === "routine" || verdict === "known-benign" ? "info" : "neutral"
+}
+
+const ROUTINE_LABEL = {
+  routine: "routine · proposed",
+  "known-benign": "known benign",
+  outbound: "daily, talks outside",
+  changed: "daily, but not this period",
+  "not-daily": "not daily",
+  "too-short": "too little history",
+  external: "external address",
+  unknown: "not checked",
+  overruled: "revoked by an analyst",
 }
 
 function metricCard(label, value, meta, icon, tone = "mint") {
@@ -815,11 +873,12 @@ export async function hunts(_segments, params = new URLSearchParams()) {
       inconclusive ? events.length : 0,
       run.summary !== undefined,
       run.findingDecision,
+      run.summary?.traced?.routine ?? [],
     ])
     if (signature !== shown.signature) {
       shown.signature = signature
       renderSummary(run, events, { waiting, terminal, status, receipts, inconclusive })
-      replaceContent(shown.hunt, run.summary === undefined ? null : huntSummary(run, (event) => void decideFinding(event)))
+      replaceContent(shown.hunt, run.summary === undefined ? null : huntSummary(run, (event) => void decideFinding(event), (entityId, button) => void checkRoutine(run, entityId, button, () => refreshRun(run.runId))))
       graph.refresh()
     }
 
@@ -2113,5 +2172,73 @@ export async function access() {
     tile({ span: "12", label: "Permissions by role", body: matrix }),
     ...custom.map((role) => tile({ span: "12", label: `Role · ${role.label}`, body: roleForm(role) })),
     roleForm(undefined),
+  ]
+}
+
+// ── known benign ────────────────────────────────────────────────────────────
+
+/**
+ * Routine behaviour measured on an analyst's order (present every day for a
+ * month, at its usual rate, with no outside address). A measured routine is
+ * proposed; approved, hunts show it as a label for 30 days and hide nothing.
+ */
+export async function knownBenign() {
+  let entries = []
+  let unavailable
+  try {
+    const payload = await get("/api/known-benign")
+    entries = Array.isArray(payload.data) ? payload.data : []
+  } catch (error) {
+    if (error.status !== 503) throw error
+    unavailable = error.message
+  }
+  const canDecide = can("soc.manage")
+  const inForce = entries.filter((entry) => !entry.expired)
+  const soon = Date.now() + 7 * 86_400_000
+  const decide = async (entry, decision, button) => {
+    const note = decision === "revoke" ? window.prompt(`Why is ${entry.field}=${entry.value} not benign?`) ?? undefined : undefined
+    if (decision === "revoke" && note === undefined) return
+    button.disabled = true
+    try {
+      await post(`/api/known-benign/${encodeURIComponent(entry.id)}/${decision}`, note === undefined || note === "" ? {} : { note })
+      toast(decision === "approve" ? "Approved: hunts label it known benign for 30 days. It is still hunted." : "Revoked: hunts no longer label it known benign.")
+      window.dispatchEvent(new HashChangeEvent("hashchange"))
+    } catch (error) {
+      button.disabled = false
+      toast(error.message, "error")
+    }
+  }
+  const stateOf = (entry) => (entry.expired ? pill("expired", "neutral") : pill(entry.state, entry.state === "revoked" ? "refuted" : entry.state === "approved" ? "supported" : "info"))
+  return [
+    pageIntro("Evidence", "Known benign"),
+    metricCard("Approved", String(inForce.filter((entry) => entry.state === "approved").length), "labelled in every hunt, hidden from none", "K", "mint"),
+    metricCard("Measured", String(inForce.filter((entry) => entry.origin === "agent").length), "present every day, no outside address", "M", "blue"),
+    metricCard("Awaiting review", String(inForce.filter((entry) => entry.state === "proposed").length), "proposed, not in force until approved", "R", "amber"),
+    metricCard("Expiring in 7 days", String(inForce.filter((entry) => Date.parse(entry.expiresAt) < soon).length), "check it again or let it lapse", "E", "slate"),
+    tile({
+      span: "12",
+      label: `Entries · ${entries.length}`,
+      body: unavailable !== undefined
+        ? h("p", { class: "small muted" }, unavailable)
+        : table(
+            ["Entity", "Source", "State", "Usual per day", "Matched", "Expires", "Why", ""],
+            entries.map((entry) => [
+              h("span", { class: "code" }, `${entry.field}=${entry.value}`),
+              h("span", { class: "code" }, entry.source),
+              stateOf(entry),
+              countText(entry.medianPerDay),
+              `${entry.hits}${entry.lastMatchedAt === undefined ? "" : ` · ${new Date(entry.lastMatchedAt).toLocaleDateString()}`}`,
+              new Date(entry.expiresAt).toLocaleDateString(),
+              h("span", { class: "cell-wrap small" }, entry.decisionNote === undefined ? entry.reason : `${entry.reason} — ${entry.decidedBy}: ${entry.decisionNote}`),
+              !canDecide || entry.expired
+                ? null
+                : h("div", { class: "inline-actions" },
+                    entry.state === "proposed" ? h("button", { type: "button", onClick: (event) => void decide(entry, "approve", event.currentTarget) }, "Approve") : null,
+                    entry.state !== "revoked" ? h("button", { type: "button", class: "btn-danger", onClick: (event) => void decide(entry, "revoke", event.currentTarget) }, "Revoke") : null,
+                  ),
+            ]),
+            { empty: "No routine behaviour proposed yet. Press Check on an entity in a hunt's summary: one present every day for a month, with no outside address, is proposed here." },
+          ),
+    }),
   ]
 }

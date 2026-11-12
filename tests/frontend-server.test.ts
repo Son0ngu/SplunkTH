@@ -969,6 +969,30 @@ describe("frontend server — hunt summary and the proposed finding", () => {
     })
   })
 
+  test("checks one entity for a routine on the analyst's order and puts the result on the run's summary", async () => {
+    await withServer(async (server, stateRoot) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+      const order = (entityId: string) =>
+        call(server.url, `/api/hunts/${encodeURIComponent(runId)}/routine`, { method: "POST", body: { entityId, operatorId: "analyst-1" } })
+
+      // A run that predates routine checks does not say where its entities were seen.
+      appendSummary(stateRoot, runId, summaryWithFinding(), AT)
+      assert.equal((await order("src_ip:203.0.113.7")).status, 409)
+
+      const summary = summaryWithFinding()
+      appendSummary(stateRoot, runId, { ...summary, traced: { ...summary.traced, entities: [{ entityId: "src_ip:203.0.113.7", count: 412, source: "web/web:access", window: { earliest: "2026-08-10T00:00:00.000Z", latest: "2026-08-11T00:00:00.000Z" } }] } }, AT)
+      assert.equal((await order("src_ip:10.9.9.9")).status, 404)
+      const checked = await order("src_ip:203.0.113.7")
+      assert.equal(checked.status, 200, checked.text)
+      assert.equal((checked.json.data as Record<string, any>).check.verdict, "external")
+      const run = await runOf(server.url, runId)
+      assert.deepEqual(run.summary.traced.routine.map((check: Record<string, unknown>) => [check.entityId, check.verdict]), [["src_ip:203.0.113.7", "external"]])
+      const events = (await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/events`)).json.data as Record<string, any>[]
+      assert.equal(events.filter((entry) => entry.type === "routine.checked")[0]?.payload.operatorId, "analyst-1")
+    })
+  })
+
   test("records the analyst's answer beside the proposal, once, without changing the verdict", async () => {
     await withServer(async (server, stateRoot) => {
       const { artifact } = await startHunt(server.url, body)
@@ -1124,6 +1148,7 @@ describe("frontend client contract", () => {
     assert.match(source, /shown\.summary,\s*shown\.hunt,\s*h\("div", \{ class: "tile-label trace-title" \}/)
     assert.match(source, /run\.summary === undefined \? null : huntSummary\(run/)
     assert.match(source, /\/api\/hunts\/\$\{encodeURIComponent\(run\.runId\)\}\/finding/)
+    assert.match(source, /\/api\/hunts\/\$\{encodeURIComponent\(run\.runId\)\}\/routine/)
     assert.match(source, /It does not change the hunt's verdict/)
     assert.match(source, /The planner's words/)
   })

@@ -12,6 +12,8 @@ export function policyFor(method: string, path: string): HttpPolicy | undefined 
   if (method === "POST" && (path === "/api/auth/login" || path === "/api/auth/logout" || path === "/api/auth/password")) return { resource: "session" }
   // Accounts and roles: who may do what.
   if (/^\/api\/admin\/(?:users|roles)(?:\/[^/]+(?:\/delete)?)?$/.test(path)) return { capability: "admin.platform", resource: "access" }
+  if (method === "GET" && path === "/api/known-benign") return { capability: "hunt.read", resource: "known-benign" }
+  if (method === "POST" && /^\/api\/known-benign\/[^/]+\/(?:approve|revoke)$/.test(path)) return { capability: "soc.manage", resource: path.slice(5) }
   if (method === "GET" && path === "/api/data/all") return { capability: "data.read", resource: "estate" }
   if (method === "GET" && path === "/api/data/collect") return { capability: "data.unmask", resource: "estate" }
   if (method === "GET" && path === "/api/program") return { capability: "hunt.read", resource: "program" }
@@ -30,7 +32,7 @@ export function policyFor(method: string, path: string): HttpPolicy | undefined 
   if (/^\/api\/hunts\/[^/]+\/finding$/.test(path) && method === "POST") return { capability: "detection.review", resource: path.slice(5) }
   if (/^\/api\/hunts\/[^/]+\/program$/.test(path) && method === "POST") return { capability: "program.record", resource: path.slice(5) }
   if (/^\/api\/hunts\/[^/]+\/mode$/.test(path) && method === "POST") return { capability: "evidence.approve", resource: path.slice(5) }
-  if (/^\/api\/hunts\/[^/]+\/(?:cancel|context|replan)$/.test(path) && method === "POST") return { capability: "hunt.start", resource: path.slice(5) }
+  if (/^\/api\/hunts\/[^/]+\/(?:cancel|context|replan|routine)$/.test(path) && method === "POST") return { capability: "hunt.start", resource: path.slice(5) }
   if (/^\/api\/hunts\/[^/]+$/.test(path) && method === "GET") return { capability: "hunt.read", resource: path.slice(5) }
   return undefined
 }

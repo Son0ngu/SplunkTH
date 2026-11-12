@@ -21,6 +21,7 @@ reviews stay in their JSON files under `.splunkth/`.
 | [`hunt_graph`](#hunt_graph) | `graph_runs`, `graph_nodes`, `graph_links` | implemented (id 1) |
 | [`console_auth`](#console_auth) | `console_users`, `console_sessions` | implemented (id 2) |
 | [`console_roles`](#console_roles) | `console_roles` | implemented (id 3) |
+| [`known_benign`](#known_benign) | `known_benign` | implemented (id 4, states changed by id 5) |
 | [`audit_log`](#audit_log) | `audit_log` | P2-05 |
 | [`run_grants`](#run_grants) | `run_grants` | P2-04 |
 | [`kb_chunks`](#kb_chunks) | `kb_chunks` | P1-04 |
@@ -127,6 +128,45 @@ CREATE TABLE console_roles (
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL
 );
+```
+
+## known_benign
+
+Routine behaviour of one entity in one source (`source` is `index/sourcetype`).
+A check an analyst ordered writes an entry (`origin = 'agent'`, `state =
+'proposed'`) when the entity was present on every day it checked, at least a
+week and up to a month, the hunted period was under ten times its usual day,
+and its events carried no address outside the estate. `expires_at` is 30 days
+after the last measurement, or after an approval. An analyst sets `state` to
+`approved` or `revoked`. Hunts apply only `approved` entries not yet expired,
+and only as a label: the entity is still ranked, analysed and may be named in
+a finding. A revoked entry stays revoked while it is in force.
+
+Migration 5 renamed the first state from `active` to `proposed`.
+
+```sql
+CREATE TABLE known_benign (
+  entry_id         TEXT PRIMARY KEY,
+  source           TEXT NOT NULL,
+  field            TEXT NOT NULL,
+  value            TEXT NOT NULL,
+  reason           TEXT NOT NULL,
+  origin           TEXT NOT NULL CHECK (origin IN ('agent', 'analyst')),
+  state            TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'revoked')),
+  median_per_day   DOUBLE PRECISION,
+  first_run        TEXT,
+  last_run         TEXT,
+  hits             INTEGER NOT NULL DEFAULT 0,
+  last_matched_at  TEXT,
+  decided_by       TEXT,
+  decided_at       TEXT,
+  decision_note    TEXT,
+  created_at       TEXT NOT NULL,
+  confirmed_at     TEXT NOT NULL,
+  expires_at       TEXT NOT NULL,
+  UNIQUE (source, field, value)
+);
+CREATE INDEX known_benign_expiry ON known_benign(expires_at);
 ```
 
 ## audit_log

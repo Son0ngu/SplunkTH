@@ -180,6 +180,12 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   one answer, and it may not be the one the brief is about. Rank again with
   that entity in "excludeEntityIds" and compare who stands out behind it with
   what each question asks before you settle on an entity.
+- KNOWN BENIGN IS A LABEL. An entity whose daily behaviour an analyst approved
+  as benign (a backup, a privileged-access vault, a monitoring probe) carries
+  "knownBenign" with the reason. It is usually not the answer: rank again with
+  it in "excludeEntityIds" to see who else stands out. But an approved host
+  can still be compromised; name it when its own measurements and raw events
+  show behaviour the label does not explain.
 - CONCLUDE ABOUT ONE ENTITY. When the searches point at one entity, name it in
   "entityId" and cite, in "measurementIds", the ids from "evidence.searches" of
   the searches that measured it. Write no number yourself: the system reads

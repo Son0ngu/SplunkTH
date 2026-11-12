@@ -60,3 +60,6 @@ scratch/
 
 # Local frontend state (proposals and program store)
 .splunkth/
+
+# Personal restart notes (lab host, paths)
+Start.md

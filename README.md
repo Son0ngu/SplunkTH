@@ -74,6 +74,7 @@ ssh -N -L 127.0.0.1:3008:127.0.0.1:3008 user@splunk-host
 | Measurements | Volume, variety of several fields, first and last seen, longest value, all ranked against the population median |
 | Exclusion and description | Rank again without a dominant actor; describe every field of an entity's events |
 | Value pivot | Follow an address, host or file from one source into another whose fields are named differently |
+| Routine behaviour | The analyst orders a check of one entity for a daily routine (three days, a week, a month); a clean routine is proposed as known benign, a daily contact with the outside never is; once approved it is a label in hunts, never a filter |
 | Proposed finding | The planner names one entity and cites the searches that measured it; code reads the numbers; an analyst confirms or rejects |
 | Hunt summary | Searches, events, sources, period, plan coverage, measurements, entities and evidence, for every run |
 | Approval modes | Manual, plan, or auto accept; a new index, an unusual query and a detection proposal always wait for a person |

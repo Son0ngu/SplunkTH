@@ -107,6 +107,7 @@ export type HuntEventType =
   | "soc.context-added"
   | "program.recorded"
   | "finding.decided"
+  | "routine.checked"
   | "run.summarized"
   | "run.concluded"
   | "run.failed"

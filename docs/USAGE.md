@@ -79,6 +79,7 @@ npm run user:create -- analyst "SOC Analyst" "analyst-t2"
 | **Data plane** | Discover live indexes and sourcetypes; find which sourcetypes carry a field |
 | **Baseline** | Run one bounded behavioural profile and read its outliers |
 | **System status** | Check evidence, model and knowledge readiness and the active limits |
+| **Known benign** | Routines proposed by checks an analyst ordered; approve (a label in hunts for 30 days) or revoke an entry (`soc.manage`) |
 | **Access** | Accounts, roles and the permissions matrix (needs `admin.platform`) |
 | **Profile** | Your identity, roles, capabilities and password |
 
@@ -309,6 +310,29 @@ change to the code: the agent reads the field names and chooses.
   when one entity's value was found in a second source and its events there
   were read.
 
+**Routine behaviour.** The hunt does not check routine by itself: a hunt that
+surfaces a hundred entities would read millions of events. The analyst orders
+the check for the entity worth it, with **Check** in the summary's *Entities
+that stood out* table. The check reads that entity's events per day in the
+source where it stood out: three days back first, then a week, then up to a
+month, stopping at the first day it was absent (a day the whole source was
+silent does not count against it). Each step is at most a week, guarded like
+any search. Present on every day of at least a week (a month when the history
+holds one), and the hunted period no more than ten times its usual day: the
+check then reads once more what the entity's events carry in the hunted
+period. An address outside the estate among them (`daily, talks outside`) is
+how a persistent implant beacons, and such an entity is never proposed. A clean
+daily routine is **proposed** as known benign; nothing changes until an analyst
+approves it. An address outside the estate is never judged or proposed: it is
+not fixed to one party. The result appears in the summary's **Routine
+behaviour** table and in the export; the verdict is not changed.
+
+With a database, proposals wait on the **Known benign** page. An approved entry
+is in force for 30 days, and hunts show it as a **label**: the planner is told,
+and the summary says so, but the entity is still ranked, analysed and may be
+named in a finding, because an approved host can still be compromised. A
+revoked entry is marked as revoked in later hunts.
+
 **The hunt plan.** Before the first search the agent restates the brief as
 questions, one per thing the brief asks to find, measure or determine. Every
 search names the question it answers, the summary shows which searches
@@ -496,6 +520,7 @@ JSON, capped at 1 MiB.
 | `GET /api/hunts/:runId/graph/related` | Other hunts that met this hunt's nodes (`nodes`), and the related hunts with their distance (`runs`). `503` with the reason when the database cannot be used |
 | `GET /api/graph?version=v&entities=N\|all` | All hunts as one graph, same shape and same `unchanged` answer. `entities` caps the entities drawn, most important first (strongest reading, then hunts that met it, then searches); default all. `503` like the route above |
 | `GET /api/hunts/:runId` | One run's state, with `summary` once the hunt has written it and the `finding*` decision fields once an analyst has answered |
+| `POST /api/hunts/:runId/routine` | Check one entity of a finished hunt for a daily routine: `{ entityId }` (the signed-in user, or `operatorId`, default `local-soc`). Returns `{ check, searches }` and puts the check on the run's summary; `404` for an entity the hunt did not surface, `409` for an unfinished hunt or a run whose entities predate the check |
 | `POST /api/hunts/:runId/finding` | Record the analyst's answer to the proposed finding: `{ expectedRevision, reviewerId, decision: "confirmed" \| "rejected", note? }`. Once only; `409` for a stale revision, an unfinished hunt, no finding, or a finding already decided. The verdict is not changed |
 | `GET /api/hunts/:runId/events?after=n` | Sequenced event stream |
 | `GET /api/hunts/:runId/export?format=txt\|json\|xlsx` | The run as a file (`Content-Disposition: attachment`): a readable report, a structured record, or a workbook with the sheets Summary, Trace, Queries, Findings and Entities. `400` for another format, `404` for an unknown run |
@@ -519,6 +544,8 @@ JSON, capped at 1 MiB.
 | `GET /api/me` | The acting account, its roles and capabilities |
 | `GET`, `POST /api/admin/users`; `POST /api/admin/users/:id` | List, create and change accounts (`admin.platform`) |
 | `GET`, `POST /api/admin/roles`; `POST /api/admin/roles/:id/delete` | List, create or change, and delete roles (`admin.platform`) |
+| `GET /api/known-benign` | Known benign entries, expired ones included (`hunt.read`); `503` without a database |
+| `POST /api/known-benign/:id/approve`, `…/revoke` | An analyst's answer to an entry, with an optional `note` (`soc.manage`) |
 
 With `SPLUNKTH_AUTH=local`, every route but sign-in needs a session cookie, a
 mutation also needs the `x-splunkth-csrf` header, and each route checks one

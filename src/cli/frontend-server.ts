@@ -82,6 +82,10 @@ import { authorize, capabilitiesOf, LOCAL_OPERATOR, type Principal } from "../ac
 import { policyFor } from "../access/http-policy.ts"
 import { ConsoleUserStore } from "../access/user-store.ts"
 import { AccessError, ConsoleRoleStore } from "../access/role-store.ts"
+import { KnownBenignDecisionError, PostgresKnownBenignStore } from "../threat-hunting/runtime/known-benign-store.ts"
+import { RoutineChecker } from "../threat-hunting/runtime/routine-checker.ts"
+import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../threat-hunting/hunt-orchestrator.ts"
+import type { KnownBenignRegistry } from "../threat-hunting/analysis/recurrence.ts"
 import { CAPABILITIES, CAPABILITY_INFO } from "../access/roles.ts"
 
 export interface FrontendDependencies {
@@ -188,6 +192,19 @@ export async function startFrontendServer(
     ? new ConsoleUserStore(await (graphStore ??= openStore(databaseUrl)), { now: clock })
     : undefined
   const consoleRoles = authMode === "local" ? new ConsoleRoleStore(await graphStore!, { now: clock }) : undefined
+  // The store, opened on first use; a failed open is forgotten so the next use tries again.
+  const openedStore = async (): Promise<Store> => {
+    if (databaseUrl === "") throw new Error("no database is configured: set SPLUNKTH_DATABASE_URL")
+    const opening = (graphStore ??= openStore(databaseUrl))
+    try {
+      return await opening
+    } catch (error) {
+      if (graphStore === opening) graphStore = undefined
+      throw error
+    }
+  }
+  // Routine behaviour a hunt measured, kept for the next hunts. Without a database, hunts still check, for themselves.
+  const knownBenign = databaseUrl === "" ? undefined : new PostgresKnownBenignStore(openedStore, { now: clock })
   await consoleRoles?.ensureBuiltIns()
   const huntJobs = new HuntJobService({
     rootDirectory: stateRoot,
@@ -220,6 +237,7 @@ export async function startFrontendServer(
               env,
               signal,
               actionExecutor,
+              knownBenign,
               ({ outcome, controller, startedAt, finishedAt }) => {
                 programExecution = executionFromOutcome(outcome, controller, {
                   huntId: run.runId,
@@ -368,6 +386,36 @@ export async function startFrontendServer(
 
     if (method === "GET" && path === "/api/status") {
       sendJson(res, 200, { ok: true, data: await statusData(env, token, dependencies) })
+      return
+    }
+
+    if (method === "GET" && path === "/api/known-benign") {
+      if (knownBenign === undefined) {
+        sendJson(res, 503, { ok: false, error: "known benign entries are kept in the database: set SPLUNKTH_DATABASE_URL" })
+        return
+      }
+      sendJson(res, 200, { ok: true, data: (await knownBenign.list()) as unknown as Json })
+      return
+    }
+    const knownDecision = /^\/api\/known-benign\/([^/]+)\/(approve|revoke)$/.exec(path)
+    if (method === "POST" && knownDecision !== null) {
+      if (knownBenign === undefined) {
+        sendJson(res, 503, { ok: false, error: "known benign entries are kept in the database: set SPLUNKTH_DATABASE_URL" })
+        return
+      }
+      const body = await readJson(req)
+      const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
+      try {
+        const entry = await knownBenign.decide(decodeURIComponent(knownDecision[1] ?? ""), {
+          decision: knownDecision[2] === "approve" ? "approved" : "revoked",
+          by: principal.id,
+          ...(note === undefined ? {} : { note }),
+        })
+        sendJson(res, 200, { ok: true, data: entry as unknown as Json })
+      } catch (error) {
+        if (!(error instanceof KnownBenignDecisionError)) throw error
+        sendJson(res, error.status, { ok: false, error: error.message })
+      }
       return
     }
 
@@ -901,6 +949,61 @@ export async function startFrontendServer(
       return
     }
 
+    // A routine check the analyst orders for one entity the hunt surfaced. The
+    // hunt itself checks none: a hundred entities would read millions of events.
+    const huntRoutine = /^\/api\/hunts\/([^/]+)\/routine$/.exec(path)
+    if (method === "POST" && huntRoutine !== null) {
+      const body = await readJson(req)
+      const runId = decodeURIComponent(huntRoutine[1] ?? "")
+      // Like starting a hunt, a check reads Splunk and decides nothing.
+      const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode, "local-soc")
+      const entityId = requiredString(body["entityId"], "entityId")
+      const run = huntJobs.runs.get(runId)
+      if (run === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      if (run.completedAt === undefined) {
+        sendJson(res, 409, { ok: false, error: "the hunt has not finished" })
+        return
+      }
+      const entity = summaryOf(huntJobs.events.list(runId))?.traced.entities.find((candidate) => candidate.entityId === entityId)
+      const separator = entityId.indexOf(":")
+      if (entity === undefined || separator <= 0) {
+        sendJson(res, 404, { ok: false, error: "the hunt did not surface this entity" })
+        return
+      }
+      if (entity.source === undefined || entity.window === undefined) {
+        sendJson(res, 409, { ok: false, error: "this run predates routine checks: its entities do not record the source they were seen in" })
+        return
+      }
+      let splunk: SplunkProvider
+      try {
+        splunk = dependencies?.splunk ?? evidencePlane(env).splunk
+      } catch (error) {
+        sendJson(res, 503, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      const slash = entity.source.indexOf("/")
+      const sourcetype = entity.source.slice(slash + 1)
+      const result = await new RoutineChecker({
+        provider: splunk,
+        budget: DEFAULT_QUERY_BUDGET,
+        now,
+        ...(knownBenign === undefined ? {} : { registry: knownBenign }),
+      }).check({
+        runId,
+        field: entityId.slice(0, separator),
+        value: entityId.slice(separator + 1),
+        index: entity.source.slice(0, slash),
+        ...(sourcetype === "" ? {} : { sourcetype }),
+        period: entity.window,
+      })
+      huntJobs.recordRoutineCheck({ runId, operatorId, check: result.check, searches: result.searches.length })
+      sendJson(res, 200, { ok: true, data: result as unknown as Json })
+      return
+    }
+
     const huntProgram = /^\/api\/hunts\/([^/]+)\/program$/.exec(path)
     if (method === "POST" && huntProgram !== null) {
       const body = await readJson(req)
@@ -1284,6 +1387,7 @@ function huntDependencies(
   env: Readonly<Record<string, string | undefined>>,
   signal: AbortSignal,
   actionExecutor: ThreatHuntActionBoundary,
+  knownBenign: KnownBenignRegistry | undefined,
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>,
 ): {
   splunk?: SplunkProvider
@@ -1292,6 +1396,7 @@ function huntDependencies(
   signal: AbortSignal
   now: () => Date
   actionExecutor: ThreatHuntActionBoundary
+  knownBenign?: KnownBenignRegistry
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>
 } {
   return {
@@ -1301,6 +1406,7 @@ function huntDependencies(
     signal,
     now: dependencies?.now ?? now,
     actionExecutor,
+    ...(knownBenign === undefined ? {} : { knownBenign }),
     onOutcome,
   }
 }
