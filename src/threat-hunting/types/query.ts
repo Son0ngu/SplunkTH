@@ -52,10 +52,16 @@ export type AggregateShape =
   | { readonly kind: "timeline"; readonly spanSeconds: number }
   /** Several measures in one pass: events, the variety of each named field, first and last seen. */
   | { readonly kind: "profile"; readonly fields: readonly string[] }
-  /** Every field of the narrowed events: how many values it takes and which lead. No group-by. */
-  | { readonly kind: "describe" }
+  /**
+   * Every field of the narrowed events: how many values it takes and which lead. No group-by.
+   * `sample`: only the N latest matching events, plus `indexed_sourcetype`, the name the
+   * index summaries know their sourcetype by. A cheap look before a search, never a measure.
+   */
+  | { readonly kind: "describe"; readonly sample?: number }
   /** The longest value of one field per group. */
   | { readonly kind: "max-length"; readonly field: string }
+  /** Events per group, fewest first, with first and last seen: the rare values of a narrowed population. */
+  | { readonly kind: "rare" }
 
 export interface QueryIntent {
   id: string
@@ -119,6 +125,12 @@ export interface QueryIntent {
    * every other; ranking again without it shows who else stands out.
    */
   exclude?: readonly { readonly field: string; readonly value: string }[]
+  /**
+   * For a timeline only: the names the index summaries know this sourcetype
+   * by, when a search-time rename makes them differ from `sourcetypes`.
+   * Learned from a sample's `indexed_sourcetype`, never configured.
+   */
+  indexedSourcetypes?: readonly string[]
   provenance: import("./provenance.ts").Provenance
 }
 

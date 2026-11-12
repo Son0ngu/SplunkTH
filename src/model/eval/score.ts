@@ -16,8 +16,8 @@ export interface EvalFacts {
   readonly searches: number
   /** Entities named by the EVIDENCE searches that ran. */
   readonly evidenceEntities: readonly { readonly field: string; readonly value: string }[]
-  /** The entity of the finding the hunt proposed, when it named one. */
-  readonly finding?: { readonly field: string; readonly value: string; readonly carriedByEvidence: boolean }
+  /** The entities of the findings the hunt proposed, in the order named. */
+  readonly findings: readonly { readonly field: string; readonly value: string; readonly carriedByEvidence: boolean }[]
   readonly elapsedMs: number
 }
 
@@ -32,6 +32,10 @@ export interface EvalScore {
   readonly passed: boolean
   readonly checks: readonly EvalCheck[]
   readonly facts: EvalFacts
+  /** Findings naming an expected answer, findings naming none, and expected answers no finding named. */
+  readonly truePositives: number
+  readonly falsePositives: number
+  readonly missed: readonly string[]
 }
 
 export interface EvalSummary {
@@ -50,7 +54,8 @@ export function scoreRun(scenario: EvalScenario, facts: EvalFacts): EvalScore {
   const entity = expect.entity
   const named = facts.evidenceEntities.map((found) => `${found.field}:${found.value}`).join(", ") || "none"
   const anyOf = expect.findingAnyOf
-  const finding = facts.finding
+  const names = (value: string, answer: string): boolean => value.toLowerCase().includes(answer.toLowerCase())
+  const right = facts.findings.filter((finding) => anyOf !== undefined && anyOf.some((answer) => names(finding.value, answer)))
   const checks: EvalCheck[] = [
     { name: "terminated", ok: facts.termination === "concluded", detail: `expected concluded, got ${facts.termination}` },
     { name: "verdict", ok: facts.finalStatus === expect.verdict, detail: `expected ${expect.verdict}, got ${facts.finalStatus}` },
@@ -66,11 +71,11 @@ export function scoreRun(scenario: EvalScenario, facts: EvalFacts): EvalScore {
     },
     {
       name: "finding",
-      ok: anyOf === undefined || (finding !== undefined && anyOf.some((value) => finding.value.toLowerCase().includes(value.toLowerCase()))),
+      ok: anyOf === undefined || right.length > 0,
       detail:
         anyOf === undefined
           ? "no finding expected"
-          : `expected a finding naming one of ${anyOf.join(", ")}, got ${finding === undefined ? "no finding" : `${finding.field}:${finding.value}`}`,
+          : `expected a finding naming one of ${anyOf.join(", ")}, got ${facts.findings.length === 0 ? "no finding" : facts.findings.map((finding) => `${finding.field}:${finding.value}`).join(", ")}`,
     },
     {
       name: "turns",
@@ -78,7 +83,16 @@ export function scoreRun(scenario: EvalScenario, facts: EvalFacts): EvalScore {
       detail: `expected at most ${expect.maxPlannerTurns ?? "any"} turn(s), got ${facts.plannerTurns}`,
     },
   ]
-  return { scenarioId: scenario.id, passed: checks.every((check) => check.ok), checks, facts }
+  return {
+    scenarioId: scenario.id,
+    passed: checks.every((check) => check.ok),
+    checks,
+    facts,
+    truePositives: right.length,
+    falsePositives: facts.findings.length - right.length,
+    // `findingAnyOf` lists spellings of one answer: missed when no finding names any of them.
+    missed: anyOf !== undefined && right.length === 0 ? [...anyOf] : [],
+  }
 }
 
 const rate = (value: number): number => Math.round(value * 1000) / 1000

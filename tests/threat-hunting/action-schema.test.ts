@@ -274,12 +274,12 @@ describe("structured output wiring", () => {
         "conclusion* (one of: supported | refuted | inconclusive | insufficient-environment), " +
         // The entity a conclusion may name, and the searches it may cite: both read from the turn's state.
         `entityId (one of: src_ip:${OUTLIER} | src_ip:10.0.0.5 | src_ip:10.0.0.6 | src_ip:10.0.0.7 | src_ip:10.0.0.8 | src_ip:10.0.0.9), ` +
-        "measurementIds (array, each one of: s1 | s2)",
+        "measurementIds (array, each one of: s1 | s2), findings (array, at most 4, each { entityId, measurementIds })",
     )
     const aggregate = describeAction("RUN_AGGREGATE_SEARCH", at(1))
     assert.match(aggregate, /desiredTimeRangeSeconds\* \(60 to 604800\)/)
     assert.match(aggregate, /groupBy\* \(array, each one of: src_ip \| dest_ip \| uri_path \| method \| user_agent \| site\)/)
-    assert.match(aggregate, /measure \(one of: count \| distinct \| profile \| max-length \| describe\)/)
+    assert.match(aggregate, /measure \(one of: count \| distinct \| profile \| max-length \| describe \| rare\)/)
     // Every field the decoder allows is named, and nothing else.
     for (const type of actionTypes()) {
       const named = describeAction(type, at(2)).replace(/\([^)]*\)/g, "").split(": ")[1]!.split(", ").map((name) => name.replace("*", "").trim())

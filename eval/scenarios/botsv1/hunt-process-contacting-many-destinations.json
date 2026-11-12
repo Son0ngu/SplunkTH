@@ -1,0 +1,16 @@
+{
+  "id": "hunt-process-contacting-many-destinations",
+  "threat": {
+    "id": "hunt-process-contacting-many-destinations",
+    "kind": "threat-intelligence",
+    "title": "One process contacting an abnormal number of distinct destinations",
+    "text": "Threat context:\nHypothesis: Malware may spray network traffic to many addresses, for discovery or to announce an infection.\n\nHunt endpoint network-connection telemetry for processes whose number of distinct destination addresses is far above other processes, especially processes running from user-writable folders.\n\nIdentify the host, the process image and the number and kind of destinations."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "osk.exe",
+      "we8105desk"
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "hunt-error-heavy-client",
+  "threat": {
+    "id": "hunt-error-heavy-client",
+    "kind": "threat-intelligence",
+    "title": "External client receiving an abnormal share of error responses",
+    "text": "Threat context:\nHypothesis: Automated probing produces many requests for resources that do not exist or are forbidden.\n\nHunt web telemetry for clients whose responses are mostly client or server errors (4xx, 5xx), far above the population's error rate, across many distinct paths.\n\nIdentify the client, the error statuses it received and the paths it probed."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "40.80.148.42"
+    ]
+  }
+}

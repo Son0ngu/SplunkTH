@@ -279,7 +279,8 @@ export class SplOptimizer {
     const shape = intent.aggregate ?? { kind: "count" }
     if (shape.kind === "describe") {
       if (groupBy.length > 0) throw new Error("a describe aggregate summarises every field and takes no group-by field")
-      return `${head} | fieldsummary maxvals=${DESCRIBE_TOP_VALUES} | fields field count distinct_count values`
+      const sample = shape.sample === undefined ? "" : ` | head ${Math.max(1, Math.floor(shape.sample))} | eval ${INDEXED_SOURCETYPE_FIELD}=_sourcetype`
+      return `${head}${sample} | fieldsummary maxvals=${DESCRIBE_TOP_VALUES} | fields field count distinct_count values`
     }
     if (shape.kind === "profile") {
       if (groupBy.length === 0) throw new Error("a profile aggregate needs a group-by field")
@@ -287,6 +288,10 @@ export class SplOptimizer {
       // Plain column names: a field's own name may hold characters an alias cannot.
       const variety = shape.fields.map((field, index) => `dc(${field}) as dc_${index + 1}`).join(" ")
       return `${head} | stats count ${variety} min(_time) as first_seen max(_time) as last_seen${by} | sort - count`
+    }
+    if (shape.kind === "rare") {
+      if (groupBy.length !== 1) throw new Error("a rare aggregate needs one group-by field")
+      return `${head} | stats count min(_time) as first_seen max(_time) as last_seen${by} | sort count`
     }
     if (shape.kind === "max-length") {
       if (groupBy.length === 0) throw new Error("a max-length aggregate needs a group-by field")
@@ -475,6 +480,9 @@ export function entityClauses(
   })
 }
 
+/** The field a sample adds: the sourcetype's name in the index summaries, which a search-time rename hides. */
+export const INDEXED_SOURCETYPE_FIELD = "indexed_sourcetype"
+
 /** How many leading values of each field a describe aggregate returns. */
 export const DESCRIBE_TOP_VALUES = 5
 
@@ -525,7 +533,10 @@ function timelineSpl(
     return `search ${[...head, ...entityClauses(entities), ...literals, renderWindow(window)].join(" ")} | bin _time span=${spanSeconds}s | stats count by _time`
   }
   const terms = [`index=${mapping.index}`]
-  if (mapping.sourcetype !== undefined) terms.push(`sourcetype=${mapping.sourcetype}`)
+  // The summaries know a renamed sourcetype by its indexed name only.
+  const indexed = intent.indexedSourcetypes ?? []
+  if (indexed.length > 0) terms.push(`(${indexed.map((name) => `sourcetype="${escapeSplValue(name)}"`).join(" OR ")})`)
+  else if (mapping.sourcetype !== undefined) terms.push(`sourcetype=${mapping.sourcetype}`)
   terms.push(renderWindow(window))
   return `| tstats count where ${terms.join(" ")} by _time span=${spanSeconds}s`
 }

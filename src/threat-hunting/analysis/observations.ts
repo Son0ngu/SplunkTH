@@ -29,7 +29,7 @@ export function observationsFrom(reduced: ReducedEvidence, intent: QueryIntent):
   const within = populationFilter(intent)
   const shape = intent.aggregate
   // A describe aggregate ranks nothing; a profile's variety columns are read by `profileObservations`.
-  if (shape?.kind === "describe" || shape?.kind === "timeline") return []
+  if (shape?.kind === "describe" || shape?.kind === "timeline" || shape?.kind === "rare") return []
   const dimension = shape?.kind === "distinct" ? "breadth" : shape?.kind === "max-length" ? "length" : "volume"
   const observations: MeasuredObservation[] = []
   for (const entity of reduced.entities) {

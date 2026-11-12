@@ -993,6 +993,31 @@ describe("frontend server — hunt summary and the proposed finding", () => {
     })
   })
 
+  test("records an answer per finding when the hunt proposed several", async () => {
+    await withServer(async (server, stateRoot) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+      const one = summaryWithFinding()
+      const two = { ...one.finding!, entityId: "src_ip:198.51.100.4", value: "198.51.100.4" }
+      appendSummary(stateRoot, runId, { ...one, finding: undefined, findings: [one.finding!, two] } as unknown as typeof one, AT)
+      const before = await runOf(server.url, runId)
+      const unnamed = await decide(server.url, runId, { expectedRevision: before.revision, reviewerId: "analyst-1", decision: "confirmed" })
+      assert.equal(unnamed.status, 409)
+      assert.match(String(unnamed.json.error), /several findings: name the one decided with `entityId`/)
+      const decided = await decide(server.url, runId, { expectedRevision: before.revision, reviewerId: "analyst-1", decision: "rejected", entityId: "src_ip:198.51.100.4" })
+      assert.equal(decided.status, 200, decided.text)
+      const after = await runOf(server.url, runId)
+      assert.deepEqual(Object.keys(after.findingDecisions), ["src_ip:198.51.100.4"])
+      const first = await decide(server.url, runId, { expectedRevision: after.revision, reviewerId: "analyst-2", decision: "confirmed", entityId: "src_ip:203.0.113.7" })
+      assert.equal(first.status, 200, first.text)
+      assert.deepEqual(Object.keys((await runOf(server.url, runId)).findingDecisions).sort(), ["src_ip:198.51.100.4", "src_ip:203.0.113.7"])
+      // A reviewer on the page loaded before both answers learns whose answer it is.
+      const late = await decide(server.url, runId, { expectedRevision: before.revision, reviewerId: "analyst-3", decision: "confirmed", entityId: "src_ip:198.51.100.4" })
+      assert.equal(late.status, 409)
+      assert.equal((late.json.decision as { decidedBy: string }).decidedBy, "analyst-1")
+    })
+  })
+
   test("records the analyst's answer beside the proposal, once, without changing the verdict", async () => {
     await withServer(async (server, stateRoot) => {
       const { artifact } = await startHunt(server.url, body)
@@ -1006,15 +1031,12 @@ describe("frontend server — hunt summary and the proposed finding", () => {
       const before = await runOf(server.url, runId)
       assert.equal(before.summary.finding.entityId, "src_ip:203.0.113.7")
       assert.equal(before.summary.finding.carriedByEvidence, false)
-      assert.equal(before.findingDecision, undefined)
+      assert.equal(before.findingDecisions, undefined)
 
       const decided = await decide(server.url, runId, { expectedRevision: before.revision, reviewerId: " analyst-1 ", decision: "confirmed", note: "matches the login logs" })
       assert.equal(decided.status, 200, decided.text)
       const after = await runOf(server.url, runId)
-      assert.equal(after.findingDecision, "confirmed")
-      assert.equal(after.findingDecidedBy, "analyst-1")
-      assert.equal(after.findingDecidedAt, AT)
-      assert.equal(after.findingNote, "matches the login logs")
+      assert.deepEqual(after.findingDecisions, { "src_ip:203.0.113.7": { decision: "confirmed", decidedBy: "analyst-1", decidedAt: AT, note: "matches the login logs" } })
       assert.equal(after.status, before.status)
       assert.equal(after.state, before.state)
       assert.equal(after.revision, before.revision + 1)
@@ -1027,8 +1049,8 @@ describe("frontend server — hunt summary and the proposed finding", () => {
       const again = await decide(server.url, runId, { expectedRevision: after.revision, reviewerId: "analyst-2", decision: "rejected" })
       assert.equal(again.status, 409)
       assert.match(String(again.json.error), /already been decided/)
-      assert.deepEqual(again.json.decision, { findingDecision: "confirmed", findingDecidedBy: "analyst-1", findingDecidedAt: AT, findingNote: "matches the login logs" })
-      assert.equal((await runOf(server.url, runId)).findingDecidedBy, "analyst-1")
+      assert.deepEqual(again.json.decision, { decision: "confirmed", decidedBy: "analyst-1", decidedAt: AT, note: "matches the login logs" })
+      assert.equal((await runOf(server.url, runId)).findingDecisions["src_ip:203.0.113.7"].decidedBy, "analyst-1")
     })
   })
 
@@ -1039,9 +1061,9 @@ describe("frontend server — hunt summary and the proposed finding", () => {
       appendSummary(stateRoot, runId, summaryWithFinding(), AT)
       const decided = await decide(server.url, runId, { expectedRevision: artifact.revision, reviewerId: "analyst-1", decision: "rejected" })
       assert.equal(decided.status, 200, decided.text)
-      const data = decided.json.data as Record<string, unknown>
-      assert.equal(data["findingDecision"], "rejected")
-      assert.equal("findingNote" in data, false)
+      const data = decided.json.data as Record<string, any>
+      assert.equal(data["findingDecisions"]["src_ip:203.0.113.7"]["decision"], "rejected")
+      assert.equal("note" in data["findingDecisions"]["src_ip:203.0.113.7"], false)
     })
   })
 
@@ -1065,7 +1087,7 @@ describe("frontend server — hunt summary and the proposed finding", () => {
       const stale = await decide(server.url, runId, { ...valid, expectedRevision: Number(artifact.revision) + 5 })
       assert.equal(stale.status, 409)
       assert.equal(stale.json.currentRevision, artifact.revision)
-      assert.equal((await runOf(server.url, runId)).findingDecision, undefined, "a refused decision records nothing")
+      assert.equal((await runOf(server.url, runId)).findingDecisions, undefined, "a refused decision records nothing")
 
       // A hunt still waiting at its plan has not finished, whatever is on its trace.
       const waiting = (await call(server.url, "/api/hunts", { method: "POST", body })).json.data as Record<string, unknown>
@@ -1095,7 +1117,7 @@ describe("frontend server — hunt summary and the proposed finding", () => {
 
       const record = (await (await fetchExport("json")).json()) as Record<string, any>
       assert.deepEqual(record.summary, summaryWithFinding())
-      assert.deepEqual(record.findingDecision, { decision: "confirmed", decidedBy: "analyst-1", decidedAt: AT, note: "seen" })
+      assert.deepEqual(record.findingDecisions, { "src_ip:203.0.113.7": { decision: "confirmed", decidedBy: "analyst-1", decidedAt: AT, note: "seen" } })
 
       const files = unzip(Buffer.from(await (await fetchExport("xlsx")).arrayBuffer()))
       const sheets = [...(files.get("xl/workbook.xml") ?? "").matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1])

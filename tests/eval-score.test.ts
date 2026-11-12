@@ -14,7 +14,7 @@ const SCENARIO = {
 const facts = (patch: Partial<EvalFacts> = {}): EvalFacts => ({
   finalStatus: "supported", termination: "concluded", plannerTurns: 6, invalidTurns: 0, searches: 3,
   evidenceEntities: [{ field: "src_ip", value: "203.0.113.7" }],
-  finding: { field: "src_ip", value: "203.0.113.7", carriedByEvidence: true },
+  findings: [{ field: "src_ip", value: "203.0.113.7", carriedByEvidence: true }],
   elapsedMs: 1000, ...patch,
 })
 const check = (patch: Partial<EvalFacts>, name: string, scenario: unknown = SCENARIO) =>
@@ -61,10 +61,21 @@ describe("scoring a run", () => {
 
   it("judges the finding by what it names, without case, and fails without one", () => {
     const named = { ...SCENARIO, expect: { verdict: "supported", findingAnyOf: ["BOB.SMITH", "host-9"] } }
-    assert.equal(check({ finding: { field: "Image", value: "C:\\Users\\bob.smith\\x.exe", carriedByEvidence: false } }, "finding", named)?.ok, true)
-    assert.equal(check({ finding: { field: "src_ip", value: "198.51.100.1", carriedByEvidence: true } }, "finding")?.ok, false)
-    const none = scoreRun(parseScenario(SCENARIO), { ...facts(), finding: undefined } as unknown as EvalFacts)
+    assert.equal(check({ findings: [{ field: "Image", value: "C:\\Users\\bob.smith\\x.exe", carriedByEvidence: false }] }, "finding", named)?.ok, true)
+    assert.equal(check({ findings: [{ field: "src_ip", value: "198.51.100.1", carriedByEvidence: true }] }, "finding")?.ok, false)
+    const none = scoreRun(parseScenario(SCENARIO), facts({ findings: [] }))
     assert.match(none.checks.find((entry) => entry.name === "finding")?.detail ?? "", /got no finding/)
+  })
+
+  it("passes when any of several findings names the answer, and counts the others as false positives", () => {
+    const score = scoreRun(
+      parseScenario(SCENARIO),
+      facts({ findings: [{ field: "src_ip", value: "198.51.100.1", carriedByEvidence: false }, { field: "src_ip", value: "203.0.113.7", carriedByEvidence: false }] }),
+    )
+    assert.equal(score.checks.find((entry) => entry.name === "finding")?.ok, true)
+    assert.deepEqual([score.truePositives, score.falsePositives, score.missed], [1, 1, []])
+    const missed = scoreRun(parseScenario(SCENARIO), facts({ findings: [{ field: "src_ip", value: "198.51.100.1", carriedByEvidence: false }] }))
+    assert.deepEqual([missed.truePositives, missed.falsePositives, missed.missed], [0, 1, ["203.0.113.7"]])
   })
 
   it("fails when the turn limit is exceeded", () => {

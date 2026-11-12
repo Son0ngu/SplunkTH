@@ -1,0 +1,17 @@
+{
+  "id": "hunt-web-server-outbound-download",
+  "threat": {
+    "id": "hunt-web-server-outbound-download",
+    "kind": "threat-intelligence",
+    "title": "Internet-facing web server downloading content from an external host",
+    "text": "Threat context:\nHypothesis: A public website may have been defaced: the compromised web server\nfetched an attacker-hosted file (for example an image) and began serving it.\n\nHunt HTTP telemetry for requests initiated BY the organisation's own web servers\nto external destinations. A web server normally receives requests; outbound\ndownloads, especially of media or executable content from hosts reached through\ndynamic DNS, are rare.\n\nIdentify the server, the external destination and its host name, and the\ndownloaded file. Separate routine update checks from one-off downloads."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "poisonivy-is-coming-for-you-batman.jpeg",
+      "23.22.63.114",
+      "prankglassinebracket.jumpingcrab.com"
+    ]
+  }
+}

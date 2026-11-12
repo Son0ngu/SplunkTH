@@ -1,0 +1,18 @@
+{
+  "id": "hunt-long-command-line",
+  "threat": {
+    "id": "hunt-long-command-line",
+    "kind": "threat-intelligence",
+    "title": "Unusually long command line launched through a shell or script interpreter",
+    "text": "Threat context:\nHypothesis: A malicious document or dropper may have launched an obfuscated\nscript whose whole body is passed on the command line.\n\nHunt process-creation telemetry for command lines far longer than the usual\nlength, especially ones that start a shell or script interpreter, write a script\nfile and launch a temporary executable.\n\nIdentify the host, the user, the parent and child processes and the measured\ncommand-line length. Installers and management agents also run long command\nlines: measure against peers."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "we8105desk",
+      "bob.smith",
+      "121214.tmp",
+      "192.168.250.100"
+    ]
+  }
+}

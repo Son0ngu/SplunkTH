@@ -116,7 +116,8 @@ flowchart TD
 | Hunt plan | `REFINE_HYPOTHESIS.revisedObservables`, `questionIds` | The brief as questions; every search names the one it answers; no conclusion while one has no search |
 | Estate sources | `planning/telemetry-mapper.ts` (`estateSources`) | Every live sourcetype and its populated fields, under their own names |
 | Source disclosure | `planning/field-kinds.ts` | The sources whose names share most words with the brief, in full; the rest by name, opened on request; fields grouped by the kind of value they hold |
-| Time profile | controller, aggregate shape `timeline` | `evidence.activityPeaks`: the days far above the median day, and the window that reaches each |
+| Time profile | controller, aggregate shape `timeline` | `evidence.activityPeaks`: the days far above the median day, and the window that reaches each; an empty profile is read again under the indexed sourcetype name a sample shows |
+| Preflight | controller, aggregate shape `describe` with `sample` | The 100 latest matching events before a planner aggregate: no match, or a grouped or measured field none carries, refuses it with the fields they carry |
 | Ordered aggregate | `planning/spl-optimizer.ts` | `stats … | sort - count`, so the head of the distribution survives the row cap |
 | Measures | aggregate shapes `count`, `distinct`, `profile`, `max-length`, `describe` | Volume, variety of several fields, first and last seen, longest value, every field of an entity |
 | Entity standing | `analysis/result-reducer.ts` | `ratioToMedian`, `shareOfTotal`, `distinctValues`, `isLargest` per entity |
@@ -124,7 +125,8 @@ flowchart TD
 | Exclusion | `excludeEntityIds` | The same ranking without the actor that dominates it |
 | Value pivot | `QueryIntent.terms`, `RUN_EVIDENCE_SEARCH.concepts` | An entity's value followed into a source whose fields are named differently |
 | Observations | `analysis/observations.ts` | Outliers on volume, breadth and length, with the filter they were ranked in; a value found in a second source is a linkage |
-| Finding | `CONCLUDE_HUNT.entityId`, `measurementIds` | The conclusion names one entity and cites searches; code reads every number |
+| Findings | `CONCLUDE_HUNT.entityId`, `measurementIds`, `findings` | The conclusion names up to five entities, each citing searches; code reads every number and lists measured suspects it did not name |
+| Rarity | aggregate shape `rare`, controller `#rarity` | Fewest-first values inside a narrowed population, absent from the window before: a lead, never a verdict |
 | Summary | `autonomy/hunt-summary.ts` | Searches, events, sources, period, plan coverage, measurements, entities, evidence, open questions |
 | Source scope | `planning/threat-interpreter.ts` | An address on the wrong side of the brief's "external"/"internal" does not carry the hypothesis |
 | Routine | `analysis/recurrence.ts`, `runtime/routine-checker.ts`, `runtime/known-benign-store.ts` | On an analyst's order, one entity is read per day back to a month; present every day at its usual rate with no outside address, it is proposed as known benign; approved, it is a label in hunts for 30 days, never a filter |

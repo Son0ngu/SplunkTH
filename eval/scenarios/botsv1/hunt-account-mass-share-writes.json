@@ -1,0 +1,17 @@
+{
+  "id": "hunt-account-mass-share-writes",
+  "threat": {
+    "id": "hunt-account-mass-share-writes",
+    "kind": "threat-intelligence",
+    "title": "One account writing to an unusual number of files on a file server",
+    "text": "Threat context:\nHypothesis: Ransomware runs under the victim's account, so the account that writes far more files over shares than its peers points to the infected user.\n\nHunt file servers' share-access audit events by account, counting distinct files written, and tell user accounts apart from machine and administrative accounts.\n\nIdentify the account, its source address and the file server."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "bob.smith",
+      "192.168.250.100",
+      "we8105desk"
+    ]
+  }
+}

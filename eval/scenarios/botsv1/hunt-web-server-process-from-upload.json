@@ -1,0 +1,16 @@
+{
+  "id": "hunt-web-server-process-from-upload",
+  "threat": {
+    "id": "hunt-web-server-process-from-upload",
+    "kind": "threat-intelligence",
+    "title": "New process on a web server started from a web-writable location",
+    "text": "Threat context:\nHypothesis: An executable uploaded through a web application may have been launched on the web server.\n\nHunt process-creation telemetry on server hosts for images that run from web application or temporary directories, that start once or rarely, and whose parent is the web server or a script engine.\n\nIdentify the host, the image, its parent, its hashes and its command line."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "3791.exe",
+      "we1149srv"
+    ]
+  }
+}

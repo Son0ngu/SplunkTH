@@ -133,6 +133,7 @@ const ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "conclusion",
     "entityId",
     "measurementIds",
+    "findings",
   ],
 }
 

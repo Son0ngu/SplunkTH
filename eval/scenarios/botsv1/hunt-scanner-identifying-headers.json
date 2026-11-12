@@ -1,0 +1,15 @@
+{
+  "id": "hunt-scanner-identifying-headers",
+  "threat": {
+    "id": "hunt-scanner-identifying-headers",
+    "kind": "threat-intelligence",
+    "title": "External client whose requests identify an automated scanner",
+    "text": "Threat context:\nHypothesis: An external actor may be running a commercial web vulnerability scanner, which often names itself in request headers or the user agent.\n\nHunt HTTP telemetry for a client whose request headers or user agents differ from ordinary browsers and repeat across a very large number of requests.\n\nIdentify the client, the scanner it identifies as, and the application it targeted."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "40.80.148.42"
+    ]
+  }
+}

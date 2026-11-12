@@ -1,0 +1,16 @@
+{
+  "id": "hunt-usb-device-registry",
+  "threat": {
+    "id": "hunt-usb-device-registry",
+    "kind": "threat-intelligence",
+    "title": "New removable storage device registered on a workstation",
+    "text": "Threat context:\nHypothesis: Malware may have entered through removable media plugged into a workstation.\n\nHunt registry telemetry for removable storage devices first seen on a host, with their friendly names, and correlate with document or process activity on that host soon after.\n\nIdentify the host, the device's friendly name and when it was registered."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "MIRANDA_PRI",
+      "we8105desk"
+    ]
+  }
+}

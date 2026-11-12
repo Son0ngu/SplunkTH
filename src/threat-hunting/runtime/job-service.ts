@@ -17,9 +17,11 @@ import {
   type ThreatHuntApprovalResolution,
 } from "./action-executor.ts"
 import { summaryOf } from "./run-summary.ts"
+import { findingsOf } from "../autonomy/hunt-summary.ts"
 import type { RoutineCheck } from "../analysis/recurrence.ts"
 import {
   FINDING_DECISIONS,
+  findingDecisionOf,
   TERMINAL_HUNT_RUN_STATES,
   type FindingDecision,
   type HuntApprovalDecision,
@@ -338,16 +340,23 @@ export class HuntJobService {
     reviewerId: string
     decision: FindingDecision
     note?: string
+    /** Which finding; may be left out when the hunt proposed only one. */
+    entityId?: string
   }): HuntRunRecord {
     const run = this.runs.get(input.runId)
     if (run === undefined) throw new Error(`no such hunt run: ${input.runId}`)
-    if (run.findingDecision !== undefined) throw new Error("the finding has already been decided")
+    const summary = summaryOf(this.events.list(run.runId))
+    const findings = summary === undefined ? [] : findingsOf(summary)
+    const entityId = input.entityId ?? (findings.length === 1 ? findings[0]!.entityId : undefined)
+    // Before the revision: a second reviewer on an older page learns whose answer it is, not that the page is old.
+    if (entityId !== undefined && findingDecisionOf(run, entityId, findings.length) !== undefined) throw new Error("the finding has already been decided")
     if (run.revision !== input.expectedRevision) {
       throw new StaleRunRevisionError(input.expectedRevision, run.revision)
     }
     if (run.completedAt === undefined) throw new Error("the hunt has not finished")
-    const finding = summaryOf(this.events.list(run.runId))?.finding
-    if (finding === undefined) throw new Error("the hunt proposed no finding")
+    if (findings.length === 0) throw new Error("the hunt proposed no finding")
+    if (entityId === undefined) throw new Error("the hunt proposed several findings: name the one decided with `entityId`")
+    if (!findings.some((finding) => finding.entityId === entityId)) throw new Error(`the hunt proposed no finding on ${entityId}`)
     const reviewerId = input.reviewerId.trim()
     if (reviewerId === "") throw new Error("a finding decision requires a named reviewer")
     if (!(FINDING_DECISIONS as readonly string[]).includes(input.decision)) {
@@ -358,15 +367,15 @@ export class HuntJobService {
     const next = this.runs.update(run.runId, run.revision, (value) => ({
       ...value,
       updatedAt: decidedAt,
-      findingDecision: input.decision,
-      findingDecidedBy: reviewerId,
-      findingDecidedAt: decidedAt,
-      ...(note === "" ? {} : { findingNote: note }),
+      findingDecisions: {
+        ...(value.findingDecisions ?? {}),
+        [entityId]: { decision: input.decision, decidedBy: reviewerId, decidedAt, ...(note === "" ? {} : { note }) },
+      },
     }))
     this.#emit(run.runId, "finding.decided", {
       reviewerId,
       decision: input.decision,
-      entityId: finding.entityId,
+      entityId,
       ...(note === "" ? {} : { note }),
     })
     return next

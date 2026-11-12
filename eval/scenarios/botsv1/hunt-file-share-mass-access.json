@@ -1,0 +1,17 @@
+{
+  "id": "hunt-file-share-mass-access",
+  "threat": {
+    "id": "hunt-file-share-mass-access",
+    "kind": "threat-intelligence",
+    "title": "One client touching an unusual number of files on a network share",
+    "text": "Threat context:\nHypothesis: Ransomware on a workstation may be encrypting files on a file server\nthrough a network share.\n\nHunt the file servers' share-access audit events for a single client address or\naccount that touched far more distinct files than its peers, with write access,\nin a short period.\n\nIdentify the client address, the account, the file server and the scale\n(distinct files, file types). Backup or administrative accounts can also touch\nmany files: compare against the population before concluding."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "192.168.250.100",
+      "bob.smith",
+      "we8105desk"
+    ]
+  }
+}

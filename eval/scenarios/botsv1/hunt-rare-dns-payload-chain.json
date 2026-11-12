@@ -4,7 +4,7 @@
     "id": "hunt-rare-dns-payload-chain",
     "kind": "threat-intelligence",
     "title": "Rare DNS activity followed by suspicious payload retrieval",
-    "text": "Threat context:\nHypothesis: A workstation may be contacting newly observed or low-prevalence\ndomains as part of a malware download chain.\n\nBuild a DNS prevalence baseline across BOTSv1, then identify hosts contacting rare\ndomains followed shortly by HTTP downloads, script execution or temporary\nexecutable creation.\n\nExclude common operating-system and enterprise service domains before ranking\ncandidates. Preserve first-seen time, requesting host, resolved destination and\nsubsequent HTTP/process evidence. Rarity alone is not a verdict."
+    "text": "Threat context:\nHypothesis: A workstation may be contacting newly observed or low-prevalence\ndomains as part of a malware download chain.\n\nBuild a DNS prevalence baseline across the estate, then identify hosts contacting rare\ndomains followed shortly by HTTP downloads, script execution or temporary\nexecutable creation.\n\nExclude common operating-system and enterprise service domains before ranking\ncandidates. Preserve first-seen time, requesting host, resolved destination and\nsubsequent HTTP/process evidence. Rarity alone is not a verdict."
   },
   "expect": {
     "verdict": "supported",

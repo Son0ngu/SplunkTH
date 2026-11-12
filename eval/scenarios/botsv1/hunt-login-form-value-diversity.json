@@ -1,0 +1,15 @@
+{
+  "id": "hunt-login-form-value-diversity",
+  "threat": {
+    "id": "hunt-login-form-value-diversity",
+    "kind": "threat-intelligence",
+    "title": "Client submitting an abnormal variety of values to one login form",
+    "text": "Threat context:\nHypothesis: Password guessing shows as one client submitting many different form values to the same login endpoint.\n\nHunt HTTP telemetry for POST requests: rank clients by the number of distinct submitted form values per endpoint, inside the endpoints that receive form posts.\n\nIdentify the client, the endpoint and the number of distinct values."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "23.22.63.114"
+    ]
+  }
+}

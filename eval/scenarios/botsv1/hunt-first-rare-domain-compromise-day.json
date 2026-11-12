@@ -1,0 +1,17 @@
+{
+  "id": "hunt-first-rare-domain-compromise-day",
+  "threat": {
+    "id": "hunt-first-rare-domain-compromise-day",
+    "kind": "threat-intelligence",
+    "title": "The first rare domain a workstation visited on the day it was compromised",
+    "text": "Threat context:\nHypothesis: The first stage of a malware chain often fetches its payload from a domain no other host visits.\n\nHunt DNS and HTTP telemetry for domains requested by only one internal host, excluding common operating-system, update and search services, and order them in time.\n\nIdentify the workstation, the first such domain and what was downloaded from it."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "solidaritedeproximite.org",
+      "192.168.250.100",
+      "we8105desk"
+    ]
+  }
+}

@@ -45,6 +45,7 @@
 
 import {
   actionFingerprint,
+  namedFindings,
   type HuntAction,
   type HuntActionType,
   type HuntConclusion,
@@ -119,7 +120,7 @@ import type {
   GuardedSearch,
   SplunkProvider,
 } from "../splunk/splunk-provider.ts"
-import { guardedSearch } from "../splunk/splunk-provider.ts"
+import { accountsForEmptyResult, guardedSearch } from "../splunk/splunk-provider.ts"
 import type {
   DataModelKnowledge,
   EnterpriseKnowledge,
@@ -142,6 +143,7 @@ import {
   MIN_POPULATION,
   activityPeaks,
   describedFields,
+  type DescribedField,
   observationsFrom,
   populationFilter,
   profileMeasures,
@@ -180,7 +182,7 @@ import {
   type RoutineCheck,
 } from "../analysis/recurrence.ts"
 import { QueryPlanner } from "../planning/query-planner.ts"
-import { SplOptimizer } from "../planning/spl-optimizer.ts"
+import { INDEXED_SOURCETYPE_FIELD, SplOptimizer } from "../planning/spl-optimizer.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
 import {
   estateWindowField,
@@ -224,6 +226,12 @@ export interface HuntControllerOptions {
    * it answers, and a conclusion waits for questions no search has answered.
    */
   questionPlan?: boolean
+  /**
+   * Before a planner aggregate runs, read the 100 latest events its filters
+   * match: none, or none carrying a field it groups by or measures, refuses it
+   * with what the events do carry, before a long search is paid for.
+   */
+  fieldPreflight?: boolean
   /** Where known benign is kept between hunts. A hunt labels what an analyst approved. Optional. */
   knownBenign?: KnownBenignRegistry
   /** Overridable so tests pin short windows. */
@@ -364,8 +372,13 @@ export class HuntController {
   /** What the last planner state listed as not established; the summary reports it. */
   #openQuestions: readonly string[] = []
   /** The finding the planner proposed about one entity, when it named one. */
-  #finding: HuntFinding | undefined
+  #findings: HuntFinding[] = []
   readonly #questionPlan: boolean
+  readonly #fieldPreflight: boolean
+  /** Samples read before aggregates, by source, window and filters; null when the sample did not complete. */
+  readonly #samples = new Map<string, readonly DescribedField[] | null>()
+  /** Per source, the names the index summaries know it by, when a sample showed they differ. */
+  readonly #indexedNames = new Map<string, readonly string[]>()
   /** The hunt plan's questions, in the planner's words; `q<n>` is entry n-1. */
   #questions: readonly string[] = []
   /** Which questions each search was run to answer, by query record id. */
@@ -425,6 +438,7 @@ export class HuntController {
     this.#budget = new BudgetLedger(options.huntBudget ?? DEFAULT_HUNT_BUDGET)
     this.mapper = new TelemetryMapper({ estateSources: options.estateSources ?? false })
     this.#questionPlan = options.questionPlan ?? false
+    this.#fieldPreflight = options.fieldPreflight ?? false
     this.#knownBenign = options.knownBenign
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
@@ -468,12 +482,14 @@ export class HuntController {
     this.#observations.length = 0
     this.#activity.clear()
     this.#openQuestions = []
-    this.#finding = undefined
+    this.#findings = []
     this.#questions = []
     this.#answers.clear()
     this.#excluded.clear()
     this.#profiles.length = 0
     this.#tooLarge.clear()
+    this.#samples.clear()
+    this.#indexedNames.clear()
     this.#openedSources.clear()
     this.#routine.clear()
     // A registry that cannot be read leaves the hunt with nothing set aside, not without a hunt.
@@ -697,8 +713,8 @@ export class HuntController {
             ? [...this.#openLeads(), ...this.#unansweredQuestions()]
             : [],
         ...(this.#questionPlan ? { plan: { questionIds: this.#questions.map((_, index) => `q${index + 1}`) } } : {}),
-        ...(shape.action.type === "CONCLUDE_HUNT" && shape.action.entityId !== undefined
-          ? this.#measuredEntity(candidateEntities.get(shape.action.entityId))
+        ...(shape.action.type === "CONCLUDE_HUNT"
+          ? this.#measuredEntities(namedFindings(shape.action).map((named) => candidateEntities.get(named.entityId)))
           : {}),
       })
 
@@ -845,14 +861,21 @@ export class HuntController {
         termination = "concluded"
         // Set by `#conclude` a moment ago; read through a call so the compiler
         // does not hold it to the `undefined` this method assigned at its start.
-        const finding = this.#proposedFinding()
+        const findings = this.#proposedFindings()
+        const carried = findings.filter((finding) => finding.carriedByEvidence)
+        const proposed = findings.filter((finding) => !finding.carriedByEvidence)
         terminationDetail =
-          finding === undefined
+          findings.length === 0
             ? `the planner concluded \`${action.conclusion}\``
-            : finding.carriedByEvidence
-              ? `the planner concluded \`${action.conclusion}\` on ${finding.entityId}`
-              : `the planner proposed \`${action.conclusion}\` on ${finding.entityId} from ` +
-                `${finding.measurements.length} recorded measurement(s); the evidence rules do not carry it, so a person decides`
+            : [
+                ...(carried.length === 0 ? [] : [`the planner concluded \`${action.conclusion}\` on ${carried.map((finding) => finding.entityId).join(", ")}`]),
+                ...(proposed.length === 0
+                  ? []
+                  : [
+                      `the planner proposed \`${action.conclusion}\` on ${proposed.map((finding) => finding.entityId).join(", ")} from ` +
+                        `${proposed.reduce((sum, finding) => sum + finding.measurements.length, 0)} recorded measurement(s); the evidence rules do not carry ${proposed.length === 1 ? "it" : "them"}, so a person decides`,
+                    ]),
+              ].join("; ")
         this.#markTermination(recordId, termination)
         break
       }
@@ -977,7 +1000,8 @@ export class HuntController {
         detail: input.terminationDetail,
         ...(input.analyzerReason === undefined ? {} : { analyzerReason: input.analyzerReason }),
       },
-      ...(this.#finding === undefined ? {} : { finding: this.#finding }),
+      ...(this.#findings.length === 0 ? {} : { findings: this.#findings }),
+      claimed: [...new Set(input.hypotheses.flatMap((hypothesis) => hypothesis.behavior.claimedDimensions ?? []))],
       plannerTurns: this.#budget.turnsUsed,
       refusedActions: plannerRecords.filter((record) => record.chosenAction !== undefined && !record.validation.accepted).length,
       plannerFailures: plannerRecords.filter((record) => record.chosenAction === undefined).length,
@@ -1271,19 +1295,25 @@ export class HuntController {
     context: ApplyContext,
     /** Set by `#profileActivity`: the search is the system's own time profile, not a planner action. */
     timeline?: { readonly spanSeconds: number; readonly offsetSeconds: number; readonly into: ActivityBucket[] },
+    /** Set by the preflight and the time profile: a sample of the action's events, read into `into`. */
+    sample?: { readonly into: DescribedField[] },
+    /** Set by a rare aggregate: the values of its group-by field seen in the window before, read into `into`. */
+    baseline?: { readonly into: Set<string> },
   ): Promise<AppliedAction> {
+    // The system's own searches: they spend none of the planner's budget and are recorded as discovery.
+    const system = timeline !== undefined || sample !== undefined || baseline !== undefined
     const fingerprint = actionFingerprint(action)
     const target = context.hypotheses.find((hypothesis) => hypothesis.id === action.hypothesisId)
     if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
 
     // The planner's first look at a sourcetype is preceded by the system's own
     // look at WHEN that sourcetype was active, when verification did not run.
-    if (timeline === undefined && action.type === "RUN_AGGREGATE_SEARCH") {
+    if (!system && action.type === "RUN_AGGREGATE_SEARCH") {
       await this.#profileActivity(target, action.concepts, context)
     }
 
     const spent =
-      timeline !== undefined ||
+      system ||
       (stage === "AGGREGATION" ? this.#budget.spendAggregateSearch() : this.#budget.spendEvidenceSearch())
     if (!spent) {
       return refused(
@@ -1353,13 +1383,17 @@ export class HuntController {
     // different values of one field. The field is named in the concept's
     // language and translated exactly as a group-by entry is.
     let aggregate: AggregateShape | undefined =
-      timeline === undefined ? undefined : { kind: "timeline", spanSeconds: timeline.spanSeconds }
-    if (action.type === "RUN_AGGREGATE_SEARCH" && action.measure !== undefined && action.measure !== "count") {
+      timeline !== undefined
+        ? { kind: "timeline", spanSeconds: timeline.spanSeconds }
+        : sample !== undefined
+          ? { kind: "describe", sample: PREFLIGHT_SAMPLE }
+          : undefined
+    if (!system && action.type === "RUN_AGGREGATE_SEARCH" && action.measure !== undefined && action.measure !== "count") {
       // A measured field is named in the concept's language and translated
       // exactly as a group-by entry is.
       const physical = (named: string): string | undefined =>
         mapping.fieldMapping[named] ?? (Object.values(mapping.fieldMapping).includes(named) ? named : undefined)
-      const named = action.measure === "profile" ? (action.measureFields ?? []) : action.measure === "describe" ? [] : [action.measureField ?? ""]
+      const named = action.measure === "profile" ? (action.measureFields ?? []) : action.measure === "describe" || action.measure === "rare" ? [] : [action.measureField ?? ""]
       const fields = named.map(physical)
       const unknown = named.filter((_, index) => fields[index] === undefined)
       if (unknown.length > 0) {
@@ -1371,7 +1405,9 @@ export class HuntController {
           ? { kind: "profile", fields: resolved }
           : action.measure === "describe"
             ? { kind: "describe" }
-            : { kind: action.measure, field: resolved[0]! }
+            : action.measure === "rare"
+              ? { kind: "rare" }
+              : { kind: action.measure, field: resolved[0]! }
     }
 
     // §11/§18 (TH6C): the REQUEST is clamped, never trusted. What the planner
@@ -1396,7 +1432,7 @@ export class HuntController {
     // the hunt has already counted, and that empty answer says nothing.
     // A time profile reads index summaries, no events: it is discovery, and it
     // is recorded as that so it is never mistaken for one of the hunt's aggregates.
-    const recordedStage: SearchStage = timeline === undefined ? stage : "DISCOVERY"
+    const recordedStage: SearchStage = system ? "DISCOVERY" : stage
     const mappingWindow =
       (action.type === "RUN_EVIDENCE_SEARCH" && action.windowEndOffsetSeconds === undefined
         ? this.#surfacingWindow(entities)
@@ -1426,7 +1462,7 @@ export class HuntController {
     for (const entity of excluded) this.#excluded.add(entity.id)
 
     const intent: QueryIntent = {
-      id: `intent-${timeline !== undefined ? "time" : stage === "AGGREGATION" ? "agg" : "ev"}-${this.queryLedger.all().length}`,
+      id: `intent-${timeline !== undefined ? "time" : sample !== undefined ? "sample" : baseline !== undefined ? "baseline" : stage === "AGGREGATION" ? "agg" : "ev"}-${this.queryLedger.all().length}`,
       hypothesisId: target.id,
       purpose: action.objective,
       concept: mapping.concept,
@@ -1445,12 +1481,14 @@ export class HuntController {
       // back full of counts and empty of entities, so no candidate was ever
       // surfaced and `RUN_EVIDENCE_SEARCH` (§19) could never become legal.
       groupBy:
-        action.type === "RUN_AGGREGATE_SEARCH"
+        action.type === "RUN_AGGREGATE_SEARCH" && sample === undefined
           ? action.groupBy.map((group) => mapping.fieldMapping[group] ?? group)
           : [],
       ...(aggregate === undefined ? {} : { aggregate }),
       requiredFields:
-        action.type === "RUN_AGGREGATE_SEARCH"
+        sample !== undefined
+          ? []
+          : action.type === "RUN_AGGREGATE_SEARCH"
           ? [
               ...action.groupBy.map((group) => mapping.fieldMapping[group] ?? group),
               ...(aggregate?.kind === "distinct" || aggregate?.kind === "max-length" ? [aggregate.field] : []),
@@ -1460,7 +1498,35 @@ export class HuntController {
       ...(ownEntities.length > 0 ? { entities: ownEntities } : {}),
       ...(followed.length > 0 ? { terms: followed } : {}),
       ...(excluded.length > 0 ? { exclude: excluded.map((entity) => ({ field: entity.field, value: entity.value })) } : {}),
+      ...(timeline !== undefined && (this.#indexedNames.get(`${mapping.index}/${mapping.sourcetype ?? ""}`) ?? []).length > 0
+        ? { indexedSourcetypes: this.#indexedNames.get(`${mapping.index}/${mapping.sourcetype ?? ""}`)! }
+        : {}),
       provenance: derived(`planner:${target.id}`, mapping.confidence),
+    }
+
+    // ONE READ PER ENTITY. Raw events of an entity already read are not read
+    // again in another window: the budget goes to the next entity. A read that
+    // came back empty may be tried elsewhere.
+    if (!system && action.type === "RUN_EVIDENCE_SEARCH") {
+      const key = (list: readonly { field: string; value: string }[]): string => list.map((entry) => `${entry.field}=${entry.value}`).sort().join("&")
+      const wanted = key([...(intent.entities ?? []), ...(intent.terms ?? []).map((term) => ({ field: term.origin, value: term.value }))])
+      // The same entity in another source is another reading: following a value is how stages are linked.
+      const sourceOf = (own: QueryIntent): string => `${own.indexes.join(",")}/${(own.sourcetypes ?? []).join(",")}`
+      const already = this.queryLedger.all().find(
+        (record) =>
+          record.stage === "EVIDENCE" &&
+          (record.executionStatus === "ok" || record.executionStatus === "rewritten") &&
+          (record.resultSummary?.returnedRows ?? 0) > 0 &&
+          sourceOf(record.intent) === sourceOf(intent) &&
+          key([...(record.intent.entities ?? []), ...(record.intent.terms ?? []).map((term) => ({ field: term.origin, value: term.value }))]) === wanted,
+      )
+      if (wanted !== "" && already !== undefined) {
+        this.#budget.refundSearch("evidence")
+        const detail =
+          `the raw events of ${wanted.replaceAll("&", " and ")} were already read in ${already.id} (${already.resultSummary?.returnedRows ?? 0} event(s)). ` +
+          `Read another entity that stands out, or measure this one with an aggregate.`
+        return { summary: action.objective, outcomeLine: detail, execution: execution("refused", detail, [already.id]), fingerprint, hypothesisId: target.id }
+      }
     }
 
     // The builder refuses a shape it cannot render (a field both grouped by
@@ -1470,7 +1536,7 @@ export class HuntController {
     try {
       candidate = this.optimizer.optimize(intent, mapping, context.profile, context.reconciled)
     } catch (error) {
-      if (timeline === undefined) this.#budget.refundSearch(stage === "AGGREGATION" ? "aggregate" : "evidence")
+      if (!system) this.#budget.refundSearch(stage === "AGGREGATION" ? "aggregate" : "evidence")
       const detail = `this search cannot be built: ${error instanceof Error ? error.message : String(error)}`
       return {
         summary: action.objective,
@@ -1501,7 +1567,7 @@ export class HuntController {
           JSON.stringify(record.window) === JSON.stringify(candidate.window),
       )
     if (earlier !== undefined) {
-      if (timeline === undefined) this.#budget.refundSearch(stage === "AGGREGATION" ? "aggregate" : "evidence")
+      if (!system) this.#budget.refundSearch(stage === "AGGREGATION" ? "aggregate" : "evidence")
       const found =
         earlier.resultSummary === undefined
           ? ""
@@ -1525,7 +1591,7 @@ export class HuntController {
     const sourceKey = `${mapping.index}/${mapping.sourcetype ?? ""}`
     const tooMany = this.#tooLarge.get(sourceKey)
     const holds = this.#eventsIn(sourceKey, candidate.window)
-    if (timeline === undefined && unnarrowed && tooMany !== undefined && holds !== undefined && holds >= tooMany * TOO_LARGE_MARGIN) {
+    if (!system && unnarrowed && tooMany !== undefined && holds !== undefined && holds >= tooMany * TOO_LARGE_MARGIN) {
       this.#budget.refundSearch(stage === "AGGREGATION" ? "aggregate" : "evidence")
       const period = this.#activity.get(sourceKey)?.spanSeconds ?? 86_400
       const detail =
@@ -1537,6 +1603,35 @@ export class HuntController {
         execution: execution("refused", detail),
         fingerprint,
         hypothesisId: target.id,
+      }
+    }
+
+    // LOOK BEFORE A LONG SEARCH. The 100 latest events the filters match say
+    // whether there is anything to measure and whether the fields it groups by
+    // or measures are there at all, for the price of a short read.
+    if (!system && this.#fieldPreflight && stage === "AGGREGATION" && intent.aggregate?.kind !== "describe") {
+      const sampleKey = JSON.stringify([sourceKey, candidate.window, intent.entities ?? [], intent.terms ?? [], intent.exclude ?? []])
+      let sampled = this.#samples.get(sampleKey)
+      if (sampled === undefined) {
+        const into: DescribedField[] = []
+        const read = await this.#runSearch(action, stage, context, undefined, { into })
+        // A sample that did not complete says nothing: the search runs as it would have.
+        sampled = read.execution.status === "ok" ? into : null
+        this.#samples.set(sampleKey, sampled)
+        // What the latest events carry can be narrowed to next, without a group-by first:
+        // a method, a path, an event code the planner has not ranked yet.
+        if (sampled !== null) offerLeadingValues(sampled, new Set(Object.values(mapping.fieldMapping)), context.candidateEntities)
+      }
+      const problem = sampled === null ? undefined : preflightProblem(sampled, intent.requiredFields, mapping.concept, candidate.window)
+      if (problem !== undefined) {
+        this.#budget.refundSearch("aggregate")
+        return {
+          summary: action.objective,
+          outcomeLine: problem,
+          execution: execution("refused", problem),
+          fingerprint,
+          hypothesisId: target.id,
+        }
       }
     }
 
@@ -1661,6 +1756,56 @@ export class HuntController {
         throw new HuntCancelledError("the search was cancelled after the provider was called (§24)")
       }
 
+      // A clipped or unknown result is no reading: not "nothing there", not "never seen".
+      if ((baseline !== undefined || sample !== undefined) && "rows" in result && result.rows.length === 0 && !accountsForEmptyResult(result.meta.outcome, 0)) {
+        this.queryLedger.complete?.(recordId, {
+          executionStatus: "error",
+          failure: { category: "provider-error", recoverable: true, message: `the search returned no rows with outcome ${result.meta.outcome}` },
+        })
+        return { summary: action.objective, outcomeLine: `no reading (${result.meta.outcome})`, execution: execution("error", `no reading (${result.meta.outcome})`, [recordId]), fingerprint, hypothesisId: target.id }
+      }
+      if ((baseline !== undefined || sample !== undefined) && "rows" in result && result.meta.outcome === "partial") {
+        this.queryLedger.complete?.(recordId, {
+          executionStatus: "error",
+          failure: { category: "provider-error", recoverable: true, message: "the search returned a partial result" },
+        })
+        return { summary: action.objective, outcomeLine: "partial result: no reading", execution: execution("error", "partial result: no reading", [recordId]), fingerprint, hypothesisId: target.id }
+      }
+
+      if (baseline !== undefined && "rows" in result) {
+        const field = intent.groupBy[0] ?? ""
+        for (const row of result.rows) if ((Number(row["count"]) || 0) > 0) baseline.into.add(String(row[field] ?? ""))
+        this.queryLedger.complete?.(recordId, {
+          executionStatus: decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok",
+          ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
+          resultSummary: { totalEvents: result.rows.reduce((sum, row) => sum + (Number(row["count"]) || 0), 0), returnedRows: result.rows.length, elapsedMs: Date.now() - started },
+        })
+        return {
+          summary: action.objective,
+          outcomeLine: `${baseline.into.size} value(s) seen in the window before`,
+          execution: execution("ok", `baseline read ${result.rows.length} row(s)`, [recordId]),
+          fingerprint,
+          hypothesisId: target.id,
+        }
+      }
+
+      if (sample !== undefined && "rows" in result) {
+        const fields = describedFields(result.rows)
+        sample.into.push(...fields)
+        this.queryLedger.complete?.(recordId, {
+          executionStatus: decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok",
+          ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
+          resultSummary: { totalEvents: sampleSize(fields), returnedRows: result.rows.length, elapsedMs: Date.now() - started },
+        })
+        return {
+          summary: action.objective,
+          outcomeLine: `a sample of ${sampleSize(fields)} event(s) carrying ${fields.length} field(s)`,
+          execution: execution("ok", `sampled ${sampleSize(fields)} event(s)`, [recordId]),
+          fingerprint,
+          hypothesisId: target.id,
+        }
+      }
+
       if (timeline !== undefined && "rows" in result) {
         for (const row of result.rows) {
           const at = row["_time"]
@@ -1703,16 +1848,7 @@ export class HuntController {
           })),
         })
         // Each leading value can now be narrowed to or left out.
-        let added = 0
-        for (const entry of fields) {
-          if (!ownFieldNames.has(entry.field)) continue
-          for (const value of entry.top.slice(0, 3)) {
-            const id = `${entry.field}:${value.value}`
-            if (added >= MAX_DESCRIBED_ENTITIES || value.value === "" || value.value.length > MAX_SHOWN_VALUE || context.candidateEntities.has(id)) continue
-            context.candidateEntities.set(id, { id, field: entry.field, value: value.value, count: value.count })
-            added += 1
-          }
-        }
+        const added = offerLeadingValues(fields, ownFieldNames, context.candidateEntities)
         const events = fields.reduce((most, entry) => Math.max(most, entry.events), 0)
         this.queryLedger.complete?.(recordId, {
           executionStatus: decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok",
@@ -1743,7 +1879,7 @@ export class HuntController {
           : this.reducer.reduceEvidence(result, this.#queryBudget, context_)
 
       this.#lastReductionWarnings = reduced.warnings.map((warning) => warning.message)
-      if (timeline === undefined && action.questionIds !== undefined) this.#answers.set(recordId, action.questionIds)
+      if (!system && action.questionIds !== undefined) this.#answers.set(recordId, action.questionIds)
 
       // A value followed into this telemetry and found there is a measured
       // link between the two sources; followed and not found, the link was
@@ -1788,7 +1924,8 @@ export class HuntController {
         // The same shape `observationsFrom` reads: one field, ranked among its peers.
         if (intent.groupBy.length === 1 && !(intent.entities ?? []).some((entity) => entity.field === intent.groupBy[0])) {
           const kind = intent.aggregate?.kind
-          this.#measuredDimensions.add(kind === "distinct" ? "breadth" : kind === "max-length" ? "length" : "volume")
+          // A rare aggregate ranks from the bottom: it shows no volume outlier, and `#rarity` records what it did measure.
+          if (kind !== "rare") this.#measuredDimensions.add(kind === "distinct" ? "breadth" : kind === "max-length" ? "length" : "volume")
           if (kind === "profile") this.#measuredDimensions.add("breadth")
         }
         const rows = "rows" in result ? result.rows : []
@@ -1825,6 +1962,9 @@ export class HuntController {
               ...(entity.standing !== undefined ? { standing: entity.standing } : {}),
             })
           }
+        }
+        if (intent.aggregate?.kind === "rare" && action.type === "RUN_AGGREGATE_SEARCH" && "rows" in result) {
+          await this.#rarity(action, context, intent, reduced.queryId, result.rows, result.meta.outcome, candidate.window)
         }
 
         // A profile's other columns travel with the entity they belong to.
@@ -1912,7 +2052,7 @@ export class HuntController {
         failure: { category: "provider-error", recoverable: true, message },
       })
       // Out of time on an unnarrowed search: remember how much that window held.
-      if (timeline === undefined && unnarrowed && holds !== undefined && /did not complete|time[d]? ?out/i.test(message)) {
+      if (!system && unnarrowed && holds !== undefined && /did not complete|time[d]? ?out/i.test(message)) {
         this.#tooLarge.set(sourceKey, Math.min(holds, tooMany ?? Infinity))
       }
       // §2 (TH6C): a FAILED search is not an ABSENT environment. The failure is
@@ -1945,13 +2085,15 @@ export class HuntController {
     const index = context.hypotheses.findIndex((hypothesis) => hypothesis.id === action.hypothesisId)
     const target = context.hypotheses[index]
     if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
-    // A finding the planner proposes about one entity. Every number in it is
-    // read here, from the searches it cited; the planner contributed the
-    // entity, the ids and one sentence.
-    const entity = action.entityId === undefined ? undefined : context.candidateEntities.get(action.entityId)
+    // A finding per entity the planner names. Every number in it is read
+    // here, from the searches it cited; the planner contributed the entities,
+    // the ids and one sentence.
     const supporting = this.evidenceLedger.forHypothesis(target.id).filter((entry) => entry.stance === "supporting")
-    if (entity !== undefined) {
-      const cited = new Set(action.measurementIds ?? [])
+    this.#findings = []
+    for (const named of namedFindings(action)) {
+      const entity = context.candidateEntities.get(named.entityId)
+      if (entity === undefined) continue
+      const cited = new Set(named.measurementIds)
       const about = (queryId: string): boolean => {
         const intent = this.queryLedger.all().find((record) => record.id.includes(queryId))?.intent
         return (
@@ -1959,7 +2101,7 @@ export class HuntController {
           (intent?.terms ?? []).some((term) => term.origin === entity.field && term.value === entity.value)
         )
       }
-      this.#finding = {
+      this.#findings.push({
         entityId: entity.id,
         field: entity.field,
         value: entity.value,
@@ -1969,7 +2111,7 @@ export class HuntController {
         measurements: measurementsOf(entity, this.queryLedger.all(), this.surfaced).filter((measurement) =>
           cited.has(measurement.searchId),
         ),
-      }
+      })
     }
     // The hunt's status is what the evidence rules carry. `supported` proposed
     // without a supporting reading stays a proposal, and the status says so.
@@ -2262,8 +2404,86 @@ export class HuntController {
     if (touched.length > 0) await this.#knownBenign?.touch(touched).catch(() => undefined)
   }
 
-  #proposedFinding(): HuntFinding | undefined {
-    return this.#finding
+  #proposedFindings(): readonly HuntFinding[] {
+    return this.#findings
+  }
+
+  /**
+   * The rare values of a rare aggregate: of the lower half of its population,
+   * those with no event in the window just before, read by one search of the
+   * system's own. Without that window (before the estate's history) or when
+   * the search fails, no value is called rare: unknown stays unknown.
+   */
+  async #rarity(
+    action: Extract<HuntAction, { type: "RUN_AGGREGATE_SEARCH" }>,
+    context: ApplyContext,
+    intent: QueryIntent,
+    queryId: string,
+    rows: readonly Readonly<Record<string, string | number>>[],
+    outcome: string,
+    window: SearchWindow,
+  ): Promise<void> {
+    const field = intent.groupBy[0]
+    if (field === undefined) return
+    // The whole distribution is needed for a median: a result clipped at the row cap, or partial, has none.
+    if (outcome !== "complete" || rows.length >= this.#queryBudget.maxResultRows) return
+    const values = rows
+      .map((row) => ({ value: String(row[field] ?? ""), count: Number(row["count"]) || 0 }))
+      .filter((entry) => entry.value !== "" && entry.count > 0)
+    if (values.length === 0) return
+    const counts = values.map((entry) => entry.count).sort((left, right) => left - right)
+    const middle = counts.length >> 1
+    const median = counts.length % 2 === 1 ? counts[middle]! : (counts[middle - 1]! + counts[middle]!) / 2
+    const lower = values
+      .filter((entry) => entry.count <= median)
+      .sort((left, right) => left.count - right.count)
+      .slice(0, MAX_RARE_VALUES)
+      .map((entry) => ({ field, ...entry }))
+    if (lower.length === 0) return
+    // The rare values become entities: the window before is narrowed to them, and a finding may name them.
+    for (const entry of lower) {
+      const id = `${field}:${entry.value}`
+      if (!context.candidateEntities.has(id)) context.candidateEntities.set(id, { id, field, value: entry.value, count: entry.count })
+    }
+    const fromMs = Date.parse(window.earliest)
+    const widthSeconds = Math.round((Date.parse(window.latest) - fromMs) / 1000)
+    const estateEarliest = Date.parse(context.profile.estateWindow?.earliest ?? "")
+    const estateLatest = Date.parse(context.profile.estateWindow?.latest ?? window.latest)
+    if (!Number.isFinite(estateLatest) || (Number.isFinite(estateEarliest) && fromMs - widthSeconds * 1000 < estateEarliest)) return
+    const seen = new Set<string>()
+    const read = await this.#runSearch(
+      {
+        ...action,
+        reason: "system: were these values there in the window before",
+        objective: `the window before, for the rare values of ${field}`,
+        measure: "count",
+        candidateEntityIds: [...(action.candidateEntityIds ?? []), ...lower.map((entity) => `${entity.field}:${entity.value}`)],
+        desiredTimeRangeSeconds: widthSeconds,
+        windowEndOffsetSeconds: Math.round((estateLatest - fromMs) / 1000),
+      },
+      "AGGREGATION",
+      context,
+      undefined,
+      undefined,
+      { into: seen },
+    )
+    if (read.execution.status !== "ok") return
+    const within = populationFilter(intent)
+    for (const entity of lower) {
+      if (seen.has(entity.value)) continue
+      this.#observations.push({
+        dimension: "rarity",
+        field,
+        value: entity.value,
+        measure: entity.count,
+        // How many times rarer than the median value.
+        ratioToMedian: Math.round((median / entity.count) * 100) / 100,
+        population: counts.length,
+        queryId,
+        ...(within === "" ? {} : { within }),
+      })
+    }
+    this.#measuredDimensions.add("rarity")
   }
 
   /** How many events of a source a window holds, by its time profile; unknown without one. */
@@ -2285,17 +2505,21 @@ export class HuntController {
     })
   }
 
-  /** For a conclusion that names an entity: the searches that measured it, and whether its raw events were read. */
-  #measuredEntity(
-    entity: CandidateEntity | undefined,
+  /** For a conclusion that names entities: the searches that measured each, and which had their raw events read. */
+  #measuredEntities(
+    entities: readonly (CandidateEntity | undefined)[],
   ): Pick<StateValidationContext, "entityMeasurements" | "entitiesRead"> {
-    if (entity === undefined) return {}
-    const measurements = measurementsOf(entity, this.queryLedger.all(), this.surfaced)
+    const known = entities.filter((entity): entity is CandidateEntity => entity !== undefined)
+    if (known.length === 0) return {}
     const kinds = new Map(this.#searches().map((search) => [search.id, search.kind]))
-    return {
-      entityMeasurements: { [entity.id]: measurements.map((measurement) => measurement.searchId) },
-      entitiesRead: measurements.some((measurement) => kinds.get(measurement.searchId) === "evidence") ? [entity.id] : [],
+    const entityMeasurements: Record<string, string[]> = {}
+    const entitiesRead: string[] = []
+    for (const entity of known) {
+      const measurements = measurementsOf(entity, this.queryLedger.all(), this.surfaced)
+      entityMeasurements[entity.id] = measurements.map((measurement) => measurement.searchId)
+      if (measurements.some((measurement) => kinds.get(measurement.searchId) === "evidence")) entitiesRead.push(entity.id)
     }
+    return { entityMeasurements, entitiesRead }
   }
 
   /** The telemetry concept of the latest aggregate that surfaced one of these entities. */
@@ -2379,10 +2603,8 @@ export class HuntController {
       spanSeconds,
       estateLatestMs: Date.parse(context.profile.estateWindow?.latest ?? ""),
     })
-    for (let slice = 0; slice < slices; slice += 1) {
-      if (this.#signal.aborted) return
-      const offsetSeconds = slice * width
-      await this.#runSearch(
+    const readSlice = (slice: number): Promise<AppliedAction> =>
+      this.#runSearch(
         {
           type: "RUN_AGGREGATE_SEARCH",
           hypothesisId: target.id,
@@ -2391,12 +2613,46 @@ export class HuntController {
           concepts: [mapping.concept],
           desiredTimeRangeSeconds: width,
           groupBy: [],
-          ...(slice === 0 ? {} : { windowEndOffsetSeconds: offsetSeconds }),
+          ...(slice === 0 ? {} : { windowEndOffsetSeconds: slice * width }),
         },
         "AGGREGATION",
         context,
-        { spanSeconds, offsetSeconds, into: buckets },
+        { spanSeconds, offsetSeconds: slice * width, into: buckets },
       )
+    for (let slice = 0; slice < slices; slice += 1) {
+      if (this.#signal.aborted) return
+      const read = await readSlice(slice)
+      // NOTHING IN THE SUMMARIES IS NOT A QUIET SOURCE. A sourcetype renamed at
+      // search time is kept in the index summaries under its old name, so the
+      // profile reads zero for a source full of events. When the newest window
+      // reads nothing, one sample of the source's events says which name the
+      // summaries use, and that window is read again under it: one sample and
+      // one search more than the budgeted slices, once per source.
+      if (slice !== 0 || read.execution.status !== "ok" || buckets.some((bucket) => bucket.count > 0)) continue
+      const into: DescribedField[] = []
+      await this.#runSearch(
+        {
+          type: "RUN_AGGREGATE_SEARCH",
+          hypothesisId: target.id,
+          reason: "system: which name the index summaries know this telemetry by",
+          objective: `a sample of ${mapping.concept}`,
+          concepts: [mapping.concept],
+          desiredTimeRangeSeconds: width,
+          groupBy: [],
+        },
+        "AGGREGATION",
+        context,
+        undefined,
+        { into },
+      )
+      const names = (into.find((field) => field.field === INDEXED_SOURCETYPE_FIELD)?.top ?? [])
+        .map((value) => value.value)
+        .filter((name) => name !== "" && name !== mapping.sourcetype)
+      if (names.length === 0) continue
+      // shortcut: a sample of the latest events names the dominant indexed names; a rare one is missed and its days undercounted.
+      this.#indexedNames.set(key, names)
+      buckets.length = 0
+      await readSlice(0)
     }
   }
 
@@ -3230,6 +3486,71 @@ const MAX_EVIDENCE_FIELDS = 24
 const MAX_SHOWN_SOURCES = 6
 /** A window holding this share of a size that ran out of time is not tried. */
 const TOO_LARGE_MARGIN = 0.8
+/**
+ * Makes the leading values of described fields candidate entities, which the
+ * planner may then narrow to or leave out. Only fields this telemetry carries
+ * by name, and a bounded number. Returns how many were added.
+ */
+function offerLeadingValues(
+  fields: readonly DescribedField[],
+  ownFieldNames: ReadonlySet<string>,
+  candidates: Map<string, CandidateEntity>,
+): number {
+  let added = 0
+  for (const entry of fields) {
+    if (!ownFieldNames.has(entry.field) || entry.field === INDEXED_SOURCETYPE_FIELD) continue
+    for (const value of entry.top.slice(0, 3)) {
+      const id = `${entry.field}:${value.value}`
+      if (added >= MAX_DESCRIBED_ENTITIES || value.value === "" || value.value.length > MAX_SHOWN_VALUE || candidates.has(id)) continue
+      candidates.set(id, { id, field: entry.field, value: value.value, count: value.count })
+      added += 1
+    }
+  }
+  return added
+}
+
+/** How many of the rarest values a rare aggregate checks against the window before. */
+const MAX_RARE_VALUES = 20
+/** How many of the latest matching events a preflight reads. */
+const PREFLIGHT_SAMPLE = 100
+/** How many fields a refusal names, most common first. */
+const MAX_NAMED_SAMPLE_FIELDS = 12
+
+/** Events in a sample: every event carries the field the sample adds. */
+function sampleSize(fields: readonly DescribedField[]): number {
+  return fields.reduce((most, field) => Math.max(most, field.events), 0)
+}
+
+/**
+ * Why an aggregate is not worth running, read from a sample of the events its
+ * filters match; undefined when it is. A field missing from the sample may
+ * still sit in older events, so the refusal says how many events were read
+ * and what they carry, and the planner can narrow to the events it wants.
+ */
+function preflightProblem(
+  sample: readonly DescribedField[],
+  required: readonly string[],
+  concept: string,
+  window: { readonly earliest: string; readonly latest: string },
+): string | undefined {
+  const size = sampleSize(sample)
+  const span = `${window.earliest.slice(0, 16)} to ${window.latest.slice(0, 16)}`
+  if (size === 0) {
+    return `no event of ${concept} matches this search's filters from ${span}: there is nothing to measure there. Check the values it narrows to, or look in another window.`
+  }
+  const carried = new Set(sample.filter((field) => field.events > 0).map((field) => field.field))
+  const missing = [...new Set(required)].filter((field) => !carried.has(field))
+  if (missing.length === 0) return undefined
+  const named = sample
+    .filter((field) => field.events > 0 && field.field !== INDEXED_SOURCETYPE_FIELD && !PLATFORM_FIELDS.test(field.field))
+    .sort((left, right) => right.events - left.events || left.field.localeCompare(right.field))
+    .slice(0, MAX_NAMED_SAMPLE_FIELDS)
+    .map((field) => `${field.field} (${field.events})`)
+  return (
+    `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} in none of the ${size} latest event(s) this search matches (${span}). ` +
+    `They carry: ${named.join(", ") || "no field"}. Measure a field they carry, or narrow to the events that carry ${missing.length === 1 ? "it" : "them"}.`
+  )
+}
 
 /** The planner sees the newest few describe results; older ones stay in the summary. */
 const MAX_SHOWN_PROFILES = 3

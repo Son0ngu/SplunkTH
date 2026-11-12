@@ -1,0 +1,17 @@
+{
+  "id": "hunt-server-rare-outbound-destination",
+  "threat": {
+    "id": "hunt-server-rare-outbound-destination",
+    "kind": "threat-intelligence",
+    "title": "Server contacting an external destination it never contacted before",
+    "text": "Threat context:\nHypothesis: A compromised server may contact attacker infrastructure once, to fetch a tool or a file.\n\nHunt network or HTTP telemetry for the external destinations of internal servers, and look for destinations with very few connections that were not contacted in the period before.\n\nIdentify the server, the destination and what was transferred."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "23.22.63.114",
+      "poisonivy-is-coming-for-you-batman.jpeg",
+      "jumpingcrab.com"
+    ]
+  }
+}

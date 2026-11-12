@@ -118,13 +118,14 @@ function summaryBlock(span, label, badge, ...body) {
  * The finding the planner proposed about one entity, with the measurements
  * the code read from the searches it cited, and the analyst's answer.
  */
-function findingBlock(run, finding, onDecide) {
-  const decided = run.findingDecision !== undefined
+function findingBlock(run, finding, onDecide, position) {
+  const answer = findingDecisionOf(run, finding.entityId, position.of)
+  const decided = answer !== undefined
   const measurements = Array.isArray(finding.measurements) ? finding.measurements : []
   return summaryBlock(
     "full",
-    "Proposed finding",
-    decided ? pill(run.findingDecision, run.findingDecision === "confirmed" ? "supported" : "refuted") : pill("awaiting analyst", "open"),
+    position.of === 1 ? "Proposed finding" : `Proposed finding ${position.index} of ${position.of}`,
+    decided ? pill(answer.decision, answer.decision === "confirmed" ? "supported" : "refuted") : pill("awaiting analyst", "open"),
     h("h3", { class: "finding-entity code" }, finding.value ?? finding.entityId),
     facts([
       ["Field", finding.field],
@@ -151,14 +152,15 @@ function findingBlock(run, finding, onDecide) {
     ),
     decided
       ? facts([
-          ["Decision", run.findingDecision],
-          ["Decided by", run.findingDecidedBy],
-          ["Decided at", instantText(run.findingDecidedAt)],
-          ["Note", run.findingNote],
+          ["Decision", answer.decision],
+          ["Decided by", answer.decidedBy],
+          ["Decided at", instantText(answer.decidedAt)],
+          ["Note", answer.note],
         ])
       : h(
           "form",
           { class: "decision-form", onSubmit: onDecide },
+          h("input", { type: "hidden", name: "entityId", value: finding.entityId }),
           h("p", { class: "small muted" }, "Your answer is recorded beside the proposal. It does not change the hunt's verdict."),
           h("div", { class: "form-row" },
             h("div", { class: "field" }, h("label", {}, "Reviewer"), actorInput({ name: "reviewerId", required: true, placeholder: "SOC analyst name" })),
@@ -199,7 +201,7 @@ function huntSummary(run, onDecide, onCheckRoutine) {
     metricCard(
       "Searches",
       countText((searches.aggregate ?? 0) + (searches.evidence ?? 0)),
-      `${countText(searches.aggregate)} aggregate · ${countText(searches.evidence)} raw-event · ${countText(searches.timeProfile)} time-profile${(searches.failed ?? 0) > 0 ? ` · ${searches.failed} failed` : ""}${(searches.notRun ?? 0) > 0 ? ` · ${searches.notRun} not run` : ""}`,
+      `${countText(searches.aggregate)} aggregate · ${countText(searches.evidence)} raw-event · ${countText(searches.timeProfile)} time-profile${(searches.samples ?? 0) > 0 ? ` · ${searches.samples} sample` : ""}${(searches.baselines ?? 0) > 0 ? ` · ${searches.baselines} baseline` : ""}${(searches.failed ?? 0) > 0 ? ` · ${searches.failed} failed` : ""}${(searches.notRun ?? 0) > 0 ? ` · ${searches.notRun} not run` : ""}`,
       "Q",
     ),
     metricCard("Events counted", countText(stats.eventsCounted), `${countText(stats.rawEventsRead)} raw event(s) read`, "E", "blue"),
@@ -236,7 +238,23 @@ function huntSummary(run, onDecide, onCheckRoutine) {
             ]),
           ),
         ),
-    summary.finding === undefined ? null : findingBlock(run, summary.finding, onDecide),
+    findingsOf(summary).map((finding, index, all) => findingBlock(run, finding, onDecide, { index: index + 1, of: all.length })),
+    list(traced.suspects).length === 0
+      ? null
+      : summaryBlock(
+          "full",
+          "Measured suspects · outliers on what the brief claims, named or not",
+          pill(`${list(traced.suspects).filter((entry) => !entry.named).length} not named`, list(traced.suspects).some((entry) => !entry.named) ? "open" : "neutral"),
+          table(
+            ["Entity", "Stands out on", "Strongest ratio", "In a finding"],
+            list(traced.suspects).map((entry) => [
+              h("span", { class: "cell-wrap code" }, entry.entityId),
+              list(entry.dimensions).join(", "),
+              ratioText(entry.ratioToMedian),
+              entry.named ? pill("named", "info") : pill("not named", "open"),
+            ]),
+          ),
+        ),
     list(traced.routine).length === 0
       ? null
       : summaryBlock(
@@ -297,7 +315,9 @@ function huntSummary(run, onDecide, onCheckRoutine) {
           h(
             "span",
             { class: "cell-wrap" },
-            entry.linkedTo === undefined
+            entry.dimension === "rarity"
+              ? `rarity: ${ratioText(entry.ratioToMedian)} rarer than the median of ${countText(entry.population)} values, absent from the window before${entry.within === undefined ? "" : ` within ${entry.within}`}`
+              : entry.linkedTo === undefined
               ? `${entry.dimension}${entry.measuredField === undefined ? "" : ` (distinct ${entry.measuredField})`}: ${ratioText(entry.ratioToMedian)} the median across ${countText(entry.population)} entities${entry.within === undefined ? "" : ` within ${entry.within}`}`
               : `linkage: also present in ${entry.linkedTo} (${countText(entry.events)} event(s))`,
           ),
@@ -406,6 +426,7 @@ function runTable(headers, entries, cellsOf, empty = "Nothing to show.") {
           expectedRevision: run.revision,
           reviewerId: text(values.reviewerId),
           decision,
+          ...(text(values.entityId) === "" ? {} : { entityId: text(values.entityId) }),
           ...(text(values.note) === "" ? {} : { note: text(values.note) }),
         })
         remember("splunkth.operator", text(values.reviewerId))
@@ -463,6 +484,19 @@ async function checkRoutine(run, entityId, button, refresh) {
 /** Outbound and revoked want attention; a label or a proposal is information. */
 function routineTone(verdict) {
   return verdict === "outbound" || verdict === "changed" || verdict === "overruled" ? "open" : verdict === "routine" || verdict === "known-benign" ? "info" : "neutral"
+}
+
+/** The findings of a summary, whether written before or after findings were a list. */
+function findingsOf(summary) {
+  return Array.isArray(summary.findings) ? summary.findings : summary.finding === undefined ? [] : [summary.finding]
+}
+
+/** The answer recorded for one finding; an older run kept one answer for its only finding. */
+function findingDecisionOf(run, entityId, count) {
+  const recorded = run.findingDecisions?.[entityId]
+  if (recorded !== undefined) return recorded
+  if (run.findingDecision === undefined || count !== 1) return undefined
+  return { decision: run.findingDecision, decidedBy: run.findingDecidedBy, decidedAt: run.findingDecidedAt, note: run.findingNote }
 }
 
 const ROUTINE_LABEL = {
@@ -873,6 +907,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
       inconclusive ? events.length : 0,
       run.summary !== undefined,
       run.findingDecision,
+      run.findingDecisions ?? {},
       run.summary?.traced?.routine ?? [],
     ])
     if (signature !== shown.signature) {
@@ -1080,6 +1115,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         expectedRevision: run.revision,
         reviewerId: text(values.reviewerId),
         decision,
+        ...(text(values.entityId) === "" ? {} : { entityId: text(values.entityId) }),
         ...(text(values.note) === "" ? {} : { note: text(values.note) }),
       })
       remember("splunkth.operator", text(values.reviewerId))
