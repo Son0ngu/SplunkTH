@@ -19,7 +19,7 @@ Copy `.env.example` to `.env`. `.env` is git-ignored.
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `DEEPSEEK_API_KEY` | yes | Key for the planner model |
+| `DEEPSEEK_API_KEY` | one model is required | Key for a DeepSeek planner |
 | `DEEPSEEK_MODEL` | no | Model id; adapter default otherwise |
 | `DEEPSEEK_BASE_URL` | no | OpenAI-compatible base URL |
 | `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` | no | Any OpenAI-compatible server (vLLM, llama.cpp, Ollama, a hosted API). Each takes precedence over its `DEEPSEEK_*` counterpart; a base URL without a key is a local server. Setting the URL or the key makes the console use provider `openai-compatible` |
@@ -53,6 +53,15 @@ the rail opens Profile, Appearance, System status and Sign out. The
 profile screen shows the effective roles/capabilities and changes the password;
 changing it revokes every other session belonging to that user.
 
+An account holding `admin.platform` (the built-in role `admin`) sees **Access**
+under Administration. There it creates accounts, gives them roles, disables
+them or sets a new password, and defines roles: a role is a label and a set of
+capabilities chosen from the catalog, grouped by area (hunting, data,
+monitoring, response, intelligence, administration). The permissions matrix
+shows what every role grants. Built-in roles are read-only; an added role can
+be changed, and deleted once nobody holds it. A change that would leave no
+active account able to manage access is refused.
+
 Create or reset a local user from a terminal. The password prompt does not put
 the password in the process arguments, shell history or database in plaintext:
 
@@ -62,14 +71,24 @@ npm run user:create -- analyst "SOC Analyst" "analyst-t2"
 
 | Screen | Use it to |
 |---|---|
-| **Overview** | See readiness, run counts, the review queue, seven-day activity and recent runs |
-| **Agent hunts** | Submit a threat brief, watch the live trace, cancel a run, hand a run to the program, export a run as `.txt`, `.json` or `.xlsx` |
+| **Overview** | See readiness, run counts, the review queue, seven-day activity and recent runs; click a run to open its summary in place |
+| **Agent hunts** | Submit a threat brief, watch the live trace and graph, cancel a run, decide a proposed finding, hand a run to the program, export a run as `.txt`, `.json` or `.xlsx`; click a past run to open its summary in place |
 | **Decision queue** | Approve, scope-approve, send back or deny a plan or an exact guarded query |
 | **Proposals** | Read a detection proposal's rule, validation and backtest; record a review |
 | **Program** | Read executions, candidates, the gap register and the report; record a program hunt |
 | **Data plane** | Discover live indexes and sourcetypes; find which sourcetypes carry a field |
 | **Baseline** | Run one bounded behavioural profile and read its outliers |
 | **System status** | Check evidence, model and knowledge readiness and the active limits |
+| **Known benign** | Routines proposed by checks an analyst ordered; approve (a label in hunts for 30 days) or revoke an entry (`soc.manage`) |
+| **Access** | Accounts, roles and the permissions matrix (needs `admin.platform`) |
+| **Profile** | Your identity, roles, capabilities and password |
+
+The hunt graph has three views: **This hunt**, **Selected** (several hunts
+compared) and **All hunts**. In the last two, **Entities** sets how many
+entities are drawn (All, or Top 40 to Top 1000, remembered in the browser);
+the most important are kept: drilled into, then outliers, then the most
+active. A run's execution receipts are folded; the fold's title says how many
+need SOC review.
 
 ### The hunt summary
 
@@ -115,8 +134,8 @@ analyst's decision) and `Measurements`; the record carries the whole `summary`
 and a `findingDecision`.
 
 The content is read from the stored run, its events and the hunt graph; nothing
-is searched again. The graph shows at most 120 entities, and the export says
-how many it left out. Every text cell of the workbook is stored as text, so a
+is searched again. The export uses the hunt's graph at its default size (120
+entities, most important first) and says how many it left out. Every text cell of the workbook is stored as text, so a
 value that came from telemetry and starts with `=`, `+`, `-` or `@` opens as
 text and is never evaluated as a formula. The export holds entity values and
 trace lines, so treat the file like the data it came from.
@@ -290,6 +309,29 @@ change to the code: the agent reads the field names and chooses.
   "subsequently", "correlate", "chain") claims linkage, and is supported only
   when one entity's value was found in a second source and its events there
   were read.
+
+**Routine behaviour.** The hunt does not check routine by itself: a hunt that
+surfaces a hundred entities would read millions of events. The analyst orders
+the check for the entity worth it, with **Check** in the summary's *Entities
+that stood out* table. The check reads that entity's events per day in the
+source where it stood out: three days back first, then a week, then up to a
+month, stopping at the first day it was absent (a day the whole source was
+silent does not count against it). Each step is at most a week, guarded like
+any search. Present on every day of at least a week (a month when the history
+holds one), and the hunted period no more than ten times its usual day: the
+check then reads once more what the entity's events carry in the hunted
+period. An address outside the estate among them (`daily, talks outside`) is
+how a persistent implant beacons, and such an entity is never proposed. A clean
+daily routine is **proposed** as known benign; nothing changes until an analyst
+approves it. An address outside the estate is never judged or proposed: it is
+not fixed to one party. The result appears in the summary's **Routine
+behaviour** table and in the export; the verdict is not changed.
+
+With a database, proposals wait on the **Known benign** page. An approved entry
+is in force for 30 days, and hunts show it as a **label**: the planner is told,
+and the summary says so, but the entity is still ranked, analysed and may be
+named in a finding, because an approved host can still be compromised. A
+revoked entry is marked as revoked in later hunts.
 
 **The hunt plan.** Before the first search the agent restates the brief as
 questions, one per thing the brief asks to find, measure or determine. Every
@@ -474,10 +516,11 @@ JSON, capped at 1 MiB.
 | `GET /api/hunts` | Run history, and `maxApprovalMode` |
 | `POST /api/hunts` | Start a hunt; returns `202` and a `runId`. Optional `approvalMode`: `manual`, `plan` or `auto` |
 | `POST /api/hunts/:runId/mode` | Change the approval mode: `{ mode, operatorId }` |
-| `GET /api/hunts/:runId/graph?version=v` | The run as a graph; `{ unchanged: true }` when the caller holds this version |
+| `GET /api/hunts/:runId/graph?version=v&entities=N\|all` | The run as a graph; `{ unchanged: true }` when the caller holds this version. `entities` caps the entities drawn, most important first (drilled into, then how far they stand out, then activity); default 120 |
 | `GET /api/hunts/:runId/graph/related` | Other hunts that met this hunt's nodes (`nodes`), and the related hunts with their distance (`runs`). `503` with the reason when the database cannot be used |
-| `GET /api/graph?version=v` | All hunts as one graph, same shape and same `unchanged` answer. `503` like the route above |
+| `GET /api/graph?version=v&entities=N\|all` | All hunts as one graph, same shape and same `unchanged` answer. `entities` caps the entities drawn, most important first (strongest reading, then hunts that met it, then searches); default all. `503` like the route above |
 | `GET /api/hunts/:runId` | One run's state, with `summary` once the hunt has written it and the `finding*` decision fields once an analyst has answered |
+| `POST /api/hunts/:runId/routine` | Check one entity of a finished hunt for a daily routine: `{ entityId }` (the signed-in user, or `operatorId`, default `local-soc`). Returns `{ check, searches }` and puts the check on the run's summary; `404` for an entity the hunt did not surface, `409` for an unfinished hunt or a run whose entities predate the check |
 | `POST /api/hunts/:runId/finding` | Record the analyst's answer to the proposed finding: `{ expectedRevision, reviewerId, decision: "confirmed" \| "rejected", note? }`. Once only; `409` for a stale revision, an unfinished hunt, no finding, or a finding already decided. The verdict is not changed |
 | `GET /api/hunts/:runId/events?after=n` | Sequenced event stream |
 | `GET /api/hunts/:runId/export?format=txt\|json\|xlsx` | The run as a file (`Content-Disposition: attachment`): a readable report, a structured record, or a workbook with the sheets Summary, Trace, Queries, Findings and Entities. `400` for another format, `404` for an unknown run |
@@ -496,6 +539,17 @@ JSON, capped at 1 MiB.
 | `POST /api/baselines` | Run a baseline profile |
 | `GET /api/data/all` | Indexes and sourcetypes |
 | `GET /api/data/collect?field=…` | Where a field appears |
+
+| `POST /api/auth/login`, `GET /api/auth/session`, `POST /api/auth/logout`, `POST /api/auth/password` | Sign in, restore the session (and its CSRF value), sign out, change your password |
+| `GET /api/me` | The acting account, its roles and capabilities |
+| `GET`, `POST /api/admin/users`; `POST /api/admin/users/:id` | List, create and change accounts (`admin.platform`) |
+| `GET`, `POST /api/admin/roles`; `POST /api/admin/roles/:id/delete` | List, create or change, and delete roles (`admin.platform`) |
+| `GET /api/known-benign` | Known benign entries, expired ones included (`hunt.read`); `503` without a database |
+| `POST /api/known-benign/:id/approve`, `…/revoke` | An analyst's answer to an entry, with an optional `note` (`soc.manage`) |
+
+With `SPLUNKTH_AUTH=local`, every route but sign-in needs a session cookie, a
+mutation also needs the `x-splunkth-csrf` header, and each route checks one
+capability; the full contract is in [spec/API.md](spec/API.md).
 
 Mutations carry `expectedRevision` and an `idempotencyKey`. A `409` means the
 run changed; refetch before deciding again.
@@ -594,6 +648,7 @@ once it holds more than the derived index.
 | `npm test` | Deterministic test suite, offline. Tests that need PostgreSQL are reported as skipped |
 | `npm run test:db` | The same suite with `.env` loaded, so the PostgreSQL tests run against `SPLUNKTH_TEST_DATABASE_URL` |
 | `npm run typecheck` (alias `build`) | TypeScript check |
+| `npm run eval -- <dir> [--repeat N] [--only ID,ID]` | Run scenarios with known answers against the live model and Splunk; prints pass and right-entity rates and keeps each run's trace under `.splunkth/eval/` |
 | `npm run live:splunk` | MCP adapter smoke test against a real estate |
 | `npm run live:deepseek` | Model provider smoke test |
 | `npm run test:live:model` | Live model planner over test doubles |
@@ -613,6 +668,9 @@ once it holds more than the derived index.
 | Graph says `unavailable … connection was lost: connect ECONNREFUSED` | PostgreSQL is not running: `podman start splunkth-postgres`. The view returns by itself |
 | `password authentication failed` or `does not speak (code …)` | Wrong password in the URL, or the server's `pg_hba.conf` asks for a method other than `scram-sha-256` |
 | Server stops with `sslmode must be…` or `needs sslmode=verify-full` | The database URL asks for plaintext or unverified TLS to a host that is not loopback |
+| A new page answers `unknown API route` | The console process is older than the code. Restart `npm run frontend`; F5 alone reloads only the page |
+| Sign-in says `Invalid username or password` for a new account | Accounts are created through **Access** or `npm run user:create`; five failures lock an account for 15 minutes |
+| `this would leave no active account that can manage access` | The change would remove the last active holder of `admin.platform`; give another account a role that has it first |
 | `time-range-insane` | The planner asked for more than 7 days in one search |
 | Verdict `insufficient-environment` | No sourcetype carries the needed concept. Add a knowledge pack or collect the telemetry |
 | `inconclusive` with searches left | The planner concluded early; rerun, or add SOC context and replan |

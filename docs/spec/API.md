@@ -76,6 +76,31 @@ a route changes this file in the same task.
 | `POST /api/auth/logout` | signed in | Revoke the current session |
 | `POST /api/auth/password` | signed in | Change the current user's password and revoke their other sessions |
 
+Accounts and roles (local authentication only; otherwise `409`). Refusals are
+`400` (bad input), `404` (no such account or role) or `409` (duplicate
+username, built-in role, role still held, or a change that would leave no
+active account holding `admin.platform`).
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/admin/users` | `admin.platform` | `{ users, roles, capabilities }`: accounts, roles with their holder counts, and the capability catalog with an area and a label for each |
+| `POST /api/admin/users` | `admin.platform` | Create an account: `{ username, displayName, password, roles }` → `201` |
+| `POST /api/admin/users/:userId` | `admin.platform` | Change `displayName`, `roles`, `state` (`active` or `disabled`) or `password`; disabling or setting the password revokes the account's sessions |
+| `GET /api/admin/roles` | `admin.platform` | `{ roles, capabilities }` |
+| `POST /api/admin/roles` | `admin.platform` | Create or replace an added role: `{ id, label, description?, capabilities }` |
+| `POST /api/admin/roles/:roleId/delete` | `admin.platform` | Delete an added role nobody holds |
+
+Known benign (routine behaviour measured on an analyst's order; the check itself is `POST /api/hunts/:runId/routine`, `hunt.start`):
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/known-benign` | `hunt.read` | Every entry, expired ones included; `503` without a database |
+| `POST /api/known-benign/:id/approve` | `soc.manage` | Keep an entry; optional `note` |
+| `POST /api/known-benign/:id/revoke` | `soc.manage` | Hunts no longer set the entity aside while the entry is in force; optional `note` |
+
+A change to an account's roles or to a role's capabilities applies on the
+account's next request: grants are read with the session, not stored in it.
+
 | Method and path | Capability | Purpose |
 |---|---|---|
 | `GET /api/me` | none | The acting principal |

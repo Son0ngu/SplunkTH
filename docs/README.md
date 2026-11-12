@@ -1,20 +1,22 @@
 # Documentation index
 
-Start with the three current documents. The rest are detailed design records
-written while each subsystem was built; they explain why a decision was made
-and may describe an earlier state of the code.
+Start with the current documents. The rest are design records written while
+each subsystem was built; they explain why a decision was made and may describe
+an earlier state of the code. Where a record and a current document disagree,
+the current document and the code are right.
 
 ## Current
 
 | Document | Contents |
 |---|---|
 | [USAGE.md](USAGE.md) | Every feature and how to use it |
-| [DESIGN.md](DESIGN.md) | Architecture, hunt loop, trust boundaries, UI design |
-| [ROADMAP.md](ROADMAP.md) | Known limits and next steps |
+| [DESIGN.md](DESIGN.md) | Architecture, hunt loop, verdict and finding, trust boundaries, accounts, data, interface |
+| [ROADMAP.md](ROADMAP.md) | Measured state, known limits, next steps |
 | [HUONG-PHAT-TRIEN.md](HUONG-PHAT-TRIEN.md) | Long-term platform plan (Vietnamese): threat intelligence, SOC Tier 1/2 monitoring, on-prem AI, access control, ChatOps; architecture and diagrams |
 | [spec/README.md](spec/README.md) | Implementation spec: 38 task cards with signatures, REST contract, PostgreSQL schema and test lists; [spec/HUONG-DAN.md](spec/HUONG-DAN.md) is the owner's guide (Vietnamese) |
 | [diagrams/](diagrams/) | Rendered architecture diagrams (PNG, SVG, editable HTML) |
-| [FRONTEND.md](FRONTEND.md) | UI contract |
+| [FRONTEND.md](FRONTEND.md) | Console contract |
+| [../eval/scenarios/README.md](../eval/scenarios/README.md) | Evaluation scenarios and how they are scored |
 | [MVP.md](MVP.md) | Acceptance criteria |
 
 ## Threat hunting records

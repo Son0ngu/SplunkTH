@@ -58,7 +58,7 @@ import { runDataAll, runDataCollect } from "./data-collect.ts"
 import { redactSecrets } from "../util/redact.ts"
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version
 import { capMode, parseApprovalMode, parseMaxApprovalMode } from "../threat-hunting/runtime/approval-mode.ts"
-import { buildHuntGraph, versionOf, type HuntGraph } from "../threat-hunting/runtime/hunt-graph.ts"
+import { MAX_GRAPH_ENTITIES, buildHuntGraph, entityLimitFrom, versionOf, type HuntGraph } from "../threat-hunting/runtime/hunt-graph.ts"
 import { HUNT_EXPORT_FORMATS, exportHunt, isHuntExportFormat } from "../export/hunt-export.ts"
 import { HuntGraphIndex, indexedRun } from "../threat-hunting/runtime/hunt-graph-index.ts"
 import { openStore, type Store } from "../storage/database.ts"
@@ -81,6 +81,12 @@ import { JsonFileHuntProgramStore } from "../threat-hunting/program/store.ts"
 import { authorize, capabilitiesOf, LOCAL_OPERATOR, type Principal } from "../access/principal.ts"
 import { policyFor } from "../access/http-policy.ts"
 import { ConsoleUserStore } from "../access/user-store.ts"
+import { AccessError, ConsoleRoleStore } from "../access/role-store.ts"
+import { KnownBenignDecisionError, PostgresKnownBenignStore } from "../threat-hunting/runtime/known-benign-store.ts"
+import { RoutineChecker } from "../threat-hunting/runtime/routine-checker.ts"
+import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../threat-hunting/hunt-orchestrator.ts"
+import type { KnownBenignRegistry } from "../threat-hunting/analysis/recurrence.ts"
+import { CAPABILITIES, CAPABILITY_INFO } from "../access/roles.ts"
 
 export interface FrontendDependencies {
   readonly splunk?: SplunkProvider
@@ -185,6 +191,21 @@ export async function startFrontendServer(
   const consoleUsers = authMode === "local"
     ? new ConsoleUserStore(await (graphStore ??= openStore(databaseUrl)), { now: clock })
     : undefined
+  const consoleRoles = authMode === "local" ? new ConsoleRoleStore(await graphStore!, { now: clock }) : undefined
+  // The store, opened on first use; a failed open is forgotten so the next use tries again.
+  const openedStore = async (): Promise<Store> => {
+    if (databaseUrl === "") throw new Error("no database is configured: set SPLUNKTH_DATABASE_URL")
+    const opening = (graphStore ??= openStore(databaseUrl))
+    try {
+      return await opening
+    } catch (error) {
+      if (graphStore === opening) graphStore = undefined
+      throw error
+    }
+  }
+  // Routine behaviour a hunt measured, kept for the next hunts. Without a database, hunts still check, for themselves.
+  const knownBenign = databaseUrl === "" ? undefined : new PostgresKnownBenignStore(openedStore, { now: clock })
+  await consoleRoles?.ensureBuiltIns()
   const huntJobs = new HuntJobService({
     rootDirectory: stateRoot,
     workingDirectory: options.projectRoot,
@@ -216,6 +237,7 @@ export async function startFrontendServer(
               env,
               signal,
               actionExecutor,
+              knownBenign,
               ({ outcome, controller, startedAt, finishedAt }) => {
                 programExecution = executionFromOutcome(outcome, controller, {
                   huntId: run.runId,
@@ -364,6 +386,50 @@ export async function startFrontendServer(
 
     if (method === "GET" && path === "/api/status") {
       sendJson(res, 200, { ok: true, data: await statusData(env, token, dependencies) })
+      return
+    }
+
+    if (method === "GET" && path === "/api/known-benign") {
+      if (knownBenign === undefined) {
+        sendJson(res, 503, { ok: false, error: "known benign entries are kept in the database: set SPLUNKTH_DATABASE_URL" })
+        return
+      }
+      sendJson(res, 200, { ok: true, data: (await knownBenign.list()) as unknown as Json })
+      return
+    }
+    const knownDecision = /^\/api\/known-benign\/([^/]+)\/(approve|revoke)$/.exec(path)
+    if (method === "POST" && knownDecision !== null) {
+      if (knownBenign === undefined) {
+        sendJson(res, 503, { ok: false, error: "known benign entries are kept in the database: set SPLUNKTH_DATABASE_URL" })
+        return
+      }
+      const body = await readJson(req)
+      const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
+      try {
+        const entry = await knownBenign.decide(decodeURIComponent(knownDecision[1] ?? ""), {
+          decision: knownDecision[2] === "approve" ? "approved" : "revoked",
+          by: principal.id,
+          ...(note === undefined ? {} : { note }),
+        })
+        sendJson(res, 200, { ok: true, data: entry as unknown as Json })
+      } catch (error) {
+        if (!(error instanceof KnownBenignDecisionError)) throw error
+        sendJson(res, error.status, { ok: false, error: error.message })
+      }
+      return
+    }
+
+    if (path.startsWith("/api/admin/")) {
+      if (consoleUsers === undefined || consoleRoles === undefined) {
+        sendJson(res, 409, { ok: false, error: "accounts are managed only with local authentication (SPLUNKTH_AUTH=local)" })
+        return
+      }
+      try {
+        await routeAdmin(req, res, method, path, consoleUsers, consoleRoles)
+      } catch (error) {
+        if (!(error instanceof AccessError)) throw error
+        sendJson(res, error.status, { ok: false, error: error.message })
+      }
       return
     }
 
@@ -733,9 +799,14 @@ export async function startFrontendServer(
     }
 
     if (method === "GET" && path === "/api/graph") {
+      const entityLimit = entityLimitFrom(url.searchParams.get("entities"), Number.POSITIVE_INFINITY)
+      if (entityLimit === undefined) {
+        sendJson(res, 400, { ok: false, error: "entities must be a whole number from 1 or \"all\"" })
+        return
+      }
       const index = await crossHuntIndex(res)
       if (index === undefined) return
-      const graph = await index.overview()
+      const graph = await index.overview(undefined, entityLimit)
       sendJson(res, 200, {
         ok: true,
         data:
@@ -767,8 +838,14 @@ export async function startFrontendServer(
         sendJson(res, 404, { ok: false, error: "no such hunt run" })
         return
       }
+      const entityLimit = entityLimitFrom(url.searchParams.get("entities"), MAX_GRAPH_ENTITIES)
+      if (entityLimit === undefined) {
+        sendJson(res, 400, { ok: false, error: "entities must be a whole number from 1 or \"all\"" })
+        return
+      }
       const events = huntJobs.events.list(runId)
-      const version = versionOf(run, events)
+      // The limit is part of what the caller holds: another limit is another graph.
+      const version = `${versionOf(run, events)}${entityLimit === MAX_GRAPH_ENTITIES ? "" : `:${Number.isFinite(entityLimit) ? entityLimit : "all"}`}`
       // A poller that already holds this version gets a few bytes back, and the
       // graph is not rebuilt.
       if (url.searchParams.get("version") === version) {
@@ -777,7 +854,7 @@ export async function startFrontendServer(
       }
       sendJson(res, 200, {
         ok: true,
-        data: buildHuntGraph(run, events, huntJobs.approvals.forRun(runId)),
+        data: { ...buildHuntGraph(run, events, huntJobs.approvals.forRun(runId), { entityLimit }), version },
       })
       return
     }
@@ -869,6 +946,61 @@ export async function startFrontendServer(
         }
         throw error
       }
+      return
+    }
+
+    // A routine check the analyst orders for one entity the hunt surfaced. The
+    // hunt itself checks none: a hundred entities would read millions of events.
+    const huntRoutine = /^\/api\/hunts\/([^/]+)\/routine$/.exec(path)
+    if (method === "POST" && huntRoutine !== null) {
+      const body = await readJson(req)
+      const runId = decodeURIComponent(huntRoutine[1] ?? "")
+      // Like starting a hunt, a check reads Splunk and decides nothing.
+      const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode, "local-soc")
+      const entityId = requiredString(body["entityId"], "entityId")
+      const run = huntJobs.runs.get(runId)
+      if (run === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      if (run.completedAt === undefined) {
+        sendJson(res, 409, { ok: false, error: "the hunt has not finished" })
+        return
+      }
+      const entity = summaryOf(huntJobs.events.list(runId))?.traced.entities.find((candidate) => candidate.entityId === entityId)
+      const separator = entityId.indexOf(":")
+      if (entity === undefined || separator <= 0) {
+        sendJson(res, 404, { ok: false, error: "the hunt did not surface this entity" })
+        return
+      }
+      if (entity.source === undefined || entity.window === undefined) {
+        sendJson(res, 409, { ok: false, error: "this run predates routine checks: its entities do not record the source they were seen in" })
+        return
+      }
+      let splunk: SplunkProvider
+      try {
+        splunk = dependencies?.splunk ?? evidencePlane(env).splunk
+      } catch (error) {
+        sendJson(res, 503, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      const slash = entity.source.indexOf("/")
+      const sourcetype = entity.source.slice(slash + 1)
+      const result = await new RoutineChecker({
+        provider: splunk,
+        budget: DEFAULT_QUERY_BUDGET,
+        now,
+        ...(knownBenign === undefined ? {} : { registry: knownBenign }),
+      }).check({
+        runId,
+        field: entityId.slice(0, separator),
+        value: entityId.slice(separator + 1),
+        index: entity.source.slice(0, slash),
+        ...(sourcetype === "" ? {} : { sourcetype }),
+        period: entity.window,
+      })
+      huntJobs.recordRoutineCheck({ runId, operatorId, check: result.check, searches: result.searches.length })
+      sendJson(res, 200, { ok: true, data: result as unknown as Json })
       return
     }
 
@@ -1112,6 +1244,59 @@ function clearSessionCookie(res: ServerResponse): void {
   res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`)
 }
 
+/** Accounts and roles. The caller has already checked `admin.platform`. */
+async function routeAdmin(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  path: string,
+  users: ConsoleUserStore,
+  roles: ConsoleRoleStore,
+): Promise<void> {
+  const catalog = (): Json => ({
+    capabilities: CAPABILITIES.map((id) => ({ id, ...CAPABILITY_INFO[id] })),
+  })
+  if (method === "GET" && path === "/api/admin/users") {
+    sendJson(res, 200, { ok: true, data: { users: (await users.list()) as unknown as Json, roles: (await roles.list()) as unknown as Json, ...(catalog() as object) } })
+    return
+  }
+  if (method === "POST" && path === "/api/admin/users") {
+    const body = await readJson(req)
+    const user = await users.create({ username: body["username"], displayName: body["displayName"], password: body["password"], roles: body["roles"] })
+    sendJson(res, 201, { ok: true, data: user as unknown as Json })
+    return
+  }
+  const userPath = /^\/api\/admin\/users\/([^/]+)$/.exec(path)
+  if (method === "POST" && userPath !== null) {
+    const body = await readJson(req)
+    const user = await users.update(decodeURIComponent(userPath[1] ?? ""), {
+      ...(body["displayName"] === undefined ? {} : { displayName: body["displayName"] }),
+      ...(body["roles"] === undefined ? {} : { roles: body["roles"] }),
+      ...(body["state"] === undefined ? {} : { state: body["state"] }),
+      ...(body["password"] === undefined ? {} : { password: body["password"] }),
+    })
+    sendJson(res, 200, { ok: true, data: user as unknown as Json })
+    return
+  }
+  if (method === "GET" && path === "/api/admin/roles") {
+    sendJson(res, 200, { ok: true, data: { roles: (await roles.list()) as unknown as Json, ...(catalog() as object) } })
+    return
+  }
+  if (method === "POST" && path === "/api/admin/roles") {
+    const body = await readJson(req)
+    const role = await roles.save({ id: body["id"], label: body["label"], description: body["description"], capabilities: body["capabilities"] })
+    sendJson(res, 200, { ok: true, data: role as unknown as Json })
+    return
+  }
+  const deletePath = /^\/api\/admin\/roles\/([^/]+)\/delete$/.exec(path)
+  if (method === "POST" && deletePath !== null) {
+    await roles.remove(decodeURIComponent(deletePath[1] ?? ""))
+    sendJson(res, 200, { ok: true, data: { deleted: decodeURIComponent(deletePath[1] ?? "") } })
+    return
+  }
+  sendJson(res, 404, { ok: false, error: "no such route" })
+}
+
 function sessionPayload(
   principal: Principal,
   username: string,
@@ -1202,6 +1387,7 @@ function huntDependencies(
   env: Readonly<Record<string, string | undefined>>,
   signal: AbortSignal,
   actionExecutor: ThreatHuntActionBoundary,
+  knownBenign: KnownBenignRegistry | undefined,
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>,
 ): {
   splunk?: SplunkProvider
@@ -1210,6 +1396,7 @@ function huntDependencies(
   signal: AbortSignal
   now: () => Date
   actionExecutor: ThreatHuntActionBoundary
+  knownBenign?: KnownBenignRegistry
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>
 } {
   return {
@@ -1219,6 +1406,7 @@ function huntDependencies(
     signal,
     now: dependencies?.now ?? now,
     actionExecutor,
+    ...(knownBenign === undefined ? {} : { knownBenign }),
     onOutcome,
   }
 }

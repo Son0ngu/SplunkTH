@@ -1,10 +1,12 @@
 import { can, get, loadSession, login, logout } from "./api.js"
 import { h, loadingState, errorState, replaceContent, toast } from "./ui.js"
 import {
+  access,
   baseline,
   data,
   decisions,
   hunts,
+  knownBenign,
   notFound,
   overview,
   program,
@@ -22,8 +24,10 @@ const ROUTES = [
   { route: "program", title: "Program", href: "#/program", view: program, capability: "hunt.read" },
   { route: "data", title: "Data", href: "#/data", view: data, capability: "data.read" },
   { route: "baseline", title: "Baseline", href: "#/baseline", view: baseline, capability: "hunt.start" },
+  { route: "known-benign", title: "Known benign", href: "#/known-benign", view: knownBenign, capability: "hunt.read" },
   { route: "status", title: "Status", href: "#/status", view: status },
   { route: "profile", title: "Profile", href: "#/profile", view: profile },
+  { route: "access", title: "Access", href: "#/access", view: access, capability: "admin.platform" },
 ]
 
 const shell = document.getElementById("app-shell")

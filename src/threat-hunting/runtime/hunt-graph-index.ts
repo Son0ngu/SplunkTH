@@ -17,7 +17,6 @@ import { createHash } from "node:crypto"
 import type { SqlRow, Store } from "../../storage/database.ts"
 import { textArray } from "../../storage/postgres.ts"
 import {
-  MAX_GRAPH_ENTITIES,
   verdictWord,
   type HuntGraph,
   type HuntGraphEdge,
@@ -267,7 +266,12 @@ export class HuntGraphIndex {
    * and the entities that matter across hunts (met by two hunts, or drilled
    * into or an outlier in one).
    */
-  async overview(limit: number = MAX_OVERVIEW_RUNS): Promise<HuntGraph> {
+  /**
+   * `entityLimit`: how many entities to draw, the most important first (the
+   * strongest reading in any hunt, then how many hunts met it, then how many
+   * searches did). Default: all of them.
+   */
+  async overview(limit: number = MAX_OVERVIEW_RUNS, entityLimit: number = Number.POSITIVE_INFINITY): Promise<HuntGraph> {
     const runs = await this.#store.query(
       `SELECT run_id, version, title, state, verdict, started_at, COUNT(*) OVER () AS total
          FROM graph_runs ORDER BY started_at DESC, run_id LIMIT $1`,
@@ -294,10 +298,15 @@ export class HuntGraphIndex {
     const matters = (rows: readonly Row[]): boolean =>
       rows[0]?.["kind"] !== "entity" || rows.length > 1 || rows.some((row) => (STRENGTH[String(row["state"])] ?? 0) > 0)
     const candidates = [...byNode].filter(([, rows]) => matters(rows))
+    const strongest = (rows: readonly Row[]): number => Math.max(0, ...rows.map((row) => STRENGTH[String(row["state"])] ?? 0))
+    const searches = (rows: readonly Row[]): number => rows.reduce((sum, row) => sum + (Number(row["queries"]) || 0), 0)
     const entities = candidates
       .filter(([, rows]) => rows[0]?.["kind"] === "entity")
-      .sort(([leftId, left], [rightId, right]) => right.length - left.length || leftId.localeCompare(rightId))
-    const keptEntities = new Set(entities.slice(0, MAX_GRAPH_ENTITIES).map(([id]) => id))
+      .sort(
+        ([leftId, left], [rightId, right]) =>
+          strongest(right) - strongest(left) || right.length - left.length || searches(right) - searches(left) || leftId.localeCompare(rightId),
+      )
+    const keptEntities = new Set((Number.isFinite(entityLimit) ? entities.slice(0, entityLimit) : entities).map(([id]) => id))
     const kept = candidates.filter(([id, rows]) => rows[0]?.["kind"] !== "entity" || keptEntities.has(id))
 
     const nodes: HuntGraphNode[] = []
@@ -358,7 +367,7 @@ export class HuntGraphIndex {
       .slice(0, 16)
     return {
       runId: "*",
-      version: `all:${version}`,
+      version: `all:${Number.isFinite(entityLimit) ? entityLimit : "all"}:${version}`,
       live: runs.some(
         (row) => row["state"] !== "awaiting-proposal-review" && !TERMINAL_HUNT_RUN_STATES.has(String(row["state"]) as HuntRunState),
       ),

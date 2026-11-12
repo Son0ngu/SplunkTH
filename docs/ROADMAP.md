@@ -3,80 +3,98 @@
 Where SplunkTH stands, what limits it today, and what comes next. Items are
 ordered by how much they limit a real hunt.
 
-This page covers the hunting engine's near-term work. The long-term direction
-(threat intelligence, SOC Tier 1/2 monitoring, on-prem AI, access control,
-ChatOps) is planned in [HUONG-PHAT-TRIEN.md](HUONG-PHAT-TRIEN.md), in Vietnamese.
+This page covers the hunting engine and the console. The long-term direction
+(threat intelligence, SOC Tier 1/2 monitoring, on-prem AI, ChatOps) is planned
+in [HUONG-PHAT-TRIEN.md](HUONG-PHAT-TRIEN.md), in Vietnamese, and cut into task
+cards in [spec/](spec/README.md).
 
 ## Where it stands
 
-- The full supervised path works end to end: brief, plan approval, guarded
-  searches, evidence approval, verdict, proposal, review.
-- Discovery is generic. On the BOTSv1 lab, a planner that reads only the
-  ranking statistics found a web scanner hidden two weeks before the newest
-  data and reached `supported`, with no dataset-specific rule involved.
-- The same flow driven by the live model has not yet completed a full run: the
-  model provider used in testing returned network errors, timeouts and
-  malformed output. The model did choose the right telemetry and drill down
-  unprompted in the turns that succeeded.
+- The supervised path works end to end on a live estate: brief, plan,
+  approvals by mode, guarded searches, summary, proposed finding, analyst
+  decision, detection proposal, review.
+- Discovery is generic: estate sources, time profile, ranking against the
+  population, exclusion, description and value pivots work on any sourcetype
+  and field the estate reports.
+- The console has local accounts, roles defined by administrators, a hunt
+  summary per run, a live hunt graph with a chosen entity limit, and export.
+
+### Measured
+
+`npm run eval -- eval/scenarios/botsv1` scores six lab scenarios with known
+answers. The last two rounds on 2026-11-12 (BOTSv1, DeepSeek through a
+third-party proxy):
+
+| Round | Runs | Right entity | Every check passed |
+|---|---|---|---|
+| Before the hunt plan and the new measures | 6 (1 each) | 4 | 4 |
+| After | 12 (2 each) | 7 | 3 |
+
+| Scenario | Right entity, last round |
+|---|---|
+| Web scanning | 2 of 2 |
+| Password attack on a CMS login | 2 of 2 (first time this brute-force source was found) |
+| Mass file changes over SMB | 1 of 2 |
+| Removable media and a script chain | 1 of 2 |
+| Rare DNS then a download | 1 of 2 |
+| Upload then execution | 0 of 2 |
+
+Most runs that named the right entity still ended `inconclusive`: the planner's
+proposal was not carried by the evidence rules, so it waits for an analyst.
+Four of twelve runs were cut short by the model provider (network errors or
+empty replies). Results vary between runs of the same scenario; one run proves
+little.
 
 ## Known limits
 
 | Limit | Effect |
 |---|---|
-| Verdict rules are per concept and partly keyword-based | A behaviour whose markers are not listed ends `inconclusive` even when the outlier is obvious |
-| No detection for HTTP hunts | The builder produces a rule with no mapped field, so no proposal is written |
-| Threat interpretation is a keyword table | A brief in unfamiliar wording maps to no concept |
-| Eight telemetry concepts | DNS, cloud audit, email and EDR-specific behaviour have no concept |
-| Aggregates only count | No distinct-count, rate, error ratio or time bucketing |
-| One knowledge pack format, hand-written | Onboarding an estate means writing JSON by hand |
-| Strict decode with a flaky model | A model that wraps JSON in prose costs turns |
-| Single user, loopback only | No shared deployment, no authentication beyond the page token |
+| The model measures a neighbour of what the brief asks | A hunt about password diversity ranks path variety and names the scanner |
+| A small population cannot be ranked | With fewer than five actors the evidence rules carry nothing; the result rests on an analyst |
+| The model provider is unreliable | Failures and empty replies end runs; local models are untested at scale |
+| Multi-stage briefs need several sources in order | No ordered timeline per host yet; linkage by a shared value is too easy to satisfy |
+| Fields with special names | Values inside JSON objects (`answers{}.name`) are reachable only when discovery lists them |
+| No detection for most concepts | The builder produces few field-bearing rules outside process telemetry |
+| Single process, loopback | One console per host; no packaged service |
 
 ## Next
 
-### 1. Generic verdicts
+### 1. Hunt plan that measures what it asks
 
-Replace the per-concept marker lists with evidence the data provides: an
-entity's breadth against its peers' (from drill-down results), values exclusive
-to one entity (the baseline ranker already computes this), and timing shape.
-Keep the rule that volume alone never supports a hypothesis.
+Turn each plan question into a required measurement (field, filter, measure)
+that the validator checks a search against, so a search that measures a
+neighbour does not answer the question.
 
-### 2. Richer aggregates
+### 2. Ordered stages
 
-Add `dc()` (distinct count), a time-bucketed count and a ratio (for example
-error share) as closed, guard-checked aggregate shapes. This makes "broad
-coverage", "bursts" and "error-heavy" expressible without free-form SPL.
+An aggregate shape for "A then B on the same host": first time per host and
+stage across two sources, so chains (upload then execution, document then
+script, lookup then download) are measured, not inferred.
 
-### 3. Model-assisted interpretation
+### 3. Small populations
 
-Let the model propose telemetry concepts from the brief, validated against the
-closed concept list, instead of the keyword table. Add concepts for DNS, cloud
-audit and email.
+Compare an actor with its own history (another period of the same source) when
+there are too few peers, so a lone brute-force source can be measured.
 
-### 4. Detections for every concept
+### 4. Model resilience and choice
 
-Make the detection builder emit a field-bearing rule for HTTP and network
-hunts, so a supported web hunt produces a reviewable proposal.
+Retry with backoff on provider failure, record latency per turn, and run the
+evaluation against a local model to see what it can carry.
 
-### 5. Estate onboarding
+### 5. Telemetry catalogue
 
-Generate a draft knowledge pack from live profiling (sourcetypes, fields,
-coverage) for a person to review, and add a UI screen for it.
+Persist the per-sourcetype field profile and value kinds in PostgreSQL, built
+in the background, so discovery is instant and estates with hundreds of
+sourcetypes stay usable.
 
-### 6. Planner resilience
+### 6. Detections and program
 
-Use provider-side JSON schema enforcement where available, retry transient
-provider failures with backoff, and record model latency per turn.
+Field-bearing detection rules for every concept, and program trends over time.
 
-### 7. Program and reporting
+### 7. Platform
 
-Trend the gap register over time, export a hunt report, and link a program
-execution back to its run trace.
-
-### 8. Deployment
-
-Multi-user authentication and roles for the decision queue, an audit export,
-and a packaged service. Until then SplunkTH is a single-analyst local tool.
+Audit log, per-run grants of indexes, and the threat intelligence and
+monitoring phases of the spec.
 
 ## Not planned
 

@@ -17,6 +17,7 @@ import {
   type ThreatHuntApprovalResolution,
 } from "./action-executor.ts"
 import { summaryOf } from "./run-summary.ts"
+import type { RoutineCheck } from "../analysis/recurrence.ts"
 import {
   FINDING_DECISIONS,
   TERMINAL_HUNT_RUN_STATES,
@@ -369,6 +370,21 @@ export class HuntJobService {
       ...(note === "" ? {} : { note }),
     })
     return next
+  }
+
+  /**
+   * Keeps a routine check an analyst ordered for one entity of a finished run.
+   * The run's summary then carries it; the verdict is not changed by it.
+   */
+  recordRoutineCheck(input: { runId: string; operatorId: string; check: RoutineCheck; searches: number }): void {
+    const run = this.runs.get(input.runId)
+    if (run === undefined) throw new Error(`no such hunt run: ${input.runId}`)
+    this.#emit(run.runId, "routine.checked", {
+      kind: "routine",
+      operatorId: input.operatorId,
+      searches: input.searches,
+      check: input.check as unknown as JsonValue,
+    })
   }
 
   recover(): void {

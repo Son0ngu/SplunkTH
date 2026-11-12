@@ -27,24 +27,26 @@ computed size is therefore passed to `h()` as an object
 The grid collapses from twelve columns to two tiles per row below 1120px and to
 one column below 680px, where the rail becomes a drawer with a scrim that closes
 on Escape or an outside tap. The full design rationale and a screen layout are
-in [DESIGN.md](DESIGN.md) section 7.
+in [DESIGN.md](DESIGN.md) section 9.
 
 ## Screens
 
 | Screen | Primary task |
 |---|---|
-| Overview | readiness, recent durable runs, review queue and trust boundary |
-| Agent hunts | submit a threat brief and inspect the live execution trace |
+| Overview | readiness, recent durable runs (a row opens its summary in place), review queue |
+| Agent hunts | submit a threat brief; the live trace, hunt summary, proposed finding, graph and export; past runs open their summary in place |
 | Decision queue | approve a bounded plan, scope expansion or exact evidence query |
 | Proposals | inspect validation/backtest/overlap and record a human decision |
 | Program | read executions, gaps, metrics and record a program hunt |
 | Data plane | discover live indexes/sourcetypes and locate fields |
 | Baseline | run one bounded behavioral profile |
 | Status | current evidence/model/knowledge readiness; no hard-coded claims |
+| Access | accounts, roles and the permissions matrix; needs `admin.platform` |
 | Profile | signed-in identity, roles, capabilities and password rotation |
 
-Before the application shell, local-auth deployments render a focused sign-in
-screen in the same dark Aurora language. The rail footer is the account switch:
+Before the application shell, local-auth deployments render a sign-in screen:
+one centred card with the brand, two fields and the button, nothing else to
+read. The rail footer is the account switch:
 it shows the signed-in operator, then opens Profile,
 Appearance, System status and Sign out actions. Version/build text is not part
 of this navigation surface.
@@ -195,8 +197,11 @@ grouped by relation.
 Performance rules the implementation keeps: no timer-driven rendering (a frame
 is requested only on change); the layout cools and stops, in wall-clock time
 whatever the frame rate; nothing is drawn off-screen or in a hidden tab; a poll
-that finds the same graph version costs no drawing; the server caps entity
-nodes at 120. The wheel zooms only when the canvas has focus (after a click)
+that finds the same graph version costs no drawing; one hunt's graph draws
+120 entities by default. The Selected and All hunts views draw all entities
+unless the person picks a limit (Top 40 to Top 1000, remembered in the
+browser); entities are kept most important first. Large limits cost frame
+rate. The wheel zooms only when the canvas has focus (after a click)
 or with Ctrl held, so passing over the graph never traps page scrolling. Node
 kinds differ by shape as well as colour. Colours come from the `--graph-*`
 tokens in both themes.

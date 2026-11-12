@@ -511,11 +511,18 @@ function timelineSpl(
   window: SearchWindow,
   spanSeconds: number,
 ): string {
-  if ((intent.entities ?? []).length > 0 || intent.groupBy.length > 0) {
-    throw new Error("a timeline aggregate covers a whole sourcetype: it takes no entities and no group-by field")
-  }
+  if (intent.groupBy.length > 0) throw new Error("a timeline aggregate takes no group-by field")
   if (!Number.isInteger(spanSeconds) || spanSeconds <= 0) {
     throw new Error("a timeline aggregate needs a bucket width in whole seconds")
+  }
+  const entities = intent.entities ?? []
+  if (entities.length > 0) {
+    // One entity's days. Its field is a search-time field, which the index
+    // summaries cannot filter on, so this reads events: the value is also
+    // given as a quoted term, which lets the index lexicon skip most of them.
+    const head = [`index=${mapping.index}`, ...(mapping.sourcetype === undefined ? [] : [`sourcetype=${mapping.sourcetype}`])]
+    const literals = [...new Set(entities.map((entity) => entity.value))].map((value) => `"${escapeSplValue(value)}"`)
+    return `search ${[...head, ...entityClauses(entities), ...literals, renderWindow(window)].join(" ")} | bin _time span=${spanSeconds}s | stats count by _time`
   }
   const terms = [`index=${mapping.index}`]
   if (mapping.sourcetype !== undefined) terms.push(`sourcetype=${mapping.sourcetype}`)

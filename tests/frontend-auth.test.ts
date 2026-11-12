@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { describe, test } from "node:test"
 
+import { ConsoleRoleStore } from "../src/access/role-store.ts"
 import { ConsoleUserStore } from "../src/access/user-store.ts"
 import { startFrontendServer } from "../src/cli/frontend-server.ts"
 import { openStore } from "../src/storage/database.ts"
@@ -38,6 +39,7 @@ describe("local console authentication", () => {
       await withTestSchema(async (databaseUrl) => {
         const store = await openStore(databaseUrl)
         try {
+          await new ConsoleRoleStore(store, { now: NOW }).ensureBuiltIns()
           const users = new ConsoleUserStore(store, { now: NOW })
           await users.upsertUser({ username: "admin", displayName: "SOC Administrator", password: "Test-password-987!", roles: ["soc-manager", "admin"] })
           await users.upsertUser({ username: "viewer", displayName: "Read only", password: "Viewer-password-987!", roles: ["viewer"] })
