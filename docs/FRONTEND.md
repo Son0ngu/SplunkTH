@@ -41,6 +41,13 @@ in [DESIGN.md](DESIGN.md) section 7.
 | Data plane | discover live indexes/sourcetypes and locate fields |
 | Baseline | run one bounded behavioral profile |
 | Status | current evidence/model/knowledge readiness; no hard-coded claims |
+| Profile | signed-in identity, roles, capabilities and password rotation |
+
+Before the application shell, local-auth deployments render a focused sign-in
+screen in the same dark Aurora language. The rail footer is the account switch:
+it shows the signed-in operator, then opens Profile,
+Appearance, System status and Sign out actions. Version/build text is not part
+of this navigation surface.
 
 The three Evidence screens follow the Overview's rhythm: four metric cards, then
 an 8 + 4 split. Data plane shows the allowlist and the evidence state at once
@@ -75,6 +82,9 @@ screen renders an empty state rather than example numbers.
 ## Data rules
 
 - Browser code never contacts Splunk or DeepSeek directly.
+- Local-auth browser sessions use an HttpOnly, SameSite=Strict cookie; the
+  short-lived CSRF value remains in module memory and is attached only to
+  state-changing same-origin API calls.
 - The API token is injected into a meta tag for the current process only; it is
   never stored in local storage or a URL.
 - Hunt history, proposals and reviews are server artifacts, not browser-local

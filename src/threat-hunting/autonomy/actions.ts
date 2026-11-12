@@ -195,12 +195,27 @@ export interface RunAggregateSearchAction extends ActionRationale {
    */
   candidateEntityIds?: readonly string[]
   /**
-   * What to measure per group: `count` (how many events, the default) or
-   * `distinct` (how many different values of `measureField`, i.e. breadth).
+   * Optional: entities to leave out. Ranking again without the actor that
+   * dominates shows who else stands out behind it.
    */
-  measure?: "count" | "distinct"
-  /** A role or field of the mapping; required with `measure: "distinct"`. */
+  excludeEntityIds?: readonly string[]
+  /** The questions of the hunt plan this search answers (`q1`, `q2`, …). */
+  questionIds?: readonly string[]
+  /**
+   * What to measure per group:
+   * - `count`: how many events (the default);
+   * - `distinct`: how many different values of `measureField` (breadth);
+   * - `profile`: events, the variety of each of `measureFields`, first and
+   *   last seen, in one pass;
+   * - `max-length`: the longest value of `measureField`;
+   * - `describe`: no group-by; every field of the narrowed events with how
+   *   many values it takes and which lead. Needs `candidateEntityIds`.
+   */
+  measure?: "count" | "distinct" | "profile" | "max-length" | "describe"
+  /** A role or field of the mapping; required with `distinct` and `max-length`. */
   measureField?: string
+  /** One to four roles or fields of the mapping; required with `profile`. */
+  measureFields?: readonly string[]
 }
 
 /**
@@ -227,6 +242,8 @@ export interface RunEvidenceSearchAction extends ActionRationale {
    * entity's value into that telemetry.
    */
   concepts?: readonly string[]
+  /** The questions of the hunt plan this search answers (`q1`, `q2`, …). */
+  questionIds?: readonly string[]
   desiredTimeRangeSeconds: number
   /**
    * Optional: end the window this many seconds BEFORE the estate's newest
@@ -403,9 +420,11 @@ export function actionFingerprint(input: unknown): string {
       parts.push(fingerprintElement(action["windowEndOffsetSeconds"] ?? 0))
       parts.push(sorted(action["groupBy"]))
       parts.push(sorted(action["candidateEntityIds"] ?? []))
+      if (action["excludeEntityIds"] !== undefined) parts.push(`without:${sorted(action["excludeEntityIds"])}`)
       // The same grouping with another measure asks another question.
       parts.push(fingerprintElement(action["measure"] ?? "count"))
       parts.push(fingerprintElement(action["measureField"] ?? ""))
+      if (action["measureFields"] !== undefined) parts.push(sorted(action["measureFields"]))
       break
     case "RUN_EVIDENCE_SEARCH":
       parts.push(fingerprintElement(action["hypothesisId"]))

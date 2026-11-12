@@ -190,6 +190,13 @@ describe("frontend server — static shell and token boundary", () => {
       assert.equal(page.status, 200)
       assert.match(page.text, /<title>SplunkTH — AI Threat Hunting<\/title>/)
       assert.match(page.text, new RegExp(`content="${TOKEN}"`))
+      assert.match(page.text, /id="login-screen"/)
+      assert.match(page.text, /id="account-menu"/)
+      assert.match(page.text, />Agent Hunts</)
+      assert.match(page.text, />Decision Queue</)
+      assert.match(page.text, />Data Plane</)
+      assert.match(page.text, />System Status</)
+      assert.doesNotMatch(page.text, /private loopback/)
       const css = await call(server.url, "/styles/tokens.css", { token: null })
       assert.equal(css.status, 200)
       assert.match(css.text, /--bg-canvas/)
@@ -719,6 +726,12 @@ describe("frontend server — hunt graph", () => {
       assert.notEqual(aggregate, undefined, "an aggregate reports how many entities it surfaced")
       assert.ok(graph.edges.some((edge) => edge.from === aggregate!.id && edge.kind === "surfaced"))
       assert.ok(graph.edges.some((edge) => edge.kind === "drills"), "an evidence search is linked from the entity it drilled into")
+      const findings = graph.nodes.filter((node) => node.kind === "analysis")
+      assert.ok(findings.every((finding) => finding.facts.some((fact) => fact.name === "Finding" && finding.label.startsWith(fact.value.slice(0, 20)))))
+      for (const assessed of graph.edges.filter((edge) => edge.kind === "assessed")) {
+        assert.equal(graph.nodes.find((node) => node.id === assessed.to)?.kind, "analysis")
+        assert.notEqual(graph.nodes.find((node) => node.id === assessed.from)?.kind, "entity")
+      }
       for (const edge of graph.edges) {
         assert.ok(graph.nodes.some((node) => node.id === edge.from) && graph.nodes.some((node) => node.id === edge.to))
       }
@@ -1085,6 +1098,17 @@ describe("frontend client contract", () => {
     assert.match(source, /const ready = data\.ready === true/)
   })
 
+  test("starts workspace panel captions with an uppercase letter", () => {
+    const source = readFileSync(resolve("frontend/js/views.js"), "utf8")
+    assert.match(source, /"Live health check of the Splunk plane"/)
+    assert.match(source, /"Load the estate to count them"/)
+    assert.match(source, /"Plan and evidence checkpoints"/)
+    assert.match(source, /"Run a profile to measure it"/)
+    assert.match(source, /sentenceCase\(gapBreakdown/)
+    assert.match(source, /pill\(sentenceCase\(gap\.status\)\)/)
+    assert.doesNotMatch(source, /"(?:live health check|load the estate|plan and evidence checkpoints|run a profile to measure it)/)
+  })
+
   test("polls a durable run and renders the guarded MCP trace", () => {
     const source = readFileSync(resolve("frontend/js/views.js"), "utf8")
     assert.match(source, /\/api\/hunts\/\$\{encodeURIComponent\(runId\)\}/)
@@ -1121,5 +1145,22 @@ describe("frontend client contract", () => {
     assert.match(source, /window\.history\.replaceState/)
     assert.match(source, /while \(result\.isConnected\)/)
     assert.match(source, /if \(!result\.isConnected\) return undefined/)
+  })
+
+  test("keeps findings distinct and provides compare, fullscreen and collapsible graph controls", () => {
+    const graph = readFileSync(resolve("frontend/js/hunt-graph.js"), "utf8")
+    const renderer = readFileSync(resolve("frontend/js/graph3d.js"), "utf8")
+    const views = readFileSync(resolve("frontend/js/views.js"), "utf8")
+    const css = readFileSync(resolve("frontend/styles/app.css"), "utf8")
+    assert.match(graph, /mergeHuntGraphs/)
+    assert.match(graph, /searchGraphNodes/)
+    assert.match(graph, /All loaded · heavy/)
+    assert.match(graph, /requestFullscreen/)
+    assert.match(graph, /Selected hunts/)
+    assert.match(renderer, /if \(node\.kind === "analysis"\) return palette\.analysis/)
+    assert.match(views, /makeCollapsible/)
+    assert.match(css, /\.graph-tile:fullscreen/)
+    assert.match(css, /orientation: portrait/)
+    assert.match(css, /min-width: 1800px/)
   })
 })

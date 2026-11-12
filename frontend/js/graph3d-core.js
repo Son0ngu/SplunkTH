@@ -14,7 +14,9 @@ const REST_LENGTH = {
   searches: 120,
   surfaced: 72,
   drills: 72,
-  assessed: 64,
+  // Findings sit farther from the query than surfaced entities. This keeps
+  // the two semantic layers visually distinct when a query has a dense fanout.
+  assessed: 128,
   next: 105,
 }
 const DEFAULT_REST = 90

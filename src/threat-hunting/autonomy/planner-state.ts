@@ -66,6 +66,17 @@ export interface PlannerConceptMapping {
   executable: boolean
   /** Non-fatal problems, e.g. a coverage-drift field usable for filtering only. */
   notes: readonly string[]
+  /**
+   * Fields by the kind of value they were seen to hold (address, domain, hash,
+   * path, …). Fields of the same kind in two sources can carry the same value.
+   */
+  kinds?: Readonly<Record<string, readonly string[]>>
+  /**
+   * How many fields this source has that are not listed here. Present when
+   * the source was judged less relevant to the brief: naming it in
+   * VERIFY_TELEMETRY lists them.
+   */
+  fieldsHidden?: number
 }
 
 /** §8: the environment summary — counts and capability, never the profile. */
@@ -116,7 +127,7 @@ export interface PlannerEvidenceSummary {
   /** Entities already measured as outliers, and on which dimension. */
   observations: readonly {
     entityId: string
-    dimension: "volume" | "breadth" | "linkage"
+    dimension: "volume" | "breadth" | "linkage" | "length"
     /** Absent for linkage, which is not a ranking. */
     ratioToMedian?: number
     population?: number
@@ -143,6 +154,22 @@ export interface PlannerEvidenceSummary {
     windowEndOffsetSeconds: number
     covered: boolean
   }[]
+  /**
+   * What describe aggregates returned, newest last: for the events of the
+   * named entities, each field with how many values it takes and which lead.
+   */
+  profiles: readonly {
+    of: string
+    source: string
+    fields: readonly { field: string; distinct: number; top: readonly string[] }[]
+  }[]
+  /**
+   * The hunt plan: what the brief asks to measure or determine, one question
+   * each, in the planner's own restatement, with the searches that answered
+   * it so far. Empty until the planner has stated them, or when the hunt runs
+   * without a plan.
+   */
+  questions: readonly { id: string; text: string; searches: readonly string[] }[]
   /**
    * The searches this hunt ran for the planner, under the ids a conclusion
    * cites in `measurementIds`.
@@ -197,6 +224,8 @@ export interface PlannerCandidateEntity {
     distinctValues: number
     isLargest: boolean
   }
+  /** The entity's other numbers from a profile aggregate: variety per field, first and last seen. */
+  measures?: Readonly<Record<string, number | string>>
 }
 
 /** §8: what the knowledge plane said, at the level of a summary. */

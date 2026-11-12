@@ -10,7 +10,27 @@
   <link rel="stylesheet" href="/styles/app.css">
 </head>
 <body>
-  <div class="shell">
+  <section class="login-screen" id="login-screen" aria-labelledby="login-title" hidden>
+    <form class="login-card" id="login-form">
+      <div class="login-brand">
+        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span class="brand-copy"><strong>SplunkTH</strong><small>Agent Console</small></span>
+      </div>
+      <h1 id="login-title" class="login-title">Sign in</h1>
+      <div class="field">
+        <label for="login-username">Username</label>
+        <input id="login-username" name="username" autocomplete="username" required autofocus>
+      </div>
+      <div class="field">
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <p class="login-error" id="login-error" role="alert" hidden></p>
+      <button class="btn-primary login-submit" type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <div class="shell" id="app-shell" hidden>
     <aside class="rail" id="rail" aria-label="Primary navigation">
       <a class="brand" href="#/overview">
         <span class="brand-mark" aria-hidden="true"><span></span></span>
@@ -19,21 +39,35 @@
       <nav class="nav" aria-label="Sections">
         <span class="nav-section">Workspace</span>
         <a href="#/overview" data-route="overview"><span class="nav-icon" aria-hidden="true">01</span>Overview</a>
-        <a href="#/hunts" data-route="hunts"><span class="nav-icon" aria-hidden="true">02</span>Agent hunts</a>
-        <a href="#/decisions" data-route="decisions"><span class="nav-icon" aria-hidden="true">03</span>Decision queue</a>
+        <a href="#/hunts" data-route="hunts"><span class="nav-icon" aria-hidden="true">02</span>Agent Hunts</a>
+        <a href="#/decisions" data-route="decisions"><span class="nav-icon" aria-hidden="true">03</span>Decision Queue</a>
         <a href="#/proposals" data-route="proposals"><span class="nav-icon" aria-hidden="true">04</span>Proposals</a>
         <a href="#/program" data-route="program"><span class="nav-icon" aria-hidden="true">05</span>Program</a>
         <span class="nav-section">Evidence</span>
-        <a href="#/data" data-route="data"><span class="nav-icon" aria-hidden="true">06</span>Data plane</a>
+        <a href="#/data" data-route="data"><span class="nav-icon" aria-hidden="true">06</span>Data Plane</a>
         <a href="#/baseline" data-route="baseline"><span class="nav-icon" aria-hidden="true">07</span>Baseline</a>
-        <a href="#/status" data-route="status"><span class="nav-icon" aria-hidden="true">08</span>System status</a>
+        <a href="#/status" data-route="status"><span class="nav-icon" aria-hidden="true">08</span>System Status</a>
       </nav>
       <div class="rail-foot">
-        <div class="connection-card">
-          <span class="connection-label">Evidence plane</span>
-          <span class="pill pill--neutral" id="env-pill">checking</span>
-        </div>
-        <span id="app-version">private loopback</span>
+        <details class="account-menu" id="account-menu">
+          <summary>
+            <span class="account-avatar" id="account-avatar" aria-hidden="true">SO</span>
+            <span class="account-summary-copy"><strong id="account-name">SOC operator</strong><small id="account-role">Loading identity…</small></span>
+            <span class="account-chevron" aria-hidden="true">⌃</span>
+          </summary>
+          <div class="account-popover">
+            <div class="account-popover-user">
+              <span class="account-avatar" id="account-avatar-large" aria-hidden="true">SO</span>
+              <span><strong id="account-popover-name">SOC operator</strong><small id="account-username">—</small></span>
+            </div>
+            <nav aria-label="Account actions">
+              <a href="#/profile" data-account-close><span aria-hidden="true">◎</span>Profile</a>
+              <button type="button" id="account-theme"><span aria-hidden="true">◐</span>Appearance</button>
+              <a href="#/status" data-account-close><span aria-hidden="true">◇</span>System Status</a>
+              <button type="button" class="account-signout" id="account-signout"><span aria-hidden="true">↪</span>Sign out</button>
+            </nav>
+          </div>
+        </details>
       </div>
     </aside>
 

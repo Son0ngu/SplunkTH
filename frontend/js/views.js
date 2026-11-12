@@ -1,4 +1,4 @@
-import { download, get, post } from "./api.js"
+import { changePassword, download, get, identity, me, post } from "./api.js"
 import { createHuntGraph } from "./hunt-graph.js"
 import {
   codeBlock,
@@ -9,6 +9,7 @@ import {
   linesOf,
   loadingState,
   logBlock,
+  makeCollapsible,
   parseBaseline,
   parseCollect,
   parseDataAll,
@@ -29,6 +30,23 @@ function formData(form) {
 
 function text(value) {
   return typeof value === "string" ? value.trim() : ""
+}
+
+/** Sentence-case human prose at render time without changing stored domain values. */
+function sentenceCase(value) {
+  return String(value ?? "").replace(/^(\s*)([a-z])/, (_, space, first) => `${space}${first.toUpperCase()}`)
+}
+
+function actorInput(attributes = {}) {
+  const session = identity()
+  const signedIn = session?.authMode === "local"
+  return h("input", {
+    ...attributes,
+    type: "text",
+    value: signedIn ? session.user?.id ?? "" : attributes.value ?? remembered("splunkth.operator"),
+    readonly: signedIn,
+    title: signedIn ? "Recorded as the signed-in user" : undefined,
+  })
 }
 
 /** A verdict as a short pill plus its explanation, so a sentence never sits inside a pill. */
@@ -92,7 +110,8 @@ function ratioText(value) {
 }
 
 function summaryBlock(span, label, badge, ...body) {
-  return h("section", { class: `tile tile--${span}` }, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, label), badge), ...body)
+  const node = h("section", { class: `tile tile--${span}` }, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, label), badge), ...body)
+  return makeCollapsible(node, { label }).node
 }
 
 /**
@@ -142,7 +161,7 @@ function findingBlock(run, finding, onDecide) {
           { class: "decision-form", onSubmit: onDecide },
           h("p", { class: "small muted" }, "Your answer is recorded beside the proposal. It does not change the hunt's verdict."),
           h("div", { class: "form-row" },
-            h("div", { class: "field" }, h("label", {}, "Reviewer"), h("input", { name: "reviewerId", type: "text", required: true, value: remembered("splunkth.operator"), placeholder: "SOC analyst name" })),
+            h("div", { class: "field" }, h("label", {}, "Reviewer"), actorInput({ name: "reviewerId", required: true, placeholder: "SOC analyst name" })),
             h("div", { class: "field" }, h("label", {}, "Note"), h("input", { name: "note", type: "text", placeholder: "Optional: why you confirm or reject" })),
           ),
           h("div", { class: "inline-actions" },
@@ -184,7 +203,7 @@ function huntSummary(run, onDecide) {
       "Q",
     ),
     metricCard("Events counted", countText(stats.eventsCounted), `${countText(stats.rawEventsRead)} raw event(s) read`, "E", "blue"),
-    metricCard("Sources searched", countText(sources.length), stats.covered === undefined ? "no search completed" : windowText(stats.covered), "S", "slate"),
+    metricCard("Sources searched", countText(sources.length), stats.covered === undefined ? "No search completed" : windowText(stats.covered), "S", "slate"),
     metricCard("Planner turns", countText(stats.plannerTurns), `${countText(stats.refusedActions)} refused · ${countText(stats.plannerFailures)} without an answer`, "P", (stats.plannerFailures ?? 0) > 0 ? "amber" : "mint"),
     summaryBlock(
       "wide",
@@ -202,7 +221,34 @@ function huntSummary(run, onDecide) {
         ? h("p", { class: "small muted" }, "The hunt recorded nothing left open.")
         : h("ul", { class: "list-clean small" }, open.map((entry) => h("li", {}, entry))),
     ),
+    list(traced.questions).length === 0
+      ? null
+      : summaryBlock(
+          "full",
+          "Hunt plan · what the brief asks, and the searches that answered it",
+          pill(`${list(traced.questions).filter((question) => list(question.searches).length > 0).length}/${list(traced.questions).length} answered`, list(traced.questions).every((question) => list(question.searches).length > 0) ? "supported" : "open"),
+          table(
+            ["Question", "Asked", "Answered by"],
+            list(traced.questions).map((question) => [
+              question.id,
+              h("span", { class: "cell-wrap" }, question.text),
+              list(question.searches).length === 0 ? pill("no search", "open") : list(question.searches).join(", "),
+            ]),
+          ),
+        ),
     summary.finding === undefined ? null : findingBlock(run, summary.finding, onDecide),
+    list(traced.profiles).map((profile) =>
+      summaryBlock(
+        "full",
+        `Entity profile · ${profile.of || "all events"} · ${profile.source}`,
+        pill(`${list(profile.fields).length} fields`, "neutral"),
+        table(
+          ["Field", "Different values", "Leading values (events)"],
+          list(profile.fields).map((field) => [h("span", { class: "code" }, field.field), countText(field.distinct), h("span", { class: "cell-wrap" }, list(field.top).join(" · "))]),
+          { scroll: true },
+        ),
+      ),
+    ),
     summaryBlock(
       "full",
       "Searches",
@@ -468,7 +514,7 @@ export async function overview() {
       h("a", { class: "btn btn-primary", href: "#/hunts" }, "Start an agent hunt"),
     ),
     metricCard("MVP readiness", ready ? "READY" : "SETUP", `Evidence ${s.evidence ?? "unknown"} · Model ${s.model ?? "unknown"}`, "R", ready ? "mint" : "amber"),
-    metricCard("Agent runs", String(recent.length), "durable local run artifacts", "A", "blue"),
+    metricCard("Agent runs", String(recent.length), "Durable local run artifacts", "A", "blue"),
     metricCard(
       "Review queue",
       String(pending),
@@ -479,7 +525,7 @@ export async function overview() {
     metricCard(
       "Program hunts",
       program.ok === false ? "—" : String(m.hunts ?? 0),
-      program.ok === false ? "program state unavailable" : "program store only · agent runs are counted separately",
+      program.ok === false ? "Program state unavailable" : "Program store only · agent runs are counted separately",
       "P",
       program.ok === false ? "slate" : "blue",
     ),
@@ -641,7 +687,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
       "div", { class: "form-row" },
       h("div", { class: "field" },
         h("label", { for: "hunt-operator" }, "Operator ID", h("span", { class: "optional" }, "Answers for the mode")),
-        h("input", { id: "hunt-operator", name: "operatorId", type: "text", value: remembered("splunkth.operator"), placeholder: "SOC analyst name" }),
+        actorInput({ id: "hunt-operator", name: "operatorId", placeholder: "SOC analyst name" }),
       ),
       h("div", { class: "field" },
         h("label", {}, "Approval mode"),
@@ -651,8 +697,15 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     ),
     h("div", { class: "form-actions form-actions--split" }, h("p", { class: "hint" }, "Live evidence only · bounded queries · no auto-deploy"), h("button", { class: "btn-primary", type: "submit" }, "Start agent hunt")),
   )
-  const result = h("div", { class: "tile", id: "hunt-result" }, emptyState("Agent idle", "The live execution trace and verdict will appear here."))
-  const graph = createHuntGraph()
+  makeCollapsible(form, { label: "hunt brief" })
+  const result = h(
+    "section",
+    { class: "tile", id: "hunt-result" },
+    h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Run workspace")),
+    emptyState("Agent idle", "The live execution trace and verdict will appear here."),
+  )
+  const resultContent = makeCollapsible(result, { label: "run workspace" }).content
+  const graph = createHuntGraph({ runs: history })
   const historyCount = pill("0 runs", "neutral")
   const historyBody = h("div")
   const historyTile = h(
@@ -661,6 +714,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Durable run history"), historyCount),
     historyBody,
   )
+  makeCollapsible(historyTile, { label: "durable run history" })
   container.append(form, result, graph.node, historyTile)
   renderHistory(history)
   // What is on screen for the selected run. The trace and the graph live as
@@ -709,7 +763,9 @@ export async function hunts(_segments, params = new URLSearchParams()) {
 
   async function refreshHistory() {
     const payload = await get("/api/hunts")
-    renderHistory(Array.isArray(payload.data) ? payload.data : [])
+    const entries = Array.isArray(payload.data) ? payload.data : []
+    renderHistory(entries)
+    graph.setRuns(entries)
   }
 
   function renderRun(run, events = []) {
@@ -736,7 +792,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         trace: createTrace(),
       }
       replaceContent(
-        result,
+        resultContent,
         shown.head,
         shown.summary,
         shown.hunt,
@@ -821,7 +877,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
           h("div", { class: "tile-label" }, "Explicit program handoff"),
           h("p", { class: "small muted" }, "This ad-hoc run is not counted in Program hunts until a SOC analyst records it."),
           h("div", { class: "form-row" },
-            h("div", { class: "field" }, h("label", {}, "Operator ID"), h("input", { name: "operatorId", type: "text", required: true, value: remembered("splunkth.operator"), placeholder: "SOC analyst name" })),
+            h("div", { class: "field" }, h("label", {}, "Operator ID"), actorInput({ name: "operatorId", required: true, placeholder: "SOC analyst name" })),
             h("div", { class: "field" }, h("label", {}, "Disposition"), h("input", { name: "disposition", type: "text", required: true, placeholder: "Why this belongs in the hunting program" })),
           ),
           h("button", { class: "btn-primary", type: "submit" }, "Add to program"),
@@ -837,7 +893,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
             "form",
             { class: "decision-form", onSubmit: (event) => void cancelRun(event) },
             h("div", { class: "form-row" },
-              h("div", { class: "field" }, h("label", {}, "Operator ID"), h("input", { name: "operatorId", type: "text", required: true, value: remembered("splunkth.operator"), placeholder: "SOC analyst name" })),
+              h("div", { class: "field" }, h("label", {}, "Operator ID"), actorInput({ name: "operatorId", required: true, placeholder: "SOC analyst name" })),
               h("div", { class: "field" }, h("label", {}, "Cancellation reason"), h("input", { name: "comment", type: "text", required: true, placeholder: "Why the run must stop" })),
             ),
             h("button", { class: "btn-danger", type: "submit" }, "Confirm cancellation"),
@@ -845,7 +901,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         )
     // The mode can change while the hunt runs: a waiting hunt switched to
     // Plan or Auto accept continues at once.
-    const operator = h("input", { type: "text", "aria-label": "Operator ID for the mode change", value: remembered("splunkth.operator"), placeholder: "Operator ID" })
+    const operator = actorInput({ "aria-label": "Operator ID for the mode change", placeholder: "Operator ID" })
     const runSwitch = modeSwitch(mode, (wanted) => void changeMode(wanted, operator, runSwitch), modeCeiling)
     const modeControl = terminal || run.state === "awaiting-proposal-review"
       ? null
@@ -1048,7 +1104,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     const button = form.querySelector("button[type=submit]")
     button.disabled = true
     shown = null
-    replaceContent(result, loadingState("Starting the hunt…"))
+    replaceContent(resultContent, loadingState("Starting the hunt…"))
     try {
       const accepted = await post("/api/hunts", {
         threat: { id: text(data.id), kind: text(data.kind), title: text(data.title), text: text(data.text) },
@@ -1067,7 +1123,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
       await refreshHistory()
       void watchRun(runId, announce)
     } catch (error) {
-      replaceContent(result, errorState(error.message))
+      replaceContent(resultContent, errorState(error.message))
       toast(error.message, "error")
     } finally {
       button.disabled = false
@@ -1110,8 +1166,8 @@ export async function decisions(_segments, params = new URLSearchParams()) {
       "Approve the exact plan or guarded SPL—not a vague agent intention. Decisions are immutable, revision-checked and remain available after refresh or server restart.",
       h("a", { class: "btn", href: "#/hunts" }, "Open agent hunts"),
     ),
-    metricCard("Pending decisions", String(approvals.length), "plan and evidence checkpoints", "D", approvals.length > 0 ? "amber" : "mint"),
-    metricCard("Needs context", String(waitingForContext.length), "runs waiting for SOC guidance", "C", waitingForContext.length > 0 ? "amber" : "slate"),
+    metricCard("Pending decisions", String(approvals.length), "Plan and evidence checkpoints", "D", approvals.length > 0 ? "amber" : "mint"),
+    metricCard("Needs context", String(waitingForContext.length), "Runs waiting for SOC guidance", "C", waitingForContext.length > 0 ? "amber" : "slate"),
     tile({
       span: "6",
       label: "Authority model",
@@ -1135,7 +1191,7 @@ export async function decisions(_segments, params = new URLSearchParams()) {
       "form",
       { class: "decision-form", onSubmit: (event) => void decide(event, approval, run) },
       h("div", { class: "form-row" },
-        h("div", { class: "field" }, h("label", {}, "Operator ID"), h("input", { name: "operatorId", type: "text", required: true, placeholder: "SOC analyst name" })),
+        h("div", { class: "field" }, h("label", {}, "Operator ID"), actorInput({ name: "operatorId", required: true, placeholder: "SOC analyst name" })),
         h("div", { class: "field" }, h("label", {}, "Decision comment"), h("input", { name: "comment", type: "text", required: true, placeholder: "Why this scope/query is acceptable or denied" })),
       ),
       h("div", { class: "form-actions" },
@@ -1182,7 +1238,7 @@ export async function decisions(_segments, params = new URLSearchParams()) {
       "form",
       { class: "decision-form", onSubmit: (event) => void addContext(event, run) },
       h("div", { class: "form-row" },
-        h("div", { class: "field" }, h("label", {}, "Operator ID"), h("input", { name: "operatorId", type: "text", required: true, placeholder: "SOC analyst name" })),
+        h("div", { class: "field" }, h("label", {}, "Operator ID"), actorInput({ name: "operatorId", required: true, placeholder: "SOC analyst name" })),
         h("div", { class: "field" }, h("label", {}, "Operational context"), h("input", { name: "text", type: "text", required: true, placeholder: "Known assets, expected behavior, scope correction or investigation priority" })),
       ),
       h("button", { class: "btn-primary", type: "submit" }, "Submit context and replan"),
@@ -1329,7 +1385,7 @@ function decisionTile(name, existingReview) {
       "div",
       { class: "field" },
       h("label", { for: "reviewer" }, "Reviewer id (required; never inferred)"),
-      h("input", { id: "reviewer", name: "reviewer", type: "text", required: true, placeholder: "your name" }),
+      actorInput({ id: "reviewer", name: "reviewer", required: true, placeholder: "your name" }),
     ),
     h(
       "div",
@@ -1374,9 +1430,9 @@ export async function program() {
   const recordForm = h(
     "form",
     { class: "stack", onSubmit: (event) => void record(event) },
-    h("div", { class: "field" }, h("label", { for: "rec-id" }, "Threat ID"), h("input", { id: "rec-id", name: "id", type: "text", required: true, placeholder: "unique program hunt id" })),
-    h("div", { class: "field" }, h("label", { for: "rec-title" }, "Title"), h("input", { id: "rec-title", name: "title", type: "text", required: true, placeholder: "investigation title" })),
-    h("div", { class: "field" }, h("label", { for: "rec-text" }, "Threat brief"), h("textarea", { id: "rec-text", name: "text", required: true, placeholder: "behavior and question to investigate" })),
+    h("div", { class: "field" }, h("label", { for: "rec-id" }, "Threat ID"), h("input", { id: "rec-id", name: "id", type: "text", required: true, placeholder: "Unique program hunt ID" })),
+    h("div", { class: "field" }, h("label", { for: "rec-title" }, "Title"), h("input", { id: "rec-title", name: "title", type: "text", required: true, placeholder: "Investigation title" })),
+    h("div", { class: "field" }, h("label", { for: "rec-text" }, "Threat brief"), h("textarea", { id: "rec-text", name: "text", required: true, placeholder: "Behavior and question to investigate" })),
     h("div", { class: "form-actions" }, h("button", { class: "btn-primary", type: "submit" }, "Record hunt")),
   )
   const recordResult = h("div", { class: "small muted" }, "Records one execution into the store; it does not decide anything.")
@@ -1385,10 +1441,10 @@ export async function program() {
   const [, gapTotal = "0", gapBreakdown = ""] = /^(\d+)\s*\(?([^)]*)\)?$/.exec(p.gapsSummary ?? "") ?? []
   return [
     pageIntro("Continuous improvement", "Threat hunting program", "Turn individual investigations into an auditable backlog of findings, environment gaps and detection candidates."),
-    metricCard("Executions", String(m.hunts ?? 0), storeCounts || "no execution recorded yet", "E", "blue"),
+    metricCard("Executions", String(m.hunts ?? 0), storeCounts || "No execution recorded yet", "E", "blue"),
     metricCard("Candidates", String(m.candidates ?? 0), `${m.supported ?? 0} supported · ${m.refuted ?? 0} refuted`, "C"),
-    metricCard("Gaps", gapTotal, gapBreakdown || "derived register", "G", Number(gapTotal) > 0 ? "amber" : "mint"),
-    metricCard("Environment-limited", `${m.environmentLimited ?? 0}%`, "hunts stopped by an insufficient environment", "L", (m.environmentLimited ?? 0) > 0 ? "amber" : "slate"),
+    metricCard("Gaps", gapTotal, sentenceCase(gapBreakdown || "Derived register"), "G", Number(gapTotal) > 0 ? "amber" : "mint"),
+    metricCard("Environment-limited", `${m.environmentLimited ?? 0}%`, "Hunts stopped by an insufficient environment", "L", (m.environmentLimited ?? 0) > 0 ? "amber" : "slate"),
     tile({
       span: "8",
       label: "Gap register",
@@ -1396,7 +1452,7 @@ export async function program() {
         ? emptyState("No gaps recorded", "Telemetry and coverage gaps appear here once a recorded hunt is limited by the environment.")
         : table(
             ["Gap", "Kind", "Status", "Seen", "Detail"],
-            p.gaps.map((gap) => [gap.id, gap.kind, pill(gap.status), `${gap.occurrences}×`, gap.detail]),
+            p.gaps.map((gap) => [gap.id, gap.kind, pill(sentenceCase(gap.status)), `${gap.occurrences}×`, sentenceCase(gap.detail)]),
           ),
     }),
     tile({ span: "4", label: "Record a hunt", body: h("div", { class: "stack" }, recordForm, recordResult) }),
@@ -1497,10 +1553,10 @@ export async function data() {
 
   replaceContent(
     summary,
-    metricCard("Evidence", status.evidence ?? "unknown", "live health check of the Splunk plane", "E", status.evidence === "ready" ? "mint" : "amber"),
-    metricCard("Allowed indexes", String(allowed.length), allowed.join(", ") || "none configured", "I", "blue"),
-    metricCard("Sourcetypes", "—", "load the estate to count them", "S", "slate"),
-    metricCard("Events", "—", "load the estate to count them", "N", "slate"),
+    metricCard("Evidence", status.evidence === "ready" ? "Ready" : status.evidence ?? "unknown", "Live health check of the Splunk plane", "E", status.evidence === "ready" ? "mint" : "amber"),
+    metricCard("Allowed indexes", String(allowed.length), allowed.join(", ") || "None configured", "I", "blue"),
+    metricCard("Sourcetypes", "—", "Load the estate to count them", "S", "slate"),
+    metricCard("Events", "—", "Load the estate to count them", "N", "slate"),
   )
   replaceContent(
     sourcetypes,
@@ -1542,10 +1598,10 @@ export async function data() {
       const listed = parsed.sourcetypes.reduce((sum, sourcetype) => sum + (Number(sourcetype.events) || 0), 0)
       replaceContent(
         summary,
-        metricCard("Evidence", partial ? "partial" : payload.ok ? "live" : "refused", parsed.summary || "no summary returned", "E", payload.ok ? "mint" : "amber"),
-        metricCard("Indexes", String(parsed.indexes.length), parsed.indexes.map((index) => index.name).join(", ") || "none reported", "I", "blue"),
-        metricCard("Sourcetypes", String(parsed.sourcetypes.length), "reported by the allowed indexes", "S"),
-        metricCard("Events", countText(total), parsed.indexes.length === 0 ? "no index reported a count" : "across the indexes below", "N", "blue"),
+        metricCard("Evidence", partial ? "partial" : payload.ok ? "live" : "refused", parsed.summary || "No summary returned", "E", payload.ok ? "mint" : "amber"),
+        metricCard("Indexes", String(parsed.indexes.length), parsed.indexes.map((index) => index.name).join(", ") || "None reported", "I", "blue"),
+        metricCard("Sourcetypes", String(parsed.sourcetypes.length), "Reported by the allowed indexes", "S"),
+        metricCard("Events", countText(total), parsed.indexes.length === 0 ? "No index reported a count" : "Across the indexes below", "N", "blue"),
       )
       replaceContent(
         sourcetypes,
@@ -1655,7 +1711,7 @@ export async function baseline() {
     h("div", { class: "field" }, h("label", { for: "base-lookback" }, "Lookback days", h("span", { class: "optional" }, "1 to 7")), h("input", { id: "base-lookback", name: "lookbackDays", type: "number", min: "1", max: "7", value: "7" })),
     h("div", { class: "form-actions" }, h("button", { class: "btn-primary", type: "submit" }, "Profile")),
   )
-  const idle = (label) => metricCard(label, "—", "run a profile to measure it", label.charAt(0), "slate")
+  const idle = (label) => metricCard(label, "—", "Run a profile to measure it", label.charAt(0), "slate")
   replaceContent(summary, idle("Usable fields"), idle("Excluded fields"), idle("Outliers"), idle("Slice"))
   replaceContent(
     outliers,
@@ -1692,10 +1748,10 @@ export async function baseline() {
       const [verdict = "", ...reason] = parsed.baseline.split(" — ")
       replaceContent(
         summary,
-        metricCard("Usable fields", String(usable.length), "at or above the coverage floor", "U"),
-        metricCard("Excluded fields", String(excluded.length), "below the floor, never grouped by", "X", excluded.length > 0 ? "amber" : "mint"),
-        metricCard("Outliers", String(parsed.outliers.length), "entities carrying a value no other carries", "O", parsed.outliers.length > 0 ? "amber" : "blue"),
-        metricCard("Slice", slice.window ?? "—", [slice.index, slice.sourcetype].filter(Boolean).join(" · ") || "no slice reported", "S", "blue"),
+        metricCard("Usable fields", String(usable.length), "At or above the coverage floor", "U"),
+        metricCard("Excluded fields", String(excluded.length), "Below the floor, never grouped by", "X", excluded.length > 0 ? "amber" : "mint"),
+        metricCard("Outliers", String(parsed.outliers.length), "Entities carrying a value no other carries", "O", parsed.outliers.length > 0 ? "amber" : "blue"),
+        metricCard("Slice", slice.window ?? "—", [slice.index, slice.sourcetype].filter(Boolean).join(" · ") || "No slice reported", "S", "blue"),
       )
       replaceContent(
         outliers,
@@ -1749,6 +1805,70 @@ export async function baseline() {
 
 // ── status ──────────────────────────────────────────────────────────────────
 
+/** Up to two capital letters from a name: "SOC Administrator" → "SA". */
+function initials(name) {
+  return String(name).split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("") || "?"
+}
+
+export async function profile() {
+  const session = await me()
+  const user = session.user ?? {}
+  const passwordForm = h(
+    "form",
+    { class: "tile tile--wide profile-security" },
+    h("div", { class: "tile-label" }, "Change password"),
+    h("div", { class: "grid-2" },
+      h("div", { class: "field" }, h("label", { for: "profile-current-password" }, "Current password"), h("input", { id: "profile-current-password", name: "currentPassword", type: "password", autocomplete: "current-password", required: true })),
+      h("div", { class: "field" }, h("label", { for: "profile-new-password" }, "New password"), h("input", { id: "profile-new-password", name: "newPassword", type: "password", autocomplete: "new-password", minlength: "10", maxlength: "128", required: true })),
+    ),
+    h("div", { class: "field" }, h("label", { for: "profile-confirm-password" }, "Confirm new password"), h("input", { id: "profile-confirm-password", name: "confirmPassword", type: "password", autocomplete: "new-password", minlength: "10", maxlength: "128", required: true })),
+    h("div", { class: "form-actions" }, h("button", { type: "submit", class: "btn-primary" }, "Update password")),
+  )
+  passwordForm.addEventListener("submit", async (event) => {
+    event.preventDefault()
+    const values = formData(passwordForm)
+    if (values.newPassword !== values.confirmPassword) {
+      toast("New password confirmation does not match.", "error")
+      return
+    }
+    const button = passwordForm.querySelector("button[type=submit]")
+    button.disabled = true
+    try {
+      await changePassword(String(values.currentPassword ?? ""), String(values.newPassword ?? ""))
+      passwordForm.reset()
+      toast("Password updated. Other sessions were signed out.")
+    } catch (error) {
+      toast(error.message, "error")
+    } finally {
+      button.disabled = false
+    }
+  })
+  return [
+    pageIntro("Account", "Profile"),
+    h(
+      "section",
+      { class: "tile profile-identity" },
+      h("span", { class: "account-avatar profile-avatar", "aria-hidden": "true" }, initials(user.displayName ?? user.username ?? "?")),
+      h("div", { class: "profile-identity-copy" },
+        h("strong", {}, user.displayName ?? user.username ?? "Unknown"),
+        h("span", { class: "muted" }, `@${user.username ?? "unknown"}`),
+        h("div", { class: "tag-list" }, ...(user.roles ?? []).map((role) => pill(role, "neutral"))),
+      ),
+      h("dl", { class: "profile-session" },
+        h("dt", {}, session.authMode === "local" ? "Local account" : "Single operator"),
+        h("dd", {}, session.expiresAt === undefined ? "No session expiry" : `Until ${new Date(session.expiresAt).toLocaleString()}`),
+      ),
+    ),
+    session.authMode === "local" ? passwordForm : null,
+    tile({
+      // Beside the password form when there is one, else the full row.
+      span: session.authMode === "local" ? "4" : "12",
+      label: `Capabilities · ${session.capabilities?.length ?? 0}`,
+      body: h("div", { class: "profile-capabilities" }, ...(session.capabilities ?? []).map((capability) => h("code", {}, capability))),
+    }),
+  ]
+}
+
 export async function status() {
   const payload = await get("/api/status")
   const s = payload.data ?? {}
@@ -1771,10 +1891,10 @@ export async function status() {
   ]
   return [
     pageIntro("Runtime truth", "System readiness", "These states come from current configuration and a live evidence health check. Nothing is hard-coded green.", h("button", { type: "button", onClick: () => window.dispatchEvent(new HashChangeEvent("hashchange")) }, "Check again")),
-    metricCard("Readiness", ready ? "READY" : "SETUP", ready ? "evidence and model planes available" : "finish the configuration below", "R", ready ? "mint" : "amber"),
-    metricCard("Environment", s.environment ?? "unknown", "where evidence is read from", "E", s.environment === "live" ? "blue" : "amber"),
-    metricCard("Indexes", String(indexes.length), indexes.join(", ") || "none configured", "I", indexes.length > 0 ? "blue" : "amber"),
-    metricCard("Version", s.version ?? "—", "local · loopback · token required", "V", "slate"),
+    metricCard("Readiness", ready ? "READY" : "SETUP", ready ? "Evidence and model planes available" : "Finish the configuration below", "R", ready ? "mint" : "amber"),
+    metricCard("Environment", s.environment === "live" ? "Live" : s.environment ?? "unknown", "Where evidence is read from", "E", s.environment === "live" ? "blue" : "amber"),
+    metricCard("Indexes", String(indexes.length), indexes.join(", ") || "None configured", "I", indexes.length > 0 ? "blue" : "amber"),
+    metricCard("Version", s.version ?? "—", "Local · loopback · token required", "V", "slate"),
     tile({
       span: "8",
       label: "Runtime planes",

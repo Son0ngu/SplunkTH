@@ -103,7 +103,7 @@ export interface ObservedEntity {
  * different (`breadth`), or that its value is also present in another
  * telemetry source (`linkage`), which is what a claim about stages rests on.
  */
-export type MeasuredDimension = "volume" | "breadth" | "linkage"
+export type MeasuredDimension = "volume" | "breadth" | "linkage" | "length"
 
 /** One entity measured as an outlier on one dimension, with the numbers. */
 export interface MeasuredObservation {

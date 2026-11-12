@@ -167,6 +167,22 @@ export declare const LIVE_HUNT_BUDGET: HuntBudget
 | summarizes an empty list as zeros | every number is `0` |
 | the live budget constant is what runHunt uses | `LIVE_HUNT_BUDGET.maxPlannerTurns === 24` and `maxTotalQueries === 12` |
 
+## As built
+
+Implemented with three differences:
+
+- The runner calls `runHunt` and reads the outcome through its `onOutcome`
+  dependency, so a run goes through the same wiring as a console hunt. Rules 7
+  and 10 (`LIVE_HUNT_BUDGET`, a controller built in the script) were therefore
+  not needed and the constant was not added; its test row is absent.
+- `expect.findingAnyOf` (optional) and the check `finding`: the hunt's finding
+  must name an entity containing one of the listed values, compared without
+  case. `EvalFacts.finding` and `EvalSummary.findingRate` carry it.
+- `--only ID,ID` runs a subset. The provider defaults to `deepseek` when
+  `DEEPSEEK_API_KEY` is set, else `openai-compatible`.
+
+`eval/scenarios/botsv1/` holds the owner's six lab scenarios.
+
 ## Done when
 
 - Every test in the table exists and passes.

@@ -216,6 +216,31 @@ and marker lists do not generalise. Added, with tests in
   `HuntSummary` (`autonomy/hunt-summary.ts`), written to the trace as `summary`
   lines, the first carrying the object. Tests:
   `tests/threat-hunting/proposed-finding.test.ts`.
+- **Hunt plan.** With `HuntControllerOptions.questionPlan` (on for the model
+  planner in the CLI), searches are refused until the planner has restated the
+  brief as questions through `REFINE_HYPOTHESIS.revisedObservables`; every
+  search names the questions it answers in `questionIds` (`q1`, `q2`, …), and a
+  conclusion is refused while a question has no completed search and a search
+  can still run. Tests: `tests/threat-hunting/hunt-plan.test.ts`.
+- **Exclusion.** `RUN_AGGREGATE_SEARCH.excludeEntityIds` renders
+  `NOT field="value"` (`QueryIntent.exclude`). An entity holding at least half
+  of its ranking raises a hint until some search has ranked without it.
+- **More per search.** Aggregate shapes `profile` (count, `dc` of up to four
+  fields, first and last seen), `describe` (`fieldsummary` of the narrowed
+  events; leading values become candidate entities) and `max-length`
+  (dimension `length`). Tests: `tests/threat-hunting/aggregate-shapes.test.ts`.
+- **Cost.** `CachedSplunkProvider` shares discovery, field profiles and
+  identical searches inside one process for five minutes. An unnarrowed search
+  that ran out of time records how many events its window held; a window
+  holding 80% of that or more is refused at once. Tests:
+  `tests/threat-hunting/search-cost.test.ts`.
+- **Many sources.** `planning/field-kinds.ts`: fields are tagged by the kind of
+  value their samples hold; the planner is shown in full the six estate
+  sources whose names share most words with the brief plus every source it
+  opened or searched, and the rest by name with `fieldsHidden`. Sourcetype
+  discovery reads eight more windows of history
+  (`discoveryHistoryWindows`). Tests:
+  `tests/threat-hunting/source-disclosure.test.ts`.
 - **Markers are leads.** When the brief claims a dimension and the measured
   rule yields no indicator, concept markers found in the sample do not support;
   the verdict reason lists them as leads.

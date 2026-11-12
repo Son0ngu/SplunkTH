@@ -29,7 +29,8 @@ Copy `.env.example` to `.env`. `.env` is git-ignored.
 | `SPLUNK_MCP_INDEXES` | yes | Comma-separated index allowlist. Wildcards are refused |
 | `SPLUNK_MCP_ESTATE_WINDOW` | no | `earliest,latest` ISO instants for data whose "now" is not the wall clock |
 | `SPLUNKTH_KNOWLEDGE_PACK` | no | Path to your estate's knowledge pack ([section 6](#6-knowledge-packs)) |
-| `SPLUNKTH_DATABASE_URL` | no | PostgreSQL for the cross-hunt graph ([The database](#the-database)). Unset: hunts run, the cross-hunt views answer "unavailable" |
+| `SPLUNKTH_AUTH` | no | `local` enables database users, revocable sessions, CSRF and RBAC; `off` is single-operator development mode |
+| `SPLUNKTH_DATABASE_URL` | with local auth | PostgreSQL for console users/sessions and the cross-hunt graph ([The database](#the-database)). Unset with auth off: hunts run, cross-hunt views answer "unavailable" |
 | `SPLUNKTH_TEST_DATABASE_URL` | no | The database `npm run test:db` uses, in throwaway schemas |
 | `SPLUNKTH_UI_PORT` | no | UI port, default `4718` |
 | `SPLUNKTH_UI_TOKEN` | no | Fixed UI token (16+ characters); random per run otherwise |
@@ -46,6 +47,18 @@ ssh -N -L 127.0.0.1:3008:127.0.0.1:3008 user@splunk-host
 Start it with `npm run frontend` and open `http://127.0.0.1:4718/`.
 `Ctrl/⌘+K` opens the navigation palette; the button at the top right switches
 between the dark and light themes.
+
+With `SPLUNKTH_AUTH=local`, sign in first. The account control at the bottom of
+the rail opens Profile, Appearance, System status and Sign out. The
+profile screen shows the effective roles/capabilities and changes the password;
+changing it revokes every other session belonging to that user.
+
+Create or reset a local user from a terminal. The password prompt does not put
+the password in the process arguments, shell history or database in plaintext:
+
+```bash
+npm run user:create -- analyst "SOC Analyst" "analyst-t2"
+```
 
 | Screen | Use it to |
 |---|---|
@@ -277,6 +290,29 @@ change to the code: the agent reads the field names and chooses.
   "subsequently", "correlate", "chain") claims linkage, and is supported only
   when one entity's value was found in a second source and its events there
   were read.
+
+**The hunt plan.** Before the first search the agent restates the brief as
+questions, one per thing the brief asks to find, measure or determine. Every
+search names the question it answers, the summary shows which searches
+answered which question, and no conclusion is accepted while a question has no
+search and one can still be run.
+
+**More per search.** `measure: "profile"` returns the event count, the variety
+of up to four fields and the first and last time seen per group in one search;
+`measure: "describe"` returns every field of an entity's events with its
+leading values, which become entities the agent can narrow to;
+`measure: "max-length"` ranks groups by the longest value of a field;
+`excludeEntityIds` ranks again without an actor that dominates.
+
+**Many sources.** The agent is shown in full the sources a named concept
+claimed, those it opened, and the six whose names share most words with the
+brief. Other sources are listed by name; naming one in `VERIFY_TELEMETRY`
+lists its fields. Fields are grouped by the kind of value they hold, which is
+where a value can be followed from one source into another.
+
+`npm run eval -- eval/scenarios/<dir> [--repeat N] [--only ID,ID]` runs
+scenarios with known answers and prints how often the hunt was right
+(`eval/scenarios/README.md`).
 
 One search sees at most seven days, and an estate usually holds more. So when
 the history is longer than one window, the system first reads **when** each
@@ -553,6 +589,7 @@ once it holds more than the derived index.
 | Script | Purpose |
 |---|---|
 | `npm run frontend` (alias `mvp`) | Start the UI and REST API |
+| `npm run user:create -- <username> "<display name>" "<role[,role]>"` | Create or reset a local console user through a non-echoed password prompt |
 | `npm start` | CLI |
 | `npm test` | Deterministic test suite, offline. Tests that need PostgreSQL are reported as skipped |
 | `npm run test:db` | The same suite with `.env` loaded, so the PostgreSQL tests run against `SPLUNKTH_TEST_DATABASE_URL` |

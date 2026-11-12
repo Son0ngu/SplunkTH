@@ -103,6 +103,14 @@ export interface SplunkMCPProviderOptions {
   discoveryLookbackSeconds?: number
   /** Cap on sourcetypes discovery returns. Bounds a broad estate (§8). */
   maxDiscoveredSourcetypes?: number
+  /**
+   * How many further windows of history sourcetype discovery reads, stepping
+   * back from the estate's end, each as wide as one search may be. A
+   * sourcetype that stopped reporting before the newest window is otherwise
+   * never seen, and a hunt cannot ask about telemetry it was not shown.
+   * Needs a configured `estateWindow`. Default 0: the newest window alone.
+   */
+  discoveryHistoryWindows?: number
   /** Cap on fields profiling returns per sourcetype. */
   maxProfiledFields?: number
   /** Cap on sample values retained per field (§9: "bounded sample values"). */
@@ -169,6 +177,7 @@ export class SplunkMCPProvider implements SplunkProvider {
   #discoveryIndexes: readonly string[]
   #discoveryLookbackSeconds: number
   #maxSourcetypes: number
+  #discoveryHistoryWindows: number
   #maxFields: number
   #maxSamples: number
   #now: () => Date
@@ -203,6 +212,7 @@ export class SplunkMCPProvider implements SplunkProvider {
     this.#discoveryLookbackSeconds =
       options.discoveryLookbackSeconds ?? DEFAULT_DISCOVERY_LOOKBACK_SECONDS
     this.#maxSourcetypes = options.maxDiscoveredSourcetypes ?? DEFAULT_MAX_SOURCETYPES
+    this.#discoveryHistoryWindows = options.discoveryHistoryWindows ?? 0
     this.#maxFields = options.maxProfiledFields ?? DEFAULT_MAX_FIELDS
     this.#maxSamples = options.maxSampleValues ?? DEFAULT_MAX_SAMPLES
     this.#now = options.now ?? (() => new Date())
@@ -302,9 +312,18 @@ export class SplunkMCPProvider implements SplunkProvider {
     // different window starts — a difference of milliseconds that nothing would
     // ever explain.
     const window = this.#discoveryWindow()
-    const raw = await this.#call("discoverSourcetypes", () =>
+    const newest = await this.#call("discoverSourcetypes", () =>
       this.#transport.listSourcetypes(scope, window),
     )
+    // Earlier windows add the sourcetypes that had stopped by the newest one.
+    // The first sighting of a name is kept: it is the most recent.
+    const raw = [...newest]
+    for (const earlier of this.#historyWindows()) {
+      const found = await this.#call("discoverSourcetypes", () => this.#transport.listSourcetypes(scope, earlier))
+      for (const entry of found) {
+        if (!raw.some((known) => known.name === entry.name)) raw.push(entry)
+      }
+    }
 
     const mapped: LiveSourcetype[] = raw.slice(0, this.#maxSourcetypes).map((entry) => ({
       name: entry.name,
@@ -590,6 +609,23 @@ export class SplunkMCPProvider implements SplunkProvider {
       new Date(latestMs).toISOString(),
     )
     return isRefusal(resolved) ? this.#discoveryWindow() : resolved
+  }
+
+  /** The windows of history before the newest one, newest first, inside the estate. */
+  #historyWindows(): SearchWindow[] {
+    const estate = this.#estateWindow
+    if (estate === undefined || this.#discoveryHistoryWindows <= 0) return []
+    const floor = Date.parse(estate.earliest)
+    const windows: SearchWindow[] = []
+    let latestMs = Date.parse(estate.latest)
+    for (let step = 0; step < this.#discoveryHistoryWindows; step += 1) {
+      const earliestMs = Math.max(latestMs - MAX_SEARCH_WINDOW_SECONDS * 1000, floor)
+      if (!(earliestMs < latestMs)) break
+      const resolved = trySearchWindow(new Date(earliestMs).toISOString(), new Date(latestMs).toISOString())
+      if (!isRefusal(resolved)) windows.push(resolved)
+      latestMs = earliestMs
+    }
+    return windows
   }
 
   #discoveryWindow(): SearchWindow {

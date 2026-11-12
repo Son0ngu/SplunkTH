@@ -495,10 +495,10 @@ export function buildHuntGraph(
     nodes.push({
       id,
       kind: "analysis",
-      label:
-        analysis.confidence === undefined
-          ? analysis.stance
-          : `${analysis.stance} ${Math.round(analysis.confidence * 100)}%`,
+      // A finding is evidence prose, not an entity. Showing only its stance
+      // made several findings look like anonymous entity markers in the 3D
+      // view; the stance and confidence remain explicit facts and colours.
+      label: clip(analysis.finding === "" ? analysis.stance : analysis.finding),
       state: analysis.stance,
       weight: 0.45,
       facts: facts([

@@ -1,0 +1,20 @@
+{
+  "id": "hunt-removable-media-script-chain",
+  "threat": {
+    "id": "hunt-removable-media-script-chain",
+    "kind": "threat-intelligence",
+    "title": "Removable-media document spawning a script-based payload chain",
+    "text": "Threat context:\nHypothesis: A user may have opened a document from removable media that initiated\na script-based malware chain.\n\nHunt fleet-wide for newly observed USB devices followed by Office document access,\ncommand shell or script interpreter execution, unusually long command lines,\ntemporary executable creation and outbound network activity.\n\nBuild an ordered timeline only for hosts matching more than one stage. Identify\nthe involved user, host, removable device, parent-child process chain and network\ndestinations. A USB insertion alone is not malicious."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "we8105desk",
+      "bob.smith",
+      "MIRANDA_PRI",
+      "Miranda_Tate_unveiled.dotm",
+      "121214.tmp",
+      "192.168.250.100"
+    ]
+  }
+}

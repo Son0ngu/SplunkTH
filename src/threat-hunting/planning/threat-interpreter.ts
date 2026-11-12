@@ -74,7 +74,7 @@ interface Signal {
  * Words by which a brief claims a measurable dimension. They describe the shape
  * of behaviour (how much, how varied) and name no product, tool or dataset.
  */
-const DIMENSION_SIGNALS: readonly { dimension: "volume" | "breadth" | "linkage"; pattern: RegExp }[] = [
+const DIMENSION_SIGNALS: readonly { dimension: "volume" | "breadth" | "linkage" | "length"; pattern: RegExp }[] = [
   {
     dimension: "volume",
     pattern:
@@ -84,6 +84,10 @@ const DIMENSION_SIGNALS: readonly { dimension: "volume" | "breadth" | "linkage";
     dimension: "breadth",
     pattern:
       /\b(broad|wide range|many different|numerous distinct|enumerat\w*|scan(s|ning|ner)?|spray(ing)?|sweep(ing)?|coverage|diversity|distinct[- ]\w+ count|variety of)\b/,
+  },
+  {
+    dimension: "length",
+    pattern: /\b(unusually|abnormally|very|excessively) long\b|\blong (command|query|request|string|name)s?\b|\blength\b/,
   },
   {
     // One stage and then another: the claim is that the two are the same story.

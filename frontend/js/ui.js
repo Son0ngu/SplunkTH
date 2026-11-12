@@ -84,11 +84,51 @@ export function tile({ span = "4", label, value, meta, body, actions, inset = fa
   )
 }
 
+let collapsibleSequence = 0
+
+/**
+ * Turns an existing card into an accessible expandable/collapsible panel.
+ * The card and all of its live controls stay mounted; collapsing only hides
+ * the content wrapper, so typed values, scroll positions and event handlers
+ * are preserved.
+ */
+export function makeCollapsible(node, { label = "panel", collapsed = false } = {}) {
+  if (node.classList.contains("collapsible-panel")) return { node, content: node.querySelector(":scope > .collapsible-panel-content") }
+  const head = [...node.children].find((child) => child.classList?.contains("tile-head"))
+  if (head === undefined) throw new Error("a collapsible panel needs a direct tile-head")
+  const id = `collapsible-panel-${++collapsibleSequence}`
+  const content = h("div", { class: "collapsible-panel-content", id })
+  for (const child of [...node.children]) if (child !== head) content.append(child)
+  const icon = h("span", { class: "panel-toggle-icon", "aria-hidden": "true" }, "⌃")
+  const text = h("span", { class: "panel-toggle-text" })
+  const toggle = h("button", {
+    type: "button",
+    class: "panel-toggle",
+    "aria-controls": id,
+    onClick: () => setCollapsed(node.dataset.collapsed !== "true"),
+  }, icon, text)
+  head.append(toggle)
+  node.append(content)
+  node.classList.add("collapsible-panel")
+
+  function setCollapsed(next) {
+    node.dataset.collapsed = String(next)
+    content.hidden = next
+    toggle.setAttribute("aria-expanded", String(!next))
+    toggle.setAttribute("aria-label", `${next ? "Expand" : "Collapse"} ${label}`)
+    toggle.title = `${next ? "Expand" : "Collapse"} ${label}`
+    text.textContent = next ? "Expand" : "Collapse"
+  }
+
+  setCollapsed(collapsed)
+  return { node, content, toggle, setCollapsed }
+}
+
 export function pageIntro(kicker, title, description, actions) {
   return h(
     "section",
     { class: "page-intro span-all" },
-    h("div", { class: "page-intro-copy" }, h("div", { class: "eyebrow" }, kicker), h("h2", {}, title), h("p", {}, description)),
+    h("div", { class: "page-intro-copy" }, h("div", { class: "eyebrow" }, kicker), h("h2", {}, title), description === undefined ? null : h("p", {}, description)),
     actions === undefined ? null : h("div", { class: "page-intro-actions" }, actions),
   )
 }

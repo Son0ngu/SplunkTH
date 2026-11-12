@@ -18,6 +18,10 @@ a route changes this file in the same task.
 
 - Every request carries the page token in `X-SplunkTH-Token`. A missing or wrong
   token is `401`.
+- With `SPLUNKTH_AUTH=local`, a successful `POST /api/auth/login` sets an
+  HttpOnly, SameSite=Strict browser session. Every subsequent state-changing
+  request also carries the session's `X-SplunkTH-CSRF` value. Missing or expired
+  sessions are `401`; a missing or wrong CSRF value is `403`.
 - With `SPLUNKTH_AUTH=proxy` the request also carries the identity headers set
   by the authenticating proxy (card P2-02). No identity is `401`.
 - Bodies and responses are JSON. A response is `{ "ok": true, "data": … }` or
@@ -67,6 +71,13 @@ a route changes this file in the same task.
 
 | Method and path | Capability | Purpose |
 |---|---|---|
+| `POST /api/auth/login` | public | Verify a local username and password; create an eight-hour session |
+| `GET /api/auth/session` | public | Restore the signed-in identity and rotate its CSRF value |
+| `POST /api/auth/logout` | signed in | Revoke the current session |
+| `POST /api/auth/password` | signed in | Change the current user's password and revoke their other sessions |
+
+| Method and path | Capability | Purpose |
+|---|---|---|
 | `GET /api/me` | none | The acting principal |
 | `GET /api/audit?after=<seq>&limit=<n>` | `audit.read` | Audit records, oldest first after `seq` |
 | `GET /api/audit/verify` | `audit.read` | Check the hash chain |
@@ -77,7 +88,7 @@ export interface MeResponse {
   readonly displayName: string
   readonly roles: readonly string[]
   readonly capabilities: readonly string[]
-  readonly authMode: "off" | "proxy"
+  readonly authMode: "off" | "local" | "proxy"
   readonly mode: "sealed" | "sovereign" | "lab"
 }
 export interface AuditRecordResponse {

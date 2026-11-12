@@ -344,6 +344,8 @@ export function validateAction(raw: unknown): ValidationResult {
           }
         }
       }
+      validateIdList(raw, "questionIds", /^q[1-9]\d*$/, violations)
+      validateIdList(raw, "excludeEntityIds", /./, violations)
       validateTimeRange(raw["desiredTimeRangeSeconds"], violations)
       validateWindowOffset(raw["windowEndOffsetSeconds"], violations)
       if (raw["candidateEntityIds"] !== undefined && asStringArray(raw["candidateEntityIds"]) === undefined) {
@@ -354,20 +356,45 @@ export function validateAction(raw: unknown): ValidationResult {
         })
       }
       const measure = raw["measure"]
-      if (measure !== undefined && measure !== "count" && measure !== "distinct") {
+      if (measure !== undefined && !(MEASURES as readonly unknown[]).includes(measure)) {
         violations.push({
           code: "wrong-field-type",
           field: "measure",
-          message: "`measure`, when present, must be \"count\" or \"distinct\".",
+          message: `\`measure\`, when present, must be one of: ${MEASURES.join(", ")}.`,
         })
       }
+      const measureFields = raw["measureFields"]
+      if (measure === "profile") {
+        const fields = asStringArray(measureFields)
+        if (fields === undefined || fields.length === 0 || fields.length > MAX_PROFILE_FIELDS) {
+          violations.push({
+            code: "missing-field",
+            field: "measureFields",
+            message: `\`measure: "profile"\` requires \`measureFields\`: one to ${MAX_PROFILE_FIELDS} fields whose variety is counted.`,
+          })
+        } else if (fields.some((field) => !isBareFieldIdentifier(field))) {
+          violations.push({ code: "invalid-identifier", field: "measureFields", message: "a `measureFields` entry is not a bare field identifier." })
+        }
+      } else if (measureFields !== undefined) {
+        violations.push({ code: "wrong-field-type", field: "measureFields", message: "`measureFields` is only meaningful with `measure: \"profile\"`." })
+      }
+      if (measure === "describe") {
+        if ((groupBy ?? []).length > 0) {
+          violations.push({ code: "wrong-field-type", field: "groupBy", message: "`measure: \"describe\"` summarises every field: `groupBy` must be empty." })
+        }
+        if ((asStringArray(raw["candidateEntityIds"]) ?? []).length === 0) {
+          violations.push({ code: "missing-field", field: "candidateEntityIds", message: "`measure: \"describe\"` describes the events of named entities: give `candidateEntityIds`." })
+        }
+      } else if ((measure === "profile" || measure === "max-length") && (groupBy ?? []).length === 0) {
+        violations.push({ code: "missing-field", field: "groupBy", message: `\`measure: "${measure}"\` ranks groups: give one \`groupBy\` field.` })
+      }
       const measureField = raw["measureField"]
-      if (measure === "distinct") {
+      if (measure === "distinct" || measure === "max-length") {
         if (typeof measureField !== "string" || measureField.trim() === "") {
           violations.push({
             code: "missing-field",
             field: "measureField",
-            message: "`measure: \"distinct\"` requires `measureField`: the field whose different values are counted.",
+            message: `\`measure: "${measure}"\` requires \`measureField\`: the field that is measured.`,
           })
         } else if (!isBareFieldIdentifier(measureField)) {
           violations.push({
@@ -380,7 +407,7 @@ export function validateAction(raw: unknown): ValidationResult {
         violations.push({
           code: "wrong-field-type",
           field: "measureField",
-          message: "`measureField` is only meaningful with `measure: \"distinct\"`.",
+          message: "`measureField` is only meaningful with `measure: \"distinct\"` or `\"max-length\"`.",
         })
       }
       break
@@ -409,6 +436,8 @@ export function validateAction(raw: unknown): ValidationResult {
           })
         }
       }
+      validateIdList(raw, "questionIds", /^q[1-9]\d*$/, violations)
+      validateIdList(raw, "excludeEntityIds", /./, violations)
       validateTimeRange(raw["desiredTimeRangeSeconds"], violations)
       validateWindowOffset(raw["windowEndOffsetSeconds"], violations)
       const samples = raw["maxSamplesRequested"]
@@ -504,6 +533,19 @@ export function validateAction(raw: unknown): ValidationResult {
   return violations.length > 0
     ? { ok: false, violations }
     : { ok: true, action: raw as unknown as HuntAction }
+}
+
+/** The closed set of aggregate measures a planner may ask for. */
+export const MEASURES = ["count", "distinct", "profile", "max-length", "describe"] as const
+export const MAX_PROFILE_FIELDS = 4
+
+/** An optional list of ids: when present, a non-empty array of strings of the given form. */
+function validateIdList(raw: Record<string, unknown>, field: string, form: RegExp, violations: Violation[]): void {
+  if (raw[field] === undefined) return
+  const ids = asStringArray(raw[field])
+  if (ids === undefined || ids.length === 0 || ids.some((id) => !form.test(id))) {
+    violations.push({ code: "wrong-field-type", field, message: `\`${field}\`, when present, is a non-empty array of ids.` })
+  }
 }
 
 function requireHypothesisId(raw: Record<string, unknown>, violations: Violation[]): void {
@@ -619,7 +661,12 @@ export interface StateValidationContext {
    */
   entityMeasurements?: Readonly<Record<string, readonly string[]>>
   /** The entities whose raw events were retrieved, so a person can read what they did. */
-  entitiesRead?: readonly string[]
+  entitiesRead?: readonly string[]  /**
+   * The hunt plan, when this hunt runs with one: the ids of the questions the
+   * planner stated. A search is refused before the plan exists, and must name
+   * the question it answers once it does.
+   */
+  plan?: { readonly questionIds: readonly string[] }
 }
 
 /**
@@ -657,6 +704,36 @@ export function validateAgainstState(
         message:
           `\`${action.hypothesisId}\` is not a hypothesis in this hunt. Known: ` +
           `${context.hypothesisIds.join(", ") || "(none)"}.`,
+      })
+    }
+  }
+
+  if ((action.type === "RUN_EVIDENCE_SEARCH" || action.type === "RUN_AGGREGATE_SEARCH") && context.plan !== undefined) {
+    const known = context.plan.questionIds
+    const named = action.questionIds ?? []
+    if (known.length === 0) {
+      violations.push({
+        code: "action-not-allowed-here",
+        message:
+          "no search before the hunt plan. Use REFINE_HYPOTHESIS and list in `revisedObservables` every separate thing " +
+          "the brief asks to find, measure or determine, one per entry, with its qualifiers. Each becomes a question.",
+      })
+    } else if (named.length === 0 || named.some((id) => !known.includes(id))) {
+      violations.push({
+        code: "missing-field",
+        field: "questionIds",
+        message: `name the question(s) this search answers in \`questionIds\`, from: ${known.join(", ")}.`,
+      })
+    }
+  }
+
+  if (action.type === "RUN_AGGREGATE_SEARCH") {
+    const unknown = (action.excludeEntityIds ?? []).filter((id) => !context.candidateEntityIds.includes(id))
+    if (unknown.length > 0) {
+      violations.push({
+        code: "unknown-entity",
+        field: "excludeEntityIds",
+        message: `entity id(s) not surfaced by any aggregate: ${unknown.join(", ")}. Only an observed entity can be left out.`,
       })
     }
   }

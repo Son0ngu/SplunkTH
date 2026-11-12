@@ -60,6 +60,14 @@ HOW TO CHOOSE
   hypothesis describes, and when the hypothesis has several stages (something
   arrives, then something runs; a name is resolved, then something is fetched)
   expect each stage in a DIFFERENT source.
+- A mapping with "fieldsHidden" is a source whose field list was left out
+  because its names share little with the brief. That is a guess about
+  relevance, not a fact: if the hypothesis may live there, name the source in
+  VERIFY_TELEMETRY "concepts" and its fields are listed from then on.
+- "kinds" groups a mapping's fields by the kind of value they were seen to
+  hold (address, domain, url, path, hash, email). Fields of the same kind in
+  two sources can hold the same value: that is where to follow an entity, and
+  the field to group by when you look for it there.
 - Every groupBy entry and every "measureField" must be one of the selected
   mapping's exact "usableFields" (or a role it exposes). To rank actors, group
   by the field that identifies the actor.
@@ -136,6 +144,17 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   "measureField" set to the role whose variety matters (for example group by
   the source and measure the request). The count column then holds the number
   of different values per group, and "standing" ranks groups by that number.
+- ASK FOR MORE IN ONE SEARCH. "measure": "profile" with "measureFields" (up to
+  four fields) returns, per group, the event count, how many different values
+  each of those fields takes, and when the group was first and last seen: one
+  search where "count" and several "distinct" searches would take four.
+- "measure": "describe" with "candidateEntityIds" and an empty "groupBy"
+  returns every field of those entities' events with how many values it takes
+  and which values lead. Use it once you hold an entity: it shows what the
+  entity targeted, how it identified itself and what came back, and each
+  leading value becomes a candidate entity you can narrow to or leave out.
+- "measure": "max-length" with "measureField" ranks groups by the longest
+  value of that field (a command line, a query name, a request).
 - "evidence.observations" lists the entities already measured as outliers and
   on which dimension. A hypothesis about volume and breadth needs both measured
   on the same group-by field: one aggregate with the default measure, one with
@@ -145,6 +164,22 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   into another source ("linkedTo") and found there in that many events. A
   hypothesis about stages needs it: the stage seen in one source, the same
   value found in the next, and the raw events of that second source read.
+- PLAN FIRST. When "evidence.questions" is empty and searches are refused for
+  want of a plan, use REFINE_HYPOTHESIS: keep the statement, and put in
+  "revisedObservables" every separate thing the brief asks to find, measure or
+  determine, one per entry, in the brief's own words and with its qualifiers
+  ("POST requests to administrator paths, per source", not "requests").
+  Do not merge two measures into one entry and do not add what the brief does
+  not ask. Each entry becomes a question q1, q2, …
+- Every search then names, in "questionIds", the question(s) it answers. A
+  search answers a question only when it measures THAT thing inside THAT
+  qualifier: first surface the qualifier's values, narrow to them, then rank.
+  A question with no search is shown as open, and a conclusion waits for it
+  while a search can still be run.
+- ONE ACTOR CAN HIDE THE REST. When one entity holds most of a ranking, it is
+  one answer, and it may not be the one the brief is about. Rank again with
+  that entity in "excludeEntityIds" and compare who stands out behind it with
+  what each question asks before you settle on an entity.
 - CONCLUDE ABOUT ONE ENTITY. When the searches point at one entity, name it in
   "entityId" and cite, in "measurementIds", the ids from "evidence.searches" of
   the searches that measured it. Write no number yourself: the system reads
@@ -224,9 +259,12 @@ function actionSchemaTable(): string {
     groupBy: "array of strings (field ROLE names, e.g. host, user, process)",
     candidateEntityIds:
       "array of strings (ids from a prior aggregate's candidate entities; OPTIONAL on RUN_AGGREGATE_SEARCH, where it narrows the aggregate to those entities)",
-    measure: "one of: count, distinct (optional on RUN_AGGREGATE_SEARCH; default count)",
-    measureField:
-      "string (a field ROLE of the same mapping; required when measure is distinct, and only then)",
+    excludeEntityIds:
+      "array of strings (OPTIONAL; candidate entity ids to leave out of this aggregate, to see who stands out behind a dominant one)",
+    questionIds: "array of strings (ids from evidence.questions that this search answers, e.g. [\"q2\"])",
+    measure: "one of: count, distinct, profile, max-length, describe (optional on RUN_AGGREGATE_SEARCH; default count)",
+    measureField: "string (a field of the same mapping; required when measure is distinct or max-length, and only then)",
+    measureFields: "array of 1 to 4 strings (fields of the same mapping; required when measure is profile, and only then)",
     maxSamplesRequested: "number",
     revisedStatement: "string",
     revisedObservables: "array of strings",

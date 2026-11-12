@@ -78,6 +78,9 @@ import {
 import type { ThreatInput } from "../threat-hunting/types/threat.ts"
 import { executionFromOutcome, HuntProgram } from "../threat-hunting/program/hunt-program.ts"
 import { JsonFileHuntProgramStore } from "../threat-hunting/program/store.ts"
+import { authorize, capabilitiesOf, LOCAL_OPERATOR, type Principal } from "../access/principal.ts"
+import { policyFor } from "../access/http-policy.ts"
+import { ConsoleUserStore } from "../access/user-store.ts"
 
 export interface FrontendDependencies {
   readonly splunk?: SplunkProvider
@@ -117,6 +120,8 @@ class RequestBodyError extends Error {
 
 const MAX_BODY_BYTES = 1_048_576
 const DEFAULT_PORT = 4718
+const SESSION_COOKIE = "splunkth_session"
+type FrontendAuthMode = "off" | "local"
 
 const MIME: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -172,7 +177,14 @@ export async function startFrontendServer(
   const databaseUrl = (env["SPLUNKTH_DATABASE_URL"] ?? "").trim()
   // A URL that cannot be read stops the server: a typo must not mean "no database".
   if (databaseUrl !== "") parseDatabaseUrl(databaseUrl)
+  const authMode = parseFrontendAuthMode(env["SPLUNKTH_AUTH"])
+  if (authMode === "local" && databaseUrl === "") {
+    throw new Error("SPLUNKTH_DATABASE_URL is required when SPLUNKTH_AUTH=local")
+  }
   let graphStore: Promise<Store> | undefined
+  const consoleUsers = authMode === "local"
+    ? new ConsoleUserStore(await (graphStore ??= openStore(databaseUrl)), { now: clock })
+    : undefined
   const huntJobs = new HuntJobService({
     rootDirectory: stateRoot,
     workingDirectory: options.projectRoot,
@@ -245,7 +257,96 @@ export async function startFrontendServer(
         sendJson(res, 401, { ok: false, error: "missing or invalid X-SplunkTH-Token" })
         return
       }
-      await routeApi(req, res, url)
+      const method = req.method ?? "GET"
+      const path = url.pathname
+      if (method === "POST" && path === "/api/auth/login") {
+        if (consoleUsers === undefined) {
+          sendJson(res, 409, { ok: false, error: "local authentication is not enabled" })
+          return
+        }
+        const body = await readJson(req)
+        const username = typeof body["username"] === "string" ? body["username"] : ""
+        const password = typeof body["password"] === "string" ? body["password"] : ""
+        const result = await consoleUsers.login(username, password)
+        if (result.kind === "invalid") {
+          sendJson(res, 401, { ok: false, error: "Invalid username or password" })
+          return
+        }
+        setSessionCookie(res, result.sessionToken)
+        sendJson(res, 200, {
+          ok: true,
+          data: sessionPayload(result.session.principal, result.session.username, authMode, result.session.expiresAt, result.csrfToken),
+        })
+        return
+      }
+
+      const session = consoleUsers === undefined
+        ? undefined
+        : await consoleUsers.session(cookieValue(req.headers.cookie, SESSION_COOKIE) ?? "")
+      if (method === "GET" && path === "/api/auth/session") {
+        if (authMode === "off") {
+          sendJson(res, 200, { ok: true, data: sessionPayload(LOCAL_OPERATOR, "local-soc", authMode) })
+        } else if (session === undefined) {
+          sendJson(res, 200, { ok: true, data: { authenticated: false, authMode } })
+        } else {
+          const csrfToken = await consoleUsers!.rotateCsrf(session)
+          sendJson(res, 200, { ok: true, data: sessionPayload(session.principal, session.username, authMode, session.expiresAt, csrfToken) })
+        }
+        return
+      }
+      if (authMode === "local" && session === undefined) {
+        clearSessionCookie(res)
+        sendJson(res, 401, { ok: false, error: "Sign in to continue" })
+        return
+      }
+      const principal = session?.principal ?? LOCAL_OPERATOR
+      if (method !== "GET" && method !== "HEAD" && authMode === "local") {
+        const csrf = singleHeader(req.headers["x-splunkth-csrf"])
+        if (session === undefined || !consoleUsers!.csrfMatches(session, csrf)) {
+          sendJson(res, 403, { ok: false, error: "invalid or missing CSRF token" })
+          return
+        }
+      }
+      if (method === "POST" && path === "/api/auth/logout") {
+        await consoleUsers?.logout(session!)
+        clearSessionCookie(res)
+        sendJson(res, 200, { ok: true, data: { authenticated: false } })
+        return
+      }
+      if (method === "POST" && path === "/api/auth/password") {
+        const body = await readJson(req)
+        const currentPassword = typeof body["currentPassword"] === "string" ? body["currentPassword"] : ""
+        const newPassword = typeof body["newPassword"] === "string" ? body["newPassword"] : ""
+        let changed = false
+        try {
+          changed = await consoleUsers!.changePassword(session!, currentPassword, newPassword)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+          return
+        }
+        if (!changed) {
+          sendJson(res, 400, { ok: false, error: "Current password is incorrect" })
+          return
+        }
+        sendJson(res, 200, { ok: true, data: { changed: true } })
+        return
+      }
+      if (method === "GET" && path === "/api/me") {
+        sendJson(res, 200, {
+          ok: true,
+          data: sessionPayload(principal, session?.username ?? "local-soc", authMode, session?.expiresAt),
+        })
+        return
+      }
+      const policy = policyFor(method, path)
+      if (policy?.capability !== undefined) {
+        const decision = authorize(principal, policy.capability, policy.resource)
+        if (decision.kind !== "allow") {
+          sendJson(res, 403, { ok: false, error: "forbidden", capability: policy.capability })
+          return
+        }
+      }
+      await routeApi(req, res, url, principal)
       return
     }
 
@@ -256,6 +357,7 @@ export async function startFrontendServer(
     req: IncomingMessage,
     res: ServerResponse,
     url: URL,
+    principal: Principal,
   ): Promise<void> {
     const path = url.pathname
     const method = req.method ?? "GET"
@@ -390,14 +492,10 @@ export async function startFrontendServer(
       const body = await readJson(req)
       const name = typeof body["name"] === "string" ? body["name"] : ""
       const file = proposalFile(proposalsDir, name)
-      const reviewer = typeof body["reviewer"] === "string" ? body["reviewer"].trim() : ""
+      const reviewer = actorId(body["reviewer"], "reviewer", principal, authMode)
       const decision = typeof body["decision"] === "string" ? body["decision"].trim() : ""
       if (file === undefined) {
         sendJson(res, 404, { ok: false, error: "no such proposal" })
-        return
-      }
-      if (reviewer === "") {
-        sendJson(res, 400, { ok: false, error: "`reviewer` is required; never inferred" })
         return
       }
       if (!["approve", "reject", "needs-work"].includes(decision)) {
@@ -520,10 +618,7 @@ export async function startFrontendServer(
       }
       const run = huntJobs.submit({
         threat,
-        startedBy:
-          typeof body["operatorId"] === "string" && body["operatorId"].trim() !== ""
-            ? body["operatorId"].trim()
-            : "local-soc",
+        startedBy: actorId(body["operatorId"], "operatorId", principal, authMode, "local-soc"),
         planner: providerId,
         ...(justification === undefined ? {} : { noExclusionsJustification: justification }),
         ...(approvalMode === undefined ? {} : { approvalMode }),
@@ -562,7 +657,7 @@ export async function startFrontendServer(
     const huntCancel = /^\/api\/hunts\/([^/]+)\/cancel$/.exec(path)
     if (method === "POST" && huntCancel !== null) {
       const body = await readJson(req)
-      const operatorId = requiredString(body["operatorId"], "operatorId")
+      const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode)
       const comment = requiredString(body["comment"], "comment")
       try {
         const run = huntJobs.cancel(
@@ -589,7 +684,7 @@ export async function startFrontendServer(
         const run = huntJobs.addContext({
           runId: decodeURIComponent(huntContext[1] ?? ""),
           expectedRevision: requiredNumber(body["expectedRevision"], "expectedRevision"),
-          operatorId: requiredString(body["operatorId"], "operatorId"),
+          operatorId: actorId(body["operatorId"], "operatorId", principal, authMode),
           text: requiredString(body["text"], "text"),
         })
         sendJson(res, 200, { ok: true, data: publicRun(run) })
@@ -616,7 +711,7 @@ export async function startFrontendServer(
         sendJson(res, 403, { ok: false, error: refusal })
         return
       }
-      const operatorId = requiredString(body["operatorId"], "operatorId")
+      const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode)
       const runId = decodeURIComponent(huntMode[1] ?? "")
       const current = huntJobs.runs.get(runId)
       if (current === undefined) {
@@ -720,7 +815,7 @@ export async function startFrontendServer(
       const body = await readJson(req)
       const runId = decodeURIComponent(huntFinding[1] ?? "")
       const expectedRevision = requiredNumber(body["expectedRevision"], "expectedRevision")
-      const reviewerId = requiredString(body["reviewerId"], "reviewerId")
+      const reviewerId = actorId(body["reviewerId"], "reviewerId", principal, authMode)
       const decision = body["decision"]
       if (typeof decision !== "string" || !(FINDING_DECISIONS as readonly string[]).includes(decision)) {
         throw new RequestBodyError(`\`decision\` must be one of: ${FINDING_DECISIONS.join(", ")}`)
@@ -782,7 +877,7 @@ export async function startFrontendServer(
       const body = await readJson(req)
       const runId = decodeURIComponent(huntProgram[1] ?? "")
       const expectedRevision = requiredNumber(body["expectedRevision"], "expectedRevision")
-      const operatorId = requiredString(body["operatorId"], "operatorId")
+      const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode)
       const disposition = requiredString(body["disposition"], "disposition")
       const run = huntJobs.runs.get(runId)
       if (run === undefined) {
@@ -849,7 +944,8 @@ export async function startFrontendServer(
     const approvalDecision = /^\/api\/approvals\/([^/]+)\/decision$/.exec(path)
     if (method === "POST" && approvalDecision !== null) {
       const body = await readJson(req)
-      const decision = parseApprovalDecision(body, req.headers["idempotency-key"], clock)
+      const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode)
+      const decision = parseApprovalDecision({ ...body, operatorId }, req.headers["idempotency-key"], clock)
       try {
         const run = await huntJobs.decideApproval({
           approvalId: decodeURIComponent(approvalDecision[1] ?? ""),
@@ -986,6 +1082,75 @@ export async function startFrontendServer(
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
+
+function parseFrontendAuthMode(value: string | undefined): FrontendAuthMode {
+  const normalized = value?.trim() ?? ""
+  if (normalized === "" || normalized === "off") return "off"
+  if (normalized === "local") return "local"
+  throw new Error("SPLUNKTH_AUTH must be off or local")
+}
+
+function singleHeader(value: string | string[] | undefined): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined
+}
+
+function cookieValue(header: string | undefined, name: string): string | undefined {
+  for (const part of (header ?? "").split(";")) {
+    const separator = part.indexOf("=")
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue
+    const value = part.slice(separator + 1).trim()
+    return value === "" ? undefined : value
+  }
+  return undefined
+}
+
+function setSessionCookie(res: ServerResponse, value: string): void {
+  res.setHeader("Set-Cookie", `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`)
+}
+
+function clearSessionCookie(res: ServerResponse): void {
+  res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`)
+}
+
+function sessionPayload(
+  principal: Principal,
+  username: string,
+  authMode: FrontendAuthMode,
+  expiresAt?: string,
+  csrfToken?: string,
+): Json {
+  return {
+    authenticated: true,
+    user: {
+      id: principal.id,
+      username,
+      displayName: principal.displayName,
+      roles: principal.roles,
+    },
+    capabilities: capabilitiesOf(principal),
+    authMode,
+    mode: "sovereign",
+    ...(expiresAt === undefined ? {} : { expiresAt }),
+    ...(csrfToken === undefined ? {} : { csrfToken }),
+  }
+}
+
+function actorId(
+  value: unknown,
+  field: string,
+  principal: Principal,
+  authMode: FrontendAuthMode,
+  fallback?: string,
+): string {
+  if (authMode === "local") {
+    if (typeof value === "string" && value.trim() !== "" && value.trim() !== principal.id) {
+      throw new RequestBodyError(`\`${field}\` must be the signed-in user`)
+    }
+    return principal.id
+  }
+  if (fallback !== undefined && (typeof value !== "string" || value.trim() === "")) return fallback
+  return requiredString(value, field)
+}
 
 async function statusData(
   env: Readonly<Record<string, string | undefined>>,

@@ -39,8 +39,8 @@ before it, so the table can be followed top to bottom.
 | [P0-06](tasks/P0-06-storage.md) | PostgreSQL store with migrations | |
 | [P0-07](tasks/P0-07-eval-harness.md) | One command scores a model on known scenarios | P0-01 |
 
-**Already implemented: P0-01, P0-02, P0-03, P0-05 and P0-06.** Skip these
-cards; the next one to hand out is P0-04. Their tests are
+**Already implemented: P0-01, P0-02, P0-03, P0-05, P0-06 and P0-07.** Skip
+these cards; the next one to hand out is P0-04. Their tests are
 `tests/provider-factory.test.ts`, `tests/threat-hunting/action-schema.test.ts`,
 `tests/threat-hunting/measured-verdict.test.ts`,
 `tests/postgres-client.test.ts` and `tests/storage.test.ts`.

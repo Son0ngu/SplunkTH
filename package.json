@@ -19,6 +19,8 @@
     "live:bots-supervised": "node --env-file-if-exists=.env scripts/live-bots-supervised.ts",
     "mvp": "node --env-file-if-exists=.env scripts/frontend-server.ts",
     "frontend": "node --env-file-if-exists=.env scripts/frontend-server.ts",
+    "user:create": "node --env-file-if-exists=.env scripts/create-console-user.ts",
+    "eval": "node --env-file-if-exists=.env scripts/eval-hunt.ts",
     "build": "npm run typecheck"
   },
   "devDependencies": {
