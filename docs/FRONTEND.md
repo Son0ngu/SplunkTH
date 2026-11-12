@@ -34,13 +34,14 @@ in [DESIGN.md](DESIGN.md) section 9.
 | Screen | Primary task |
 |---|---|
 | Overview | readiness, recent durable runs (a row opens its summary in place), review queue |
-| Agent hunts | submit a threat brief; the live trace, hunt summary, proposed finding, graph and export; past runs open their summary in place |
+| Agent hunts | submit a threat brief; the live trace, hunt summary, proposed findings, measured suspects, routine checks, graph and export; past runs open their summary in place |
 | Decision queue | approve a bounded plan, scope expansion or exact evidence query |
 | Proposals | inspect validation/backtest/overlap and record a human decision |
 | Program | read executions, gaps, metrics and record a program hunt |
 | Data plane | discover live indexes/sourcetypes and locate fields |
 | Baseline | run one bounded behavioral profile |
 | Status | current evidence/model/knowledge readiness; no hard-coded claims |
+| Known benign | routines proposed by checks an analyst ordered; approve (a label in hunts for 30 days) or revoke; needs `soc.manage` to decide |
 | Access | accounts, roles and the permissions matrix; needs `admin.platform` |
 | Profile | signed-in identity, roles, capabilities and password rotation |
 
@@ -64,13 +65,21 @@ A finished run shows a **Hunt summary** between its status and its trace,
 rendered from `summary` on `GET /api/hunts/:runId`. It is a `.tile-grid`: the
 bento's twelve columns inside the result tile, so the metric cards and the tile
 span classes are used there unchanged. Four metric cards carry the statistics;
-then the verdict beside what was not established, the proposed finding when
-there is one, and the traced searches, measurements, entities, evidence and
+then the verdict beside what was not established, one **Proposed finding**
+block per entity the planner named (*n of m* when several), **Measured
+suspects** (every outlier on a claimed dimension and every rarity lead, marked
+*named* or *not named*), **Routine behaviour** when known benign labels or
+checks exist, and the traced searches, measurements, entities, evidence and
 activity peaks as tables. The planner's sentence sits in its own marked block
-(*The planner's words*), apart from the measurements the code read. The
-finding's form posts to `POST /api/hunts/:runId/finding`; once decided, the
-form is replaced by who decided, when, and the note. A decision never changes
-the verdict shown above it. A run without a summary keeps the earlier page.
+(*The planner's words*), apart from the measurements the code read. Each
+finding's form carries its `entityId` and posts to `POST /api/hunts/:runId/finding`;
+once decided, that form is replaced by who decided, when, and the note, read
+from `findingDecisions` (an older run's single answer belongs to its only
+finding). A decision never changes the verdict shown above it. The *Entities
+that stood out* table has a **Routine** column: a **Check** button that posts
+`POST /api/hunts/:runId/routine` for that entity, or the result once checked.
+Measured rarity reads *N times rarer than the median, absent from the window
+before*. A run without a summary keeps the earlier page.
 
 A run on the Agent hunts screen has an **Export** control (`.txt`, `.json`,
 `.xlsx`). It fetches `GET /api/hunts/:runId/export?format=…` with the token

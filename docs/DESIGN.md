@@ -21,7 +21,7 @@ flowchart TB
     PIPE[Query pipeline<br/>mapper → builder → guard]
     CACHE[Provider cache]
     ANA[Reducer · observations · analyzer]
-    SUM[Hunt summary · finding]
+    SUM[Hunt summary · findings · suspects]
     DET[Detection builder<br/>validator · backtest]
   end
   MODEL[(Planner model<br/>DeepSeek or OpenAI-compatible,<br/>local or hosted)]
@@ -108,7 +108,7 @@ flowchart TD
   J --> K[Follow its values into another source]
   K --> L[Raw evidence for that entity]
   L --> M[Conclude: name the entity,<br/>cite the searches that measured it]
-  M --> N[Summary · proposed finding · analyst decision]
+  M --> N[Summary · findings and measured suspects · a decision per finding]
 ```
 
 | Mechanism | Where | What it gives the planner |
@@ -142,13 +142,19 @@ in a sample is a lead, not support.
 | Outcome | Who decides | Effect |
 |---|---|---|
 | Verdict (`supported`, `refuted`, `inconclusive`, `insufficient-environment`) | The evidence rules | The hunt's status; the planner may disagree but not overrule |
-| Finding carried by the evidence | The rules, on the entity the planner named | Shown with its measurements; an analyst signs off |
+| Finding carried by the evidence | The rules, on an entity the planner named | Shown with its measurements; an analyst signs off |
 | Finding proposed by the planner | The planner's judgement of recorded measurements | Status stays `inconclusive`; an analyst confirms or rejects |
+| Measured suspect | Code: an outlier on a dimension the brief claims, or a rarity lead | Listed whether the planner named it or not; never a verdict |
+| Known benign | An analyst, approving a routine a check measured | A label on the entity in later hunts; it filters nothing |
 
-The planner writes no number into a finding. It names an entity and the ids of
-searches that measured it; a cited search that did not measure that entity is
-refused. The analyst's decision is recorded once, beside the finding, and never
-changes the verdict.
+A conclusion may name up to five entities, because a hunt often surfaces more
+than one actor; each is its own finding. The planner writes no number into a
+finding: it names an entity and the ids of searches that measured it, and a
+cited search that did not measure that entity is refused. The analyst decides
+each finding once, beside it, and the decision never changes the verdict.
+Naming a false lead costs an analyst a click; leaving a true one out costs a
+missed attacker, so the summary also lists every measured suspect the planner
+did not name.
 
 ## 5. Trust boundaries
 
@@ -296,9 +302,10 @@ token names.
 │ Program  │  ┌───────────────────────────────┐ ┌──────────────┐  │
 │ Data     │  │ primary content (8)           │ │ side (4)     │  │
 │ Baseline │  └───────────────────────────────┘ └──────────────┘  │
-│ Status   │  ┌────────────────────────────────────────────────┐  │
-│ Access   │  │ table: a row opens its summary in place (12)   │  │
-│ [account]│  └────────────────────────────────────────────────┘  │
+│ Benign   │  ┌────────────────────────────────────────────────┐  │
+│ Status   │  │ table: a row opens its summary in place (12)   │  │
+│ Access   │  └────────────────────────────────────────────────┘  │
+│ [account]│                                                      │
 └──────────┴──────────────────────────────────────────────────────┘
 ```
 
