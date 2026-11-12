@@ -20,6 +20,7 @@ reviews stay in their JSON files under `.splunkth/`.
 |---|---|---|
 | [`hunt_graph`](#hunt_graph) | `graph_runs`, `graph_nodes`, `graph_links` | implemented (id 1) |
 | [`console_auth`](#console_auth) | `console_users`, `console_sessions` | implemented (id 2) |
+| [`console_roles`](#console_roles) | `console_roles` | implemented (id 3) |
 | [`audit_log`](#audit_log) | `audit_log` | P2-05 |
 | [`run_grants`](#run_grants) | `run_grants` | P2-04 |
 | [`kb_chunks`](#kb_chunks) | `kb_chunks` | P1-04 |
@@ -104,6 +105,28 @@ CREATE TABLE console_sessions (
 
 CREATE INDEX console_sessions_user ON console_sessions(user_id, expires_at);
 CREATE INDEX console_sessions_expiry ON console_sessions(expires_at) WHERE revoked_at IS NULL;
+```
+
+## console_roles
+
+Roles as data. `console_users.roles` is a JSON array of `role_id`s;
+`capabilities` is a JSON array drawn from the closed set `CAPABILITIES` in
+`src/access/roles.ts`. The built-in roles (`built_in = TRUE`) are rewritten
+from code by `ConsoleRoleStore.ensureBuiltIns` at start and cannot be edited or
+deleted; an added role can be, unless an account holds it. No change may leave
+zero active accounts holding `admin.platform` (`assertAnAdministratorRemains`,
+in the same transaction as the change).
+
+```sql
+CREATE TABLE console_roles (
+  role_id       TEXT PRIMARY KEY,
+  label         TEXT NOT NULL,
+  description   TEXT NOT NULL DEFAULT '',
+  capabilities  TEXT NOT NULL,
+  built_in      BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
 ```
 
 ## audit_log

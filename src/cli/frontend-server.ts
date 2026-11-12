@@ -58,7 +58,7 @@ import { runDataAll, runDataCollect } from "./data-collect.ts"
 import { redactSecrets } from "../util/redact.ts"
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version
 import { capMode, parseApprovalMode, parseMaxApprovalMode } from "../threat-hunting/runtime/approval-mode.ts"
-import { buildHuntGraph, versionOf, type HuntGraph } from "../threat-hunting/runtime/hunt-graph.ts"
+import { MAX_GRAPH_ENTITIES, buildHuntGraph, entityLimitFrom, versionOf, type HuntGraph } from "../threat-hunting/runtime/hunt-graph.ts"
 import { HUNT_EXPORT_FORMATS, exportHunt, isHuntExportFormat } from "../export/hunt-export.ts"
 import { HuntGraphIndex, indexedRun } from "../threat-hunting/runtime/hunt-graph-index.ts"
 import { openStore, type Store } from "../storage/database.ts"
@@ -81,6 +81,8 @@ import { JsonFileHuntProgramStore } from "../threat-hunting/program/store.ts"
 import { authorize, capabilitiesOf, LOCAL_OPERATOR, type Principal } from "../access/principal.ts"
 import { policyFor } from "../access/http-policy.ts"
 import { ConsoleUserStore } from "../access/user-store.ts"
+import { AccessError, ConsoleRoleStore } from "../access/role-store.ts"
+import { CAPABILITIES, CAPABILITY_INFO } from "../access/roles.ts"
 
 export interface FrontendDependencies {
   readonly splunk?: SplunkProvider
@@ -185,6 +187,8 @@ export async function startFrontendServer(
   const consoleUsers = authMode === "local"
     ? new ConsoleUserStore(await (graphStore ??= openStore(databaseUrl)), { now: clock })
     : undefined
+  const consoleRoles = authMode === "local" ? new ConsoleRoleStore(await graphStore!, { now: clock }) : undefined
+  await consoleRoles?.ensureBuiltIns()
   const huntJobs = new HuntJobService({
     rootDirectory: stateRoot,
     workingDirectory: options.projectRoot,
@@ -364,6 +368,20 @@ export async function startFrontendServer(
 
     if (method === "GET" && path === "/api/status") {
       sendJson(res, 200, { ok: true, data: await statusData(env, token, dependencies) })
+      return
+    }
+
+    if (path.startsWith("/api/admin/")) {
+      if (consoleUsers === undefined || consoleRoles === undefined) {
+        sendJson(res, 409, { ok: false, error: "accounts are managed only with local authentication (SPLUNKTH_AUTH=local)" })
+        return
+      }
+      try {
+        await routeAdmin(req, res, method, path, consoleUsers, consoleRoles)
+      } catch (error) {
+        if (!(error instanceof AccessError)) throw error
+        sendJson(res, error.status, { ok: false, error: error.message })
+      }
       return
     }
 
@@ -733,9 +751,14 @@ export async function startFrontendServer(
     }
 
     if (method === "GET" && path === "/api/graph") {
+      const entityLimit = entityLimitFrom(url.searchParams.get("entities"), Number.POSITIVE_INFINITY)
+      if (entityLimit === undefined) {
+        sendJson(res, 400, { ok: false, error: "entities must be a whole number from 1 or \"all\"" })
+        return
+      }
       const index = await crossHuntIndex(res)
       if (index === undefined) return
-      const graph = await index.overview()
+      const graph = await index.overview(undefined, entityLimit)
       sendJson(res, 200, {
         ok: true,
         data:
@@ -767,8 +790,14 @@ export async function startFrontendServer(
         sendJson(res, 404, { ok: false, error: "no such hunt run" })
         return
       }
+      const entityLimit = entityLimitFrom(url.searchParams.get("entities"), MAX_GRAPH_ENTITIES)
+      if (entityLimit === undefined) {
+        sendJson(res, 400, { ok: false, error: "entities must be a whole number from 1 or \"all\"" })
+        return
+      }
       const events = huntJobs.events.list(runId)
-      const version = versionOf(run, events)
+      // The limit is part of what the caller holds: another limit is another graph.
+      const version = `${versionOf(run, events)}${entityLimit === MAX_GRAPH_ENTITIES ? "" : `:${Number.isFinite(entityLimit) ? entityLimit : "all"}`}`
       // A poller that already holds this version gets a few bytes back, and the
       // graph is not rebuilt.
       if (url.searchParams.get("version") === version) {
@@ -777,7 +806,7 @@ export async function startFrontendServer(
       }
       sendJson(res, 200, {
         ok: true,
-        data: buildHuntGraph(run, events, huntJobs.approvals.forRun(runId)),
+        data: { ...buildHuntGraph(run, events, huntJobs.approvals.forRun(runId), { entityLimit }), version },
       })
       return
     }
@@ -1110,6 +1139,59 @@ function setSessionCookie(res: ServerResponse, value: string): void {
 
 function clearSessionCookie(res: ServerResponse): void {
   res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`)
+}
+
+/** Accounts and roles. The caller has already checked `admin.platform`. */
+async function routeAdmin(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  path: string,
+  users: ConsoleUserStore,
+  roles: ConsoleRoleStore,
+): Promise<void> {
+  const catalog = (): Json => ({
+    capabilities: CAPABILITIES.map((id) => ({ id, ...CAPABILITY_INFO[id] })),
+  })
+  if (method === "GET" && path === "/api/admin/users") {
+    sendJson(res, 200, { ok: true, data: { users: (await users.list()) as unknown as Json, roles: (await roles.list()) as unknown as Json, ...(catalog() as object) } })
+    return
+  }
+  if (method === "POST" && path === "/api/admin/users") {
+    const body = await readJson(req)
+    const user = await users.create({ username: body["username"], displayName: body["displayName"], password: body["password"], roles: body["roles"] })
+    sendJson(res, 201, { ok: true, data: user as unknown as Json })
+    return
+  }
+  const userPath = /^\/api\/admin\/users\/([^/]+)$/.exec(path)
+  if (method === "POST" && userPath !== null) {
+    const body = await readJson(req)
+    const user = await users.update(decodeURIComponent(userPath[1] ?? ""), {
+      ...(body["displayName"] === undefined ? {} : { displayName: body["displayName"] }),
+      ...(body["roles"] === undefined ? {} : { roles: body["roles"] }),
+      ...(body["state"] === undefined ? {} : { state: body["state"] }),
+      ...(body["password"] === undefined ? {} : { password: body["password"] }),
+    })
+    sendJson(res, 200, { ok: true, data: user as unknown as Json })
+    return
+  }
+  if (method === "GET" && path === "/api/admin/roles") {
+    sendJson(res, 200, { ok: true, data: { roles: (await roles.list()) as unknown as Json, ...(catalog() as object) } })
+    return
+  }
+  if (method === "POST" && path === "/api/admin/roles") {
+    const body = await readJson(req)
+    const role = await roles.save({ id: body["id"], label: body["label"], description: body["description"], capabilities: body["capabilities"] })
+    sendJson(res, 200, { ok: true, data: role as unknown as Json })
+    return
+  }
+  const deletePath = /^\/api\/admin\/roles\/([^/]+)\/delete$/.exec(path)
+  if (method === "POST" && deletePath !== null) {
+    await roles.remove(decodeURIComponent(deletePath[1] ?? ""))
+    sendJson(res, 200, { ok: true, data: { deleted: decodeURIComponent(deletePath[1] ?? "") } })
+    return
+  }
+  sendJson(res, 404, { ok: false, error: "no such route" })
 }
 
 function sessionPayload(

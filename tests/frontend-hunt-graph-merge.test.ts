@@ -77,7 +77,9 @@ describe("selected-hunt graph merge", () => {
       large.nodes.push({ id, kind: "entity", label: `10.0.0.${index}`, state: "seen", weight: index / 140, facts: [], sequence: 3 })
       large.edges.push({ id: `surfaced:query:q-1>${id}`, from: "query:q-1", to: id, kind: "surfaced" })
     }
-    const merged = mergeHuntGraphs([{ runId: "run-a", title: "First hunt", graph: large }])
+    // No cap unless one is chosen.
+    assert.equal(mergeHuntGraphs([{ runId: "run-a", title: "First hunt", graph: large }]).nodes.filter((node) => node.kind === "entity").length, 140)
+    const merged = mergeHuntGraphs([{ runId: "run-a", title: "First hunt", graph: large }], { entityLimit: 120 })
     assert.equal(merged.nodes.filter((node) => node.kind === "entity").length, 120)
     assert.equal(merged.hidden.entities, 20)
     for (const edge of merged.edges) {

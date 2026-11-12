@@ -10,6 +10,8 @@ export interface HttpPolicy {
 export function policyFor(method: string, path: string): HttpPolicy | undefined {
   if (method === "GET" && (path === "/api/status" || path === "/api/me" || path === "/api/auth/session")) return { resource: "runtime" }
   if (method === "POST" && (path === "/api/auth/login" || path === "/api/auth/logout" || path === "/api/auth/password")) return { resource: "session" }
+  // Accounts and roles: who may do what.
+  if (/^\/api\/admin\/(?:users|roles)(?:\/[^/]+(?:\/delete)?)?$/.test(path)) return { capability: "admin.platform", resource: "access" }
   if (method === "GET" && path === "/api/data/all") return { capability: "data.read", resource: "estate" }
   if (method === "GET" && path === "/api/data/collect") return { capability: "data.unmask", resource: "estate" }
   if (method === "GET" && path === "/api/program") return { capability: "hunt.read", resource: "program" }

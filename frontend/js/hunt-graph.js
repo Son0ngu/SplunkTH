@@ -44,7 +44,18 @@ const POLL_HIDDEN_MS = 5_000
 const RELATED_MS = 10_000
 const MAX_SELECTED_HUNTS = 6
 const NODE_SEARCH_RESULTS = 30
-const ENTITY_LIMITS = [40, 80, DEFAULT_MERGED_ENTITY_LIMIT, 240, 480]
+const ENTITY_LIMITS = [40, 80, 120, 240, 480, 1000]
+const ENTITY_LIMIT_KEY = "splunkth.graphEntityLimit"
+
+/** The person's chosen entity limit, kept between visits; all entities when none was chosen. */
+function rememberedEntityLimit() {
+  try {
+    const value = localStorage.getItem(ENTITY_LIMIT_KEY)
+    return value !== null && ENTITY_LIMITS.includes(Number(value)) ? Number(value) : DEFAULT_MERGED_ENTITY_LIMIT
+  } catch {
+    return DEFAULT_MERGED_ENTITY_LIMIT
+  }
+}
 const SCOPES = [
   ["run", "This hunt", "Hunt graph · live relations between queries"],
   ["selected", "Selected", "Selected hunts · compare their evidence paths and shared nodes"],
@@ -68,7 +79,7 @@ export function createHuntGraph({ runs = [] } = {}) {
   let related
   let relatedAt = 0
   let pollGeneration = 0
-  let mergedEntityLimit = DEFAULT_MERGED_ENTITY_LIMIT
+  let mergedEntityLimit = rememberedEntityLimit()
   let jumpMatches = []
   let activeJumpIndex = -1
   const hidden = new Set()
@@ -127,19 +138,26 @@ export function createHuntGraph({ runs = [] } = {}) {
     "select",
     {
       class: "graph-limit-select",
-      "aria-label": "Maximum entities in the selected-hunt graph",
-      title: "Higher limits show more loaded entities but require more graphics processing.",
+      "aria-label": "How many entities to draw, most important first",
+      title: "Entities are drawn most important first: drilled into, then outliers, then the most active.",
       onChange: () => {
         mergedEntityLimit = entityLimitSelect.value === "all" ? Number.POSITIVE_INFINITY : Number(entityLimitSelect.value)
+        try {
+          if (entityLimitSelect.value === "all") localStorage.removeItem(ENTITY_LIMIT_KEY)
+          else localStorage.setItem(ENTITY_LIMIT_KEY, entityLimitSelect.value)
+        } catch {
+          // The choice holds for this page without storage.
+        }
         if (scope === "selected" && graph !== undefined) applySelectedGraphs()
+        else if (scope === "all") start()
       },
     },
-    ENTITY_LIMITS.map((limit) => h("option", { value: String(limit), selected: limit === DEFAULT_MERGED_ENTITY_LIMIT }, limit === DEFAULT_MERGED_ENTITY_LIMIT ? `${limit} · default` : String(limit))),
-    h("option", { value: "all" }, "All loaded · heavy"),
+    h("option", { value: "all", selected: !Number.isFinite(mergedEntityLimit) }, "All"),
+    ENTITY_LIMITS.map((limit) => h("option", { value: String(limit), selected: limit === mergedEntityLimit }, `Top ${limit}`)),
   )
   const entityLimitControl = h(
     "label",
-    { class: "graph-limit-control", hidden: true, title: "Maximum entity nodes drawn when several hunts are combined." },
+    { class: "graph-limit-control", hidden: true, title: "How many entities the combined graph draws, most important first." },
     h("span", {}, "Entities"),
     entityLimitSelect,
   )
@@ -450,7 +468,7 @@ export function createHuntGraph({ runs = [] } = {}) {
               }),
             ),
         (graph?.hidden?.entities ?? 0) > 0
-          ? h("p", { class: "small muted" }, `${graph.hidden.entities} smaller entities are not drawn. Each query's detail states how many it surfaced.`)
+          ? h("p", { class: "small muted" }, `${graph.hidden.entities} lower-priority entities are not drawn. Raise the entity limit to see them.`)
           : null,
         (graph?.hidden?.runs ?? 0) > 0
           ? h("p", { class: "small muted" }, `${graph.hidden.runs} older hunts are not drawn.`)
@@ -581,7 +599,7 @@ export function createHuntGraph({ runs = [] } = {}) {
     scope = next
     for (const button of scopeButtons) button.setAttribute("aria-pressed", String(button.dataset.scope === scope))
     title.textContent = SCOPES.find(([id]) => id === scope)?.[2] ?? ""
-    entityLimitControl.hidden = scope !== "selected"
+    entityLimitControl.hidden = scope === "run"
     updatePickerLabel()
     start()
   }
@@ -610,7 +628,9 @@ export function createHuntGraph({ runs = [] } = {}) {
   }
 
   function graphPath() {
-    return scope === "all" ? "/api/graph" : `/api/hunts/${encodeURIComponent(runId)}/graph`
+    return scope === "all"
+      ? `/api/graph?entities=${Number.isFinite(mergedEntityLimit) ? mergedEntityLimit : "all"}`
+      : `/api/hunts/${encodeURIComponent(runId)}/graph`
   }
 
   function applySelectedGraphs() {
@@ -635,8 +655,9 @@ export function createHuntGraph({ runs = [] } = {}) {
           entries.map(async (run) => {
             const id = String(run.runId)
             const known = selectedGraphs.get(id)
-            const version = known === undefined ? "" : `?version=${encodeURIComponent(known.version)}`
-            const payload = await get(`/api/hunts/${encodeURIComponent(id)}/graph${version}`)
+            // Every entity of each hunt: the person's limit is applied once, across the combination.
+            const version = known === undefined ? "" : `&version=${encodeURIComponent(known.version)}`
+            const payload = await get(`/api/hunts/${encodeURIComponent(id)}/graph?entities=all${version}`)
             if (payload.data?.unchanged !== true) selectedGraphs.set(id, payload.data)
           }),
         )
@@ -661,7 +682,7 @@ export function createHuntGraph({ runs = [] } = {}) {
     while (node.isConnected && generation === pollGeneration) {
       let live = true
       try {
-        const query = version === undefined ? "" : `?version=${encodeURIComponent(version)}`
+        const query = version === undefined ? "" : `${path.includes("?") ? "&" : "?"}version=${encodeURIComponent(version)}`
         const payload = await get(`${path}${query}`)
         if (!node.isConnected || generation !== pollGeneration) return
         const data = payload.data ?? {}

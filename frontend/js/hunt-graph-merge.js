@@ -8,7 +8,8 @@
  */
 
 const SHARED_KINDS = new Set(["hypothesis", "telemetry", "entity"])
-export const DEFAULT_MERGED_ENTITY_LIMIT = 120
+// No cap unless the person chooses one: entities are ordered by priority, so a chosen limit keeps the most important.
+export const DEFAULT_MERGED_ENTITY_LIMIT = Number.POSITIVE_INFINITY
 const STATE_STRENGTH = {
   drilled: 6,
   outlier: 5,

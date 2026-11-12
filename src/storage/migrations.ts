@@ -69,4 +69,22 @@ CREATE INDEX console_sessions_user ON console_sessions(user_id, expires_at);
 CREATE INDEX console_sessions_expiry ON console_sessions(expires_at) WHERE revoked_at IS NULL;
 `,
   },
+  {
+    id: 3,
+    name: "console_roles",
+    // Roles as data. console_users.roles holds role ids; a role in use cannot
+    // be deleted, which the store checks. Built-in roles are written by the
+    // store at start, from code, so this migration stays the same when they change.
+    sql: `
+CREATE TABLE console_roles (
+  role_id       TEXT PRIMARY KEY,
+  label         TEXT NOT NULL,
+  description   TEXT NOT NULL DEFAULT '',
+  capabilities  TEXT NOT NULL,
+  built_in      BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+`,
+  },
 ]

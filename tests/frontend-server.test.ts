@@ -1154,7 +1154,9 @@ describe("frontend client contract", () => {
     const css = readFileSync(resolve("frontend/styles/app.css"), "utf8")
     assert.match(graph, /mergeHuntGraphs/)
     assert.match(graph, /searchGraphNodes/)
-    assert.match(graph, /All loaded · heavy/)
+    // The entity limit is the person's choice, "All" by default, sent to the all-hunts graph.
+    assert.match(graph, /"All"\)/)
+    assert.match(graph, /\/api\/graph\?entities=/)
     assert.match(graph, /requestFullscreen/)
     assert.match(graph, /Selected hunts/)
     assert.match(renderer, /if \(node\.kind === "analysis"\) return palette\.analysis/)

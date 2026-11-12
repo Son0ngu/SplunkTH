@@ -579,7 +579,7 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       controller.huntBudget.maxPlannerTurns - controller.budgetRemaining.plannerTurnsRemaining
     while (reportedTurns < turns) {
       reportedTurns += 1
-      options.write(`progress      turn ${reportedTurns} — DeepSeek planner call started`)
+      options.write(`progress      turn ${reportedTurns} — planner call started`)
     }
 
     const plannerRecords = controller.plannerLedger.all()

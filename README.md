@@ -1,61 +1,64 @@
 # SplunkTH
 
 SplunkTH is an AI agent that hunts threats on a live Splunk estate. You give it
-a threat description, not a query. A model plans the investigation one action at
-a time; deterministic code validates every action, enforces scope and budgets,
-runs guarded searches through Splunk MCP, and records an auditable verdict. A
-human approves the plan, any raw-evidence retrieval, and any detection it
-proposes.
+a threat description, not a query. A model plans the investigation one action
+at a time; deterministic code validates every action, builds and guards every
+search, runs it through Splunk MCP, and records an auditable result. A person
+approves the plan, any raw-evidence retrieval, and any finding or detection the
+hunt proposes.
 
-The runtime has no synthetic data path. Missing Splunk or model configuration is
-a setup error; missing estate knowledge is recorded as `unavailable`. Test
+The runtime has no synthetic data path. Missing Splunk or model configuration
+is a setup error; missing estate knowledge is recorded as `unavailable`. Test
 doubles live under `tests/support/` and cannot be selected from the CLI, the
-REST API or the UI.
+REST API or the console.
 
 ## How a hunt runs
 
 ```mermaid
 flowchart LR
-  A[Threat brief] --> B[Model proposes a plan]
-  B --> C{SOC approves plan}
-  C --> D[Profile live telemetry]
-  D --> E[Sweep history<br/>rank entities]
-  E --> F[Drill into the outlier]
-  F --> G{SOC approves<br/>raw evidence}
-  G --> H[Analyzer verdict]
-  H --> I[Detection proposal]
-  I --> J{Human review}
+  A[Threat brief] --> B[Plan: the brief<br/>as questions]
+  B --> C{SOC approves<br/>the plan}
+  C --> D[Time profile:<br/>when was each source busy]
+  D --> E[Rank actors in the busy period<br/>volume · variety · length]
+  E --> F[Leave the dominant one out,<br/>rank again]
+  F --> G[Describe the outlier,<br/>follow its values into other sources]
+  G --> H{SOC approves<br/>raw evidence}
+  H --> I[Proposed finding<br/>on one entity, with its measurements]
+  I --> J{Analyst confirms<br/>or rejects}
 ```
 
-The agent finds its subject from the data: it ranks every entity against the
-median of its own population, drills into the one that stands out, and sweeps
-earlier time slices when the estate holds more history than one search window.
-Nothing in that loop names a dataset, a sourcetype or a tool signature. See
-[docs/DESIGN.md](docs/DESIGN.md).
+Nothing in that loop names a dataset, a sourcetype or a tool signature. The
+agent reads the estate it is given: every live sourcetype and the fields its
+events carry, the days each source was busiest, and how each entity stands
+against the median of its own population. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Quick start
 
-Requirements: Node.js 24.2+, a DeepSeek-compatible API key, a reachable Splunk
-MCP endpoint, and an explicit index allowlist.
+Requirements: Node.js 24.2+, a planner model (DeepSeek or any OpenAI-compatible
+server, local or hosted), a reachable Splunk MCP endpoint with an explicit index
+allowlist, and PostgreSQL for accounts and the cross-hunt graph.
 
 ```bash
-cp .env.example .env      # then fill in the values below
+cp .env.example .env            # fill in the values below
 npm install
 npm run typecheck && npm test
-npm run frontend          # http://127.0.0.1:4718/
+npm run user:create -- admin "SOC Administrator" "admin,soc-manager"
+npm run frontend                # http://127.0.0.1:4718/
 ```
 
 ```dotenv
+# planner: DeepSeek, or any OpenAI-compatible server (MODEL_* wins when set)
 DEEPSEEK_API_KEY=...
+# MODEL_BASE_URL=http://127.0.0.1:8000/v1
 SPLUNK_MCP_ENDPOINT=http://127.0.0.1:3008/mcp
 SPLUNK_MCP_INDEXES=your_index
 # historical or lab data whose "now" is not the wall clock:
 SPLUNK_MCP_ESTATE_WINDOW=2016-08-01T00:00:00Z,2016-08-29T05:59:00Z
-# your estate's reviewed knowledge pack (optional):
-SPLUNKTH_KNOWLEDGE_PACK=./my-estate-pack.json
+SPLUNKTH_AUTH=local
+SPLUNKTH_DATABASE_URL=postgres://splunkth:...@127.0.0.1:5432/splunkth
 ```
 
-If the MCP server listens only on the Splunk host's loopback, forward it first:
+If the MCP server listens only on the Splunk host's loopback, forward it:
 
 ```bash
 ssh -N -L 127.0.0.1:3008:127.0.0.1:3008 user@splunk-host
@@ -65,50 +68,61 @@ ssh -N -L 127.0.0.1:3008:127.0.0.1:3008 user@splunk-host
 
 | Area | What it does |
 |---|---|
-| Agent hunt | Threat brief → planned, approved, guarded investigation → verdict |
-| Outlier discovery | Ranks entities by ratio to the population median; no signatures needed |
-| Drill-down | Profiles one entity by a second dimension before touching raw events |
-| History sweep | Walks earlier time slices beyond the 7-day search ceiling |
+| Agent hunt | Threat brief → plan of questions → guarded, approved investigation → summary and verdict |
+| Estate-driven discovery | Every live sourcetype and its fields can be asked; the agent is shown the sources relevant to the brief and opens others on request |
+| Time profile | Events per day of each source over the whole history; the busiest days become leads the hunt must look at |
+| Measurements | Volume, variety of several fields, first and last seen, longest value, all ranked against the population median |
+| Exclusion and description | Rank again without a dominant actor; describe every field of an entity's events |
+| Value pivot | Follow an address, host or file from one source into another whose fields are named differently |
+| Proposed finding | The planner names one entity and cites the searches that measured it; code reads the numbers; an analyst confirms or rejects |
+| Hunt summary | Searches, events, sources, period, plan coverage, measurements, entities and evidence, for every run |
+| Approval modes | Manual, plan, or auto accept; a new index, an unusual query and a detection proposal always wait for a person |
 | Query guard | Bounded window, named index, row and raw-event caps on every search |
-| SOC decision queue | Plan, scope-expansion and raw-evidence approvals; immutable, revision-checked |
-| Evidence analysis | `supported` / `refuted` / `inconclusive` / `insufficient-environment` |
-| Detection proposal | Validated, backtested on a disjoint window, overlap-checked |
-| Human review | Approve, reject or return a proposal; decisions are immutable |
+| Hunt graph | Live 3D graph of a hunt; selected hunts and all hunts combined, with a chosen entity limit kept by priority |
+| Export | A hunt as `.txt`, `.json` or `.xlsx` |
+| Accounts and roles | Local accounts, revocable sessions, CSRF; administrators create accounts and define roles from a closed capability set |
+| Detection proposal | Validated, backtested on a disjoint window, overlap-checked, reviewed by a person |
 | Hunting program | Executions, findings, gap register, metrics |
-| Baseline | One bounded behavioural profile of an index (exclusive-value outliers) |
-| Data plane | Live index, sourcetype and field discovery |
-| Knowledge packs | Per-estate reviewed layout as a JSON file |
-| Interactive agent | Coding-agent CLI with a permission engine and optional hunt tools |
+| Data plane and baseline | Live index, sourcetype and field discovery; one bounded behavioural profile |
+| Evaluation | `npm run eval` scores hunts against scenarios with known answers |
 
-Every feature, with the exact command, screen and API route, is in
+Every feature, with the exact screen, command and API route, is in
 [docs/USAGE.md](docs/USAGE.md).
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | Every feature and how to use it: UI, CLI, REST API, configuration |
-| [docs/DESIGN.md](docs/DESIGN.md) | Architecture, the hunt loop, trust boundaries, UI design system |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Known limits and where the project goes next |
-| [docs/FRONTEND.md](docs/FRONTEND.md) | UI contract |
-| [docs/README.md](docs/README.md) | Index of the detailed design records |
+| [docs/USAGE.md](docs/USAGE.md) | Every feature and how to use it: console, CLI, REST API, configuration |
+| [docs/DESIGN.md](docs/DESIGN.md) | Architecture, the hunt loop, trust boundaries, data, interface |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Measured state, known limits, next steps |
+| [docs/FRONTEND.md](docs/FRONTEND.md) | Console contract |
+| [docs/spec/README.md](docs/spec/README.md) | Implementation spec: task cards, REST contract, PostgreSQL schema |
+| [docs/README.md](docs/README.md) | Index of every document, including the design records |
 
 ## Safety boundaries
 
-- The model never writes or sees SPL. It names an action and semantic arguments.
+- The model never writes or sees SPL. It names an action from a closed set and
+  semantic arguments; one builder produces every query, and every query passes
+  the guard.
 - Every search has a guard decision, an absolute window and a budget.
-- Raw evidence is capped, approved by a person, and reduced before the model sees it.
-- A failed or partial search never becomes a negative finding.
+- Raw evidence is capped, approved by a person, and reduced before the model
+  sees it.
+- A failed, empty or partial search is reported as exactly that, never as a
+  negative finding.
+- A finding the evidence rules do not carry stays a proposal; only a person
+  confirms it, and the decision never rewrites the verdict.
 - There is no publish, deploy, enable or schedule route anywhere.
-- The UI server binds to loopback, requires a per-run token, and redacts output.
+- The console binds to loopback, requires a per-run token, signs in local
+  accounts with revocable sessions, and checks a capability on every route.
 
 ## Tests
 
 ```bash
-npm test                    # deterministic; no network, no model, no Splunk
-npm run live:splunk         # opt-in: MCP adapter against a real estate
-npm run live:deepseek       # opt-in: model provider smoke test
-npm run live:bots-supervised  # opt-in: full supervised hunt through the REST API
+npm test                         # deterministic; no network, no model, no Splunk
+npm run test:db                  # the same, plus the PostgreSQL tests
+npm run eval -- eval/scenarios/botsv1 --repeat 2   # live: score hunts on known answers
+npm run live:splunk              # live: MCP adapter against a real estate
 ```
 
 Licensed under MIT.

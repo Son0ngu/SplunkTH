@@ -646,7 +646,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     pageIntro(
       "Autonomous investigation",
       "Give the agent a threat, not a query.",
-      "DeepSeek selects from a constrained action protocol. SplunkTH validates, budgets, executes and records the evidence path before the agent may conclude.",
+      "The model planner selects from a constrained action protocol. SplunkTH validates, budgets, executes and records the evidence path before the agent may conclude.",
     ),
   )
   const modeCeiling = APPROVAL_MODES.some(([id]) => id === historyPayload.maxApprovalMode) ? historyPayload.maxApprovalMode : "auto"
@@ -661,7 +661,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
   const form = h(
     "form",
     { class: "tile tile--wide hunt-composer", onSubmit: (event) => void submit(event) },
-    h("div", { class: "tile-head" }, h("div", {}, h("div", { class: "tile-label" }, "Hunt brief"), h("h3", {}, "What should the agent investigate?")), pill("DeepSeek planner", "info")),
+    h("div", { class: "tile-head" }, h("div", {}, h("div", { class: "tile-label" }, "Hunt brief"), h("h3", {}, "What should the agent investigate?"))),
     h(
       "div", { class: "form-row" },
       h("div", { class: "field" }, h("label", { for: "hunt-id" }, "Threat ID"), h("input", { id: "hunt-id", name: "id", type: "text", required: true, placeholder: "e.g. intel-2026-014" })),
@@ -930,7 +930,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         ? null
         : h(
             "details",
-            { class: "execution-receipts", ...(uncertainReceipts.length > 0 ? { open: true } : {}) },
+            { class: "execution-receipts" },
             h("summary", {}, `${receipts.length} durable execution receipt(s)${uncertainReceipts.length > 0 ? ` · ${uncertainReceipts.length} need SOC review` : ""}`),
             table(
               ["Step", "Transport state", "Started", "Completed"],
@@ -1929,4 +1929,189 @@ export async function status() {
 
 export function notFound() {
   return [emptyState("Not found", "That section does not exist.", h("a", { href: "#/overview" }, "Back to overview"))]
+}
+
+// ── access: accounts and roles ──────────────────────────────────────────────
+
+/**
+ * Accounts, roles and what each role may do. Needs `admin.platform`; the
+ * server checks it on every route.
+ */
+export async function access() {
+  const payload = await get("/api/admin/users")
+  const data = payload.data ?? {}
+  const users = Array.isArray(data.users) ? data.users : []
+  const roles = Array.isArray(data.roles) ? data.roles : []
+  const capabilities = Array.isArray(data.capabilities) ? data.capabilities : []
+  const roleLabel = new Map(roles.map((role) => [role.id, role.label]))
+  const reload = () => window.dispatchEvent(new HashChangeEvent("hashchange"))
+  const submitting = async (form, run) => {
+    const buttons = [...form.querySelectorAll("button")]
+    for (const button of buttons) button.disabled = true
+    try {
+      await run()
+      return true
+    } catch (error) {
+      toast(error.message, "error")
+      return false
+    } finally {
+      for (const button of buttons) button.disabled = false
+    }
+  }
+  const roleChecks = (name, held = []) =>
+    h("div", { class: "check-grid" }, roles.map((role) =>
+      h("label", { class: "check" }, h("input", { type: "checkbox", name, value: role.id, checked: held.includes(role.id) }), h("span", {}, role.label), h("code", {}, role.id))))
+  const checked = (form, name) => [...form.querySelectorAll(`input[name="${name}"]:checked`)].map((input) => input.value)
+
+  // New account
+  const createForm = h(
+    "form",
+    { class: "tile tile--full access-form" },
+    h("div", { class: "tile-label" }, "New account"),
+    h("div", { class: "form-row form-row--3" },
+      h("div", { class: "field" }, h("label", { for: "new-username" }, "Username"), h("input", { id: "new-username", name: "username", autocomplete: "off", required: true, pattern: "[a-z0-9][a-z0-9._-]{2,63}" })),
+      h("div", { class: "field" }, h("label", { for: "new-display" }, "Display name"), h("input", { id: "new-display", name: "displayName", required: true, maxlength: "120" })),
+      h("div", { class: "field" }, h("label", { for: "new-password" }, "Password"), h("input", { id: "new-password", name: "password", type: "password", autocomplete: "new-password", minlength: "10", maxlength: "128", required: true })),
+    ),
+    h("div", { class: "field" }, h("label", {}, "Roles"), roleChecks("roles")),
+    h("div", { class: "form-actions" }, h("button", { type: "submit", class: "btn-primary" }, "Create account")),
+  )
+  createForm.addEventListener("submit", async (event) => {
+    event.preventDefault()
+    const values = formData(createForm)
+    const ok = await submitting(createForm, () =>
+      post("/api/admin/users", { username: text(values.username), displayName: text(values.displayName), password: String(values.password ?? ""), roles: checked(createForm, "roles") }))
+    if (ok) {
+      toast(`Account ${text(values.username)} created.`)
+      reload()
+    }
+  })
+
+  // Accounts: one row each, opening an editor in place.
+  const accountRows = users.map((user) => {
+    const editor = h(
+      "form",
+      { class: "access-editor", hidden: true },
+      h("div", { class: "form-row form-row--3" },
+        h("div", { class: "field" }, h("label", {}, "Display name"), h("input", { name: "displayName", value: user.displayName, maxlength: "120", required: true })),
+        h("div", { class: "field" }, h("label", {}, "State"), h("select", { name: "state" }, h("option", { value: "active", selected: user.state === "active" }, "Active"), h("option", { value: "disabled", selected: user.state === "disabled" }, "Disabled"))),
+        h("div", { class: "field" }, h("label", {}, "New password", h("span", { class: "optional" }, "Optional")), h("input", { name: "password", type: "password", autocomplete: "new-password", minlength: "10", maxlength: "128" })),
+      ),
+      h("div", { class: "field" }, h("label", {}, "Roles"), roleChecks("roles", user.roles ?? [])),
+      h("div", { class: "form-actions" }, h("button", { type: "submit", class: "btn-primary" }, "Save")),
+    )
+    editor.addEventListener("submit", async (event) => {
+      event.preventDefault()
+      const values = formData(editor)
+      const password = String(values.password ?? "")
+      const ok = await submitting(editor, () =>
+        post(`/api/admin/users/${encodeURIComponent(user.id)}`, {
+          displayName: text(values.displayName),
+          state: values.state,
+          roles: checked(editor, "roles"),
+          ...(password === "" ? {} : { password }),
+        }))
+      if (ok) {
+        toast(`Account ${user.username} saved.`)
+        reload()
+      }
+    })
+    const edit = h("button", { type: "button", onClick: () => (editor.hidden = !editor.hidden) }, "Edit")
+    return [
+      [
+        h("strong", {}, user.displayName),
+        h("span", { class: "code" }, user.username),
+        h("div", { class: "tag-list" }, (user.roles ?? []).map((role) => pill(roleLabel.get(role) ?? role, "neutral"))),
+        pill(user.state, user.state === "active" ? "supported" : "refuted"),
+        user.lastLoginAt === undefined ? h("span", { class: "muted" }, "never") : new Date(user.lastLoginAt).toLocaleString(),
+        edit,
+      ],
+      editor,
+    ]
+  })
+  const accountsBody = h("tbody")
+  for (const [cells, editor] of accountRows) {
+    accountsBody.append(h("tr", {}, cells.map((cell) => h("td", {}, cell))), h("tr", { class: "row-detail-row" }, h("td", { colspan: 6, class: "row-detail" }, editor)))
+  }
+  // An editor row is shown only while its form is open.
+  for (const row of accountsBody.querySelectorAll(".row-detail-row")) {
+    const form = row.querySelector("form")
+    row.hidden = true
+    new MutationObserver(() => (row.hidden = form.hidden)).observe(form, { attributes: true, attributeFilter: ["hidden"] })
+  }
+  const accountsTile = tile({
+    span: "12",
+    label: `Accounts · ${users.length}`,
+    body: h("div", { class: "table-wrap" }, h("table", { class: "table-runs" },
+      h("thead", {}, h("tr", {}, ["Name", "Username", "Roles", "State", "Last sign-in", ""].map((header) => h("th", { scope: "col" }, header)))),
+      accountsBody)),
+  })
+
+  // Roles: what each grants, by area. Built-in roles are read-only.
+  const areas = [...new Set(capabilities.map((capability) => capability.area))]
+  const matrix = h("div", { class: "table-wrap" }, h("table", { class: "access-matrix" },
+    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Capability"), roles.map((role) => h("th", { scope: "col", title: role.description || role.label }, role.label)))),
+    h("tbody", {}, areas.flatMap((area) => [
+      h("tr", { class: "access-area" }, h("th", { scope: "rowgroup", colspan: roles.length + 1 }, area)),
+      ...capabilities.filter((capability) => capability.area === area).map((capability) =>
+        h("tr", {},
+          h("th", { scope: "row" }, h("span", {}, capability.label), h("code", {}, capability.id)),
+          roles.map((role) => h("td", { class: "access-cell" }, (role.capabilities ?? []).includes(capability.id) ? h("span", { class: "access-yes", "aria-label": "granted" }, "●") : h("span", { class: "access-no", "aria-label": "not granted" }, "·"))),
+        )),
+    ])),
+  ))
+
+  const capabilityChecks = (held = []) =>
+    h("div", { class: "access-capabilities" }, areas.map((area) =>
+      h("fieldset", {}, h("legend", {}, area), capabilities.filter((capability) => capability.area === area).map((capability) =>
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "capabilities", value: capability.id, checked: held.includes(capability.id) }), h("span", {}, capability.label))))))
+
+  const roleForm = (role) => {
+    const form = h(
+      "form",
+      { class: role === undefined ? "tile tile--full access-form" : "access-editor" },
+      role === undefined ? h("div", { class: "tile-label" }, "New role") : null,
+      h("div", { class: "form-row form-row--3" },
+        h("div", { class: "field" }, h("label", {}, "Role id"), h("input", { name: "id", value: role?.id ?? "", required: true, pattern: "[a-z][a-z0-9-]{1,39}", readonly: role !== undefined })),
+        h("div", { class: "field" }, h("label", {}, "Label"), h("input", { name: "label", value: role?.label ?? "", required: true, maxlength: "80" })),
+        h("div", { class: "field" }, h("label", {}, "Description", h("span", { class: "optional" }, "Optional")), h("input", { name: "description", value: role?.description ?? "", maxlength: "300" })),
+      ),
+      h("div", { class: "field" }, h("label", {}, "Capabilities"), capabilityChecks(role?.capabilities ?? [])),
+      h("div", { class: "form-actions" },
+        h("button", { type: "submit", class: "btn-primary" }, role === undefined ? "Create role" : "Save role"),
+        role === undefined ? null : h("button", { type: "button", class: "btn-danger", disabled: role.holders > 0, title: role.holders > 0 ? "Take the role from every account first" : "Delete this role", onClick: async (event) => {
+          if (!window.confirm(`Delete the role ${role.id}?`)) return
+          const ok = await submitting(event.currentTarget.closest("form"), () => post(`/api/admin/roles/${encodeURIComponent(role.id)}/delete`, {}))
+          if (ok) {
+            toast(`Role ${role.id} deleted.`)
+            reload()
+          }
+        } }, role.holders > 0 ? `Held by ${role.holders}` : "Delete"),
+      ),
+    )
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault()
+      const values = formData(form)
+      const ok = await submitting(form, () => post("/api/admin/roles", { id: text(values.id), label: text(values.label), description: text(values.description), capabilities: checked(form, "capabilities") }))
+      if (ok) {
+        toast(`Role ${text(values.id)} saved.`)
+        reload()
+      }
+    })
+    return form
+  }
+  const custom = roles.filter((role) => !role.builtIn)
+
+  return [
+    pageIntro("Administration", "Access"),
+    metricCard("Accounts", String(users.length), `${users.filter((user) => user.state === "active").length} active`, "A", "mint"),
+    metricCard("Roles", String(roles.length), `${custom.length} added`, "R", "blue"),
+    metricCard("Capabilities", String(capabilities.length), "each one checked by the server", "C", "slate"),
+    metricCard("Administrators", String(users.filter((user) => user.state === "active" && (user.roles ?? []).some((id) => (roles.find((role) => role.id === id)?.capabilities ?? []).includes("admin.platform"))).length), "active accounts that manage access", "M", "amber"),
+    accountsTile,
+    createForm,
+    tile({ span: "12", label: "Permissions by role", body: matrix }),
+    ...custom.map((role) => tile({ span: "12", label: `Role · ${role.label}`, body: roleForm(role) })),
+    roleForm(undefined),
+  ]
 }

@@ -70,8 +70,26 @@ export interface HuntGraph {
   readonly hidden: { readonly entities: number; readonly runs?: number }
 }
 
-/** More entities than this are left out, smallest first; drilled entities always stay. */
+/**
+ * One hunt's graph draws this many entities unless asked for another number;
+ * the rest are left out by priority (drilled into, then how far they stand
+ * out, then how much activity). Graphs that combine hunts default to all.
+ */
 export const MAX_GRAPH_ENTITIES = 120
+/** The largest entity limit a caller may ask for by number; beyond it, "all". */
+export const MAX_ENTITY_LIMIT = 100_000
+
+/**
+ * An entity limit from a query string: a whole number from 1, or "all".
+ * Absent gives `fallback`; anything else gives undefined, which the caller refuses.
+ */
+export function entityLimitFrom(text: string | null, fallback: number): number | undefined {
+  if (text === null || text === "") return fallback
+  if (text === "all") return Number.POSITIVE_INFINITY
+  if (!/^[1-9]\d*$/.test(text)) return undefined
+  const limit = Number(text)
+  return limit > MAX_ENTITY_LIMIT ? undefined : limit
+}
 const MAX_LABEL = 34
 
 interface QueryDraft {
@@ -148,7 +166,9 @@ export function buildHuntGraph(
   run: HuntRunRecord,
   recorded: readonly HuntEvent[],
   approvals: readonly HuntApprovalRequest[],
+  options: { readonly entityLimit?: number } = {},
 ): HuntGraph {
+  const entityLimit = options.entityLimit ?? MAX_GRAPH_ENTITIES
   const events = recorded.length === 0 ? eventsFromLines(run) : recorded
   const queries = new Map<string, QueryDraft>()
   const analyses = new Map<string, AnalysisDraft>()
@@ -320,10 +340,11 @@ export function buildHuntGraph(
   const ranked = [...entities.entries()].sort(
     ([leftId, left], [rightId, right]) =>
       Number(right.drilledBy.length > 0) - Number(left.drilledBy.length > 0) ||
+      (right.ratioToMedian ?? 0) - (left.ratioToMedian ?? 0) ||
       right.count - left.count ||
       leftId.localeCompare(rightId),
   )
-  const kept = new Map(ranked.slice(0, MAX_GRAPH_ENTITIES))
+  const kept = new Map(Number.isFinite(entityLimit) ? ranked.slice(0, entityLimit) : ranked)
   const maxCount = Math.max(1, ...[...kept.values()].map((entity) => entity.count))
 
   // ── nodes ────────────────────────────────────────────────────────────────

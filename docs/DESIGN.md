@@ -2,38 +2,46 @@
 
 How SplunkTH is put together, how a hunt moves through it, and why the agent
 can work on an estate it has never seen. Detailed records for each subsystem
-are indexed in [README.md](README.md).
+are indexed in [README.md](README.md); the contracts new work follows are in
+[spec/](spec/README.md).
 
 ## 1. System
 
 ```mermaid
 flowchart TB
   subgraph Browser
-    UI[Static UI<br/>HTML · CSS · ES modules]
+    UI[Console<br/>HTML · CSS · ES modules]
   end
   subgraph "SplunkTH process (loopback only)"
-    API[REST server<br/>token · CSP · redaction]
+    API[REST server<br/>token · session · CSRF · capability check]
+    ACC[Accounts and roles]
     JOBS[Hunt job service<br/>durable runs · checkpoints · approvals]
     CTRL[Hunt controller<br/>deterministic state machine]
-    PLAN[Model planner<br/>strict decode]
-    PIPE[Query pipeline<br/>mapper → optimizer → guard]
-    ANA[Reducer and analyzer]
+    PLAN[Model planner<br/>closed actions · strict decode]
+    PIPE[Query pipeline<br/>mapper → builder → guard]
+    CACHE[Provider cache]
+    ANA[Reducer · observations · analyzer]
+    SUM[Hunt summary · finding]
     DET[Detection builder<br/>validator · backtest]
   end
-  MODEL[(Planner model<br/>DeepSeek-compatible API)]
+  MODEL[(Planner model<br/>DeepSeek or OpenAI-compatible,<br/>local or hosted)]
   MCP[(Splunk MCP server)]
   SPLUNK[(Splunk)]
-  KNOW[(Knowledge pack<br/>per estate)]
+  KNOW[(Knowledge pack<br/>optional, per estate)]
   DISK[(.splunkth/<br/>runs · proposals · reviews)]
+  PG[(PostgreSQL<br/>accounts · sessions · roles<br/>cross-hunt graph)]
 
-  UI <-->|REST + token| API
+  UI <-->|REST + token + session| API
+  API --> ACC <--> PG
   API --> JOBS --> CTRL
   CTRL <-->|one action per turn| PLAN <--> MODEL
-  CTRL --> PIPE -->|guarded SPL| MCP --> SPLUNK
+  CTRL --> PIPE --> CACHE -->|guarded SPL| MCP --> SPLUNK
   MCP --> ANA --> CTRL
   KNOW --> CTRL
+  CTRL --> SUM
   CTRL --> DET
   JOBS <--> DISK
+  JOBS -->|derived index| PG
 ```
 
 Three planes meet in the controller:
@@ -61,91 +69,146 @@ sequenceDiagram
   C->>C: build state, compute allowed actions
   C->>P: contract + state
   P-->>C: one JSON action
-  C->>V: shape, then state checks
+  C->>V: shape, then state checks (plan, ids, conclusion)
   alt refused
     V-->>C: violation
     C->>P: corrective feedback next turn
   else accepted
     C->>G: SPL built from the action's intent
     G-->>C: ALLOW / REWRITE / DENY
-    C->>S: approval (plan, scope, raw evidence)
+    C->>S: approval when the mode asks (plan, scope, raw evidence)
     S-->>C: decision
     C->>M: guarded search
     M-->>C: rows
-    C->>C: reduce, analyze, append ledgers
+    C->>C: reduce, measure, analyze, append ledgers
   end
 ```
 
 The model's output selects a branch and supplies semantic arguments. It cannot
 change how a branch works: the controller switches over a closed union of seven
-actions and builds every query itself.
+actions, and a single builder (`planning/spl-optimizer.ts`) writes every query
+from a `QueryIntent`.
 
-## 3. How the agent finds its subject
+## 3. How a hunt finds its subject
 
-Hunts differ by telemetry, so nothing in the discovery loop is specific to a
-dataset. It is arithmetic over whatever the estate returns.
+Hunts differ by telemetry, so nothing in the loop is specific to a dataset. It
+is arithmetic over whatever the estate returns.
 
 ```mermaid
 flowchart TD
-  A[Interpret brief → telemetry concepts] --> B[Map concepts to live sourcetypes and fields]
-  B --> C[Aggregate: count by one identity dimension<br/>sorted by count]
-  C --> D[Reducer computes each entity's standing:<br/>ratio to median · share of total · largest]
-  D --> E{An entity stands out?}
-  E -- no --> F{More history<br/>than one window?}
-  F -- yes --> G[Sweep: same aggregate,<br/>window offset one slice earlier] --> C
-  F -- no --> H[Try another dimension or concept]
-  H --> C
-  E -- yes --> I[Drill down: aggregate narrowed to that entity,<br/>grouped by a second dimension]
-  I --> J[Evidence: bounded raw sample for that entity]
-  J --> K[Analyzer verdict]
+  A[Brief] --> B[Plan: the planner restates the brief as questions q1, q2, …]
+  B --> C[Sources: named concepts, plus every live sourcetype<br/>with its fields; the six most relevant shown in full]
+  C --> D[Time profile: events per day of the source<br/>over its history; busy days become leads]
+  D --> E[Rank the population in the busy period<br/>count · distinct of a field · profile · longest value]
+  E --> F{One entity holds<br/>most of the ranking?}
+  F -- yes --> G[Rank again with it left out] --> E
+  F -- no --> H{An entity stands out<br/>on what the question asks?}
+  H -- no --> I[Another field, filter, source or period] --> E
+  H -- yes --> J[Describe it: every field of its events<br/>leading values become entities]
+  J --> K[Follow its values into another source]
+  K --> L[Raw evidence for that entity]
+  L --> M[Conclude: name the entity,<br/>cite the searches that measured it]
+  M --> N[Summary · proposed finding · analyst decision]
 ```
 
 | Mechanism | Where | What it gives the planner |
 |---|---|---|
-| Ordered aggregate | `planning/spl-optimizer.ts` | `stats … | sort - count`, so the head of the distribution survives the row cap |
-| Entity standing | `analysis/result-reducer.ts` | `ratioToMedian`, `shareOfTotal`, `distinctValues`, `isLargest` per entity |
-| Drill-down | `candidateEntityIds` on an aggregate | One entity profiled by another dimension |
-| History sweep | `windowEndOffsetSeconds` | Slices older than the newest 7 days |
-| Time profile | `autonomy/hunt-controller.ts`, shape `timeline` | `evidence.activityPeaks`: the days far above the median day, and the offset that reaches each |
+| Hunt plan | `REFINE_HYPOTHESIS.revisedObservables`, `questionIds` | The brief as questions; every search names the one it answers; no conclusion while one has no search |
 | Estate sources | `planning/telemetry-mapper.ts` (`estateSources`) | Every live sourcetype and its populated fields, under their own names |
+| Source disclosure | `planning/field-kinds.ts` | The sources whose names share most words with the brief, in full; the rest by name, opened on request; fields grouped by the kind of value they hold |
+| Time profile | controller, aggregate shape `timeline` | `evidence.activityPeaks`: the days far above the median day, and the window that reaches each |
+| Ordered aggregate | `planning/spl-optimizer.ts` | `stats … | sort - count`, so the head of the distribution survives the row cap |
+| Measures | aggregate shapes `count`, `distinct`, `profile`, `max-length`, `describe` | Volume, variety of several fields, first and last seen, longest value, every field of an entity |
+| Entity standing | `analysis/result-reducer.ts` | `ratioToMedian`, `shareOfTotal`, `distinctValues`, `isLargest` per entity |
+| Filter | `candidateEntityIds` on an aggregate | A ranking inside one method, path, event code or host; still a ranking |
+| Exclusion | `excludeEntityIds` | The same ranking without the actor that dominates it |
 | Value pivot | `QueryIntent.terms`, `RUN_EVIDENCE_SEARCH.concepts` | An entity's value followed into a source whose fields are named differently |
-| Linkage | `analysis/observations.ts`, controller | A value found in a second source is a measured link; stage claims rest on it |
-| Finding | `CONCLUDE_HUNT.entityId`, `measurementIds`; `autonomy/hunt-summary.ts` | A conclusion names one entity and cites searches; code reads the numbers; a person decides on a proposal |
-| Summary | `autonomy/hunt-summary.ts`, trace line `summary` | Searches, events, sources, period, peaks, measurements, entities, evidence, open questions |
-| Source scope | `planning/threat-interpreter.ts`, `analysis/observations.ts` | An address on the wrong side of the brief's "external"/"internal" does not carry the hypothesis |
-| Window facts | planner state `environment` | `searchWindowMaxSeconds`, `estateSpanSeconds` |
-| Verdict reason | planner state `evidence` | Why the analyzer said what it said |
+| Observations | `analysis/observations.ts` | Outliers on volume, breadth and length, with the filter they were ranked in; a value found in a second source is a linkage |
+| Finding | `CONCLUDE_HUNT.entityId`, `measurementIds` | The conclusion names one entity and cites searches; code reads every number |
+| Summary | `autonomy/hunt-summary.ts` | Searches, events, sources, period, plan coverage, measurements, entities, evidence, open questions |
+| Source scope | `planning/threat-interpreter.ts` | An address on the wrong side of the brief's "external"/"internal" does not carry the hypothesis |
 
-A high ratio is a lead and never a verdict: the busiest entity is often a backup
-server or a NAT gateway. The verdict comes from raw evidence.
+A high ratio is a lead and never a verdict: the busiest entity is often a
+backup server, a NAT gateway or a scanner that hides the actor the brief is
+about. The evidence rules support a hypothesis only when an entity is measured
+on every dimension the brief claims and its raw events were read; a marker seen
+in a sample is a lead, not support.
 
-Sourcetype selection follows the same rule. A knowledge pack's `coversConcepts`
-decides; without one, the mapper matches generic name segments (`process`,
-`proxy`, `auth`) against whatever sourcetypes are live.
+## 4. Verdict and finding
 
-## 4. Trust boundaries
+| Outcome | Who decides | Effect |
+|---|---|---|
+| Verdict (`supported`, `refuted`, `inconclusive`, `insufficient-environment`) | The evidence rules | The hunt's status; the planner may disagree but not overrule |
+| Finding carried by the evidence | The rules, on the entity the planner named | Shown with its measurements; an analyst signs off |
+| Finding proposed by the planner | The planner's judgement of recorded measurements | Status stays `inconclusive`; an analyst confirms or rejects |
+
+The planner writes no number into a finding. It names an entity and the ids of
+searches that measured it; a cited search that did not measure that entity is
+refused. The analyst's decision is recorded once, beside the finding, and never
+changes the verdict.
+
+## 5. Trust boundaries
 
 ```mermaid
 flowchart LR
   M[Model output<br/>untrusted] --> D[Strict decode<br/>exact keys, no repair]
-  D --> V[Validator<br/>allow-list · ids · conclusion]
-  V --> B[Budgets<br/>turns · searches]
+  D --> V[Validator<br/>allow-list · plan · ids · conclusion]
+  V --> B[Budgets<br/>turns · searches · failures]
   B --> G[Query guard<br/>window · index · caps]
-  G --> H[Human approval]
+  G --> H[Human approval<br/>by mode]
   H --> X[Execution]
 ```
 
 - **Decode** accepts exactly one JSON object with exactly the fields its action
   defines. Prose, code fences and unknown keys are refused, not repaired.
-- **Validator** refuses an action outside the allow-list, an invented
-  hypothesis or entity, and a conclusion the analyzer's verdict does not carry.
+- **Validator** refuses an action outside the allow-list, a search before the
+  plan or without the question it answers, an invented hypothesis or entity,
+  and a conclusion the evidence does not carry.
 - **Budgets** are fixed at construction. No action can raise one.
 - **Guard** refuses unbounded windows, wildcard indexes and oversized
-  retrievals, and flags `join`, `map` and `transaction`.
-- **Human approval** gates the plan, scope expansion and raw evidence.
-- **Nothing ships.** A proposal is a file; review prints a decision.
+  retrievals, and flags `join`, `map` and `transaction`. A search whose window
+  is known not to finish in time is refused before it runs.
+- **Human approval** gates the plan, scope expansion and raw evidence, as the
+  approval mode sets; a new index, an unusual query and a detection proposal
+  always wait.
+- **Access** is checked on every route: the session's roles grant capabilities
+  from a closed set, read from the database on every request.
+- **Nothing ships.** A proposal is a file; review records a decision.
 
-## 5. Durable runs
+## 6. Accounts and roles
+
+```mermaid
+erDiagram
+  console_users ||--o{ console_sessions : "signs in"
+  console_users }o--o{ console_roles : "holds (JSON ids)"
+  console_users {
+    text user_id PK
+    text username
+    text roles
+    text state
+  }
+  console_roles {
+    text role_id PK
+    text capabilities
+    boolean built_in
+  }
+  console_sessions {
+    text token_hash PK
+    text csrf_hash
+    text expires_at
+    text revoked_at
+  }
+```
+
+- **Capabilities** are code: each is checked by a route (`access/http-policy.ts`).
+- **Roles** are data: eight built-in roles are written from code at start and
+  are read-only; an administrator adds roles that bundle any capabilities.
+- **Sessions** store hashes only, expire after eight hours, and are revoked by
+  sign-out, password change, password reset or disabling the account.
+- **No lockout:** a change that would leave no active account holding
+  `admin.platform` is refused inside the transaction that made it.
+
+## 7. Durable runs
 
 ```mermaid
 stateDiagram-v2
@@ -173,49 +236,56 @@ A run is written to disk before the server answers. It survives a browser
 reload and a server restart, and resumes from its checkpoint. A search whose
 outcome is uncertain is never replayed automatically.
 
-## 6. Source layout
+| Store | Holds | Authority |
+|---|---|---|
+| `.splunkth/runs/` | Run records, event traces, checkpoints, approvals | The record of what happened |
+| PostgreSQL `graph_*` | The cross-hunt index | Derived from the runs; rebuilt on demand |
+| PostgreSQL `console_*` | Accounts, sessions, roles | The record of who may do what |
+| Provider cache | Discovery, field profiles, identical searches, five minutes | A memory, never a source of truth; a failure is not remembered |
+
+## 8. Source layout
 
 | Path | Responsibility |
 |---|---|
+| `src/access/` | Capabilities, roles, principals, route policy, accounts and sessions |
+| `src/storage/` | PostgreSQL client (Node built-ins only), migrations |
+| `src/export/` | Hunt export as text, JSON and workbook |
+| `src/model/eval/` | Evaluation scenarios and scoring |
 | `src/core/` | Agent loop, session, transcript, tool runtime |
 | `src/permissions/` | Permission engine, profiles, SPL risk analysis |
 | `src/providers/` | Model provider adapters |
-| `src/tools/` | Built-in tools: read, write, edit, glob, grep, bash |
-| `src/threat-hunting/planning/` | Interpreter, hypothesis, mapper, optimizer, guard, windows |
-| `src/threat-hunting/autonomy/` | Controller, actions, validator, budgets, planner state, model planner |
-| `src/threat-hunting/analysis/` | Result reducer, evidence analyzer, ledgers |
-| `src/threat-hunting/knowledge/` | Knowledge providers and packs |
-| `src/threat-hunting/splunk/` | Splunk provider and MCP adapter |
-| `src/threat-hunting/reconciliation/` | Knowledge-versus-live reconciliation and snapshots |
+| `src/threat-hunting/planning/` | Interpreter, hypotheses, mapper, field kinds, query builder, guard, windows |
+| `src/threat-hunting/autonomy/` | Controller, actions, validator, budgets, planner state, model planner, summary |
+| `src/threat-hunting/analysis/` | Reducer, observations, analyzer, ledgers |
+| `src/threat-hunting/splunk/` | Splunk provider, MCP adapter, provider cache |
+| `src/threat-hunting/runtime/` | Durable job service, stores, approvals, hunt graph and its index |
 | `src/threat-hunting/detection/` | Detection IR, compiler, validator, backtest, overlap |
-| `src/threat-hunting/program/` | Hunting program, gap register, metrics, report |
-| `src/threat-hunting/baseline/` | Estate profiler and exclusive-value outlier ranker |
-| `src/threat-hunting/runtime/` | Durable job service, stores, approvals |
+| `src/threat-hunting/program/` | Hunting program, gap register, metrics |
 | `src/cli/` | CLI entry points and the REST server |
-| `frontend/` | Static UI |
-| `tests/support/` | Test doubles and the synthetic estate (never shipped paths) |
+| `frontend/` | Console |
+| `eval/scenarios/` | Scenarios with known answers, per dataset |
+| `tests/support/` | Test doubles and sample estates (never runtime paths) |
 
-## 7. Interface design
+## 9. Interface
 
-Style: minimalism, bento grid, dark-first, Aurora.
+Style: minimalism, bento grid, dark-first, Aurora; a light theme with the same
+token names.
 
 | Principle | Implementation |
 |---|---|
-| Aurora | One blurred light layer (mint, blue, violet) drifts slowly behind the page; motion stops under `prefers-reduced-motion` |
-| Glass tiles | Translucent surfaces with backdrop blur, a hairline border and a top highlight |
-| Bento | 12-column grid; a row of four metric cards, then an 8 + 4 split, then full-width tables |
-| Minimal colour | Mint accent, blue secondary; status is always text and shape as well as colour |
-| Tokens | All colour, spacing, radius, type and motion values live in `frontend/styles/tokens.css`; the light theme overrides the same names |
-| Contrast | Body and muted text meet WCAG AA on every surface in both themes |
-| Responsive | 12 columns → two per row below 1120px → one column below 680px; the rail becomes a drawer with a scrim |
-
-Layout of a typical screen:
+| Aurora | One blurred light layer behind the page; motion stops under `prefers-reduced-motion` |
+| Glass tiles | Translucent surfaces with backdrop blur and a hairline border |
+| Bento | 12-column grid: four metric cards, then an 8 + 4 split, then full-width tables |
+| Few words | A page title, the controls, the data; no explanatory paragraphs where the data speaks |
+| Tokens | Colour, spacing, radius, type and motion live in `frontend/styles/tokens.css` |
+| Contrast | Text, controls and status colours meet WCAG AA in both themes (measured) |
+| Responsive | 12 columns → two per row below 1120px → one below 680px; the rail becomes a drawer |
 
 ```text
 ┌──────────┬──────────────────────────────────────────────────────┐
 │  Rail    │  Topbar: title · search (Ctrl/⌘+K) · state · theme   │
 │          ├──────────────────────────────────────────────────────┤
-│ Overview │  Eyebrow · Page title · one-line purpose   [action]  │
+│ Overview │  Eyebrow · Page title                       [action] │
 │ Hunts    │  ┌────────┐ ┌────────┐ ┌────────┐ ┌────────┐         │
 │ Decisions│  │ metric │ │ metric │ │ metric │ │ metric │         │
 │ Proposals│  └────────┘ └────────┘ └────────┘ └────────┘         │
@@ -223,10 +293,11 @@ Layout of a typical screen:
 │ Data     │  │ primary content (8)           │ │ side (4)     │  │
 │ Baseline │  └───────────────────────────────┘ └──────────────┘  │
 │ Status   │  ┌────────────────────────────────────────────────┐  │
-│          │  │ full-width table or trace (12)                 │  │
-│ [plane]  │  └────────────────────────────────────────────────┘  │
+│ Access   │  │ table: a row opens its summary in place (12)   │  │
+│ [account]│  └────────────────────────────────────────────────┘  │
 └──────────┴──────────────────────────────────────────────────────┘
 ```
 
-No screen shows sample numbers. With no artifacts on disk every tile renders an
-empty state that says what will appear there and how to produce it.
+Sign-in is a single centred card. Pages a role cannot use are hidden from the
+rail and refused by the server. No screen shows sample numbers: with nothing
+on disk every tile says what will appear there and how to produce it.

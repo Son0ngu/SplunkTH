@@ -1,6 +1,7 @@
 import { can, get, loadSession, login, logout } from "./api.js"
 import { h, loadingState, errorState, replaceContent, toast } from "./ui.js"
 import {
+  access,
   baseline,
   data,
   decisions,
@@ -24,6 +25,7 @@ const ROUTES = [
   { route: "baseline", title: "Baseline", href: "#/baseline", view: baseline, capability: "hunt.start" },
   { route: "status", title: "Status", href: "#/status", view: status },
   { route: "profile", title: "Profile", href: "#/profile", view: profile },
+  { route: "access", title: "Access", href: "#/access", view: access, capability: "admin.platform" },
 ]
 
 const shell = document.getElementById("app-shell")

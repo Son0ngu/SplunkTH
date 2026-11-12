@@ -1,4 +1,10 @@
-/** The closed role and capability vocabulary used by browser and API policy. */
+/**
+ * The capability vocabulary, and the built-in roles.
+ *
+ * Capabilities are a closed set owned by code: each one is checked by a route.
+ * Roles are data: the built-in ones below are written to the database at start,
+ * and an administrator can add roles that bundle any capabilities.
+ */
 
 export type Capability =
   | "hunt.read"
@@ -85,4 +91,40 @@ export function parseRole(value: string): Role | undefined {
 
 export function parseCapability(value: string): Capability | undefined {
   return CAPABILITIES.find((capability) => capability === value)
+}
+
+/** What each capability lets a person do, grouped as the console's areas are. */
+export const CAPABILITY_INFO: Readonly<Record<Capability, { readonly area: string; readonly label: string }>> = {
+  "hunt.read": { area: "Hunting", label: "See hunts, their traces and the program" },
+  "hunt.start": { area: "Hunting", label: "Start hunts and baselines, add context, cancel" },
+  "hunt.approve-plan": { area: "Hunting", label: "Approve a hunt plan" },
+  "evidence.approve": { area: "Hunting", label: "Approve raw-evidence searches and approval modes" },
+  "detection.review": { area: "Hunting", label: "Review detection proposals and findings" },
+  "program.record": { area: "Hunting", label: "Record hunts in the program" },
+  "data.read": { area: "Data", label: "See the estate: indexes and sourcetypes" },
+  "data.unmask": { area: "Data", label: "See real values: entities, raw events, exports" },
+  "case.read": { area: "Monitoring", label: "See alerts and cases" },
+  "case.dispose": { area: "Monitoring", label: "Close or dispose of a case" },
+  "case.escalate": { area: "Monitoring", label: "Escalate a case" },
+  "response.propose": { area: "Response", label: "Propose a response action" },
+  "response.approve": { area: "Response", label: "Approve a response action" },
+  "intel.read": { area: "Intelligence", label: "See vulnerabilities, findings and sources" },
+  "intel.manage": { area: "Intelligence", label: "Manage intelligence sources and schedules" },
+  "asset.manage": { area: "Intelligence", label: "Manage the asset inventory" },
+  "finding.triage": { area: "Intelligence", label: "Triage exposure findings" },
+  "soc.manage": { area: "Administration", label: "Manage SOC settings" },
+  "admin.platform": { area: "Administration", label: "Manage accounts, roles and permissions" },
+  "audit.read": { area: "Administration", label: "Read the audit log" },
+  "chat.link": { area: "Administration", label: "Link a chat account" },
+}
+
+export const BUILT_IN_ROLE_LABELS: Readonly<Record<Role, string>> = {
+  viewer: "Viewer",
+  "analyst-t1": "Analyst tier 1",
+  "analyst-t2": "Analyst tier 2",
+  hunter: "Threat hunter",
+  "intel-analyst": "Intelligence analyst",
+  "soc-manager": "SOC manager",
+  admin: "Platform administrator",
+  auditor: "Auditor",
 }

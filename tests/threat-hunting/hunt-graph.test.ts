@@ -11,6 +11,7 @@ import { describe, it } from "node:test"
 import {
   buildHuntGraph,
   MAX_GRAPH_ENTITIES,
+  entityLimitFrom,
   type HuntGraph,
   type HuntGraphNode,
 } from "../../src/threat-hunting/runtime/hunt-graph.ts"
@@ -335,6 +336,35 @@ describe("hunt graph — size", () => {
       assert.ok(graph.nodes.some((entry) => entry.id === edge.from), `edge from a missing node: ${edge.id}`)
       assert.ok(graph.nodes.some((entry) => entry.id === edge.to), `edge to a missing node: ${edge.id}`)
     }
+  })
+
+  it("draws as many entities as the caller asks for, most important first, or all of them", () => {
+    const many = Array.from({ length: 200 }, (_, index) => ({ field: "src_ip", value: `198.51.100.${index}`, count: index + 1, ratioToMedian: index === 3 ? 500 : 1 }))
+    const graphWith = (entityLimit?: number) =>
+      buildHuntGraph(
+        run(),
+        events([
+          { type: "query.started", queryId: "query-a-0", payload: { line: "mcp-query     query-a-0 — aggregation guard=ALLOW status=pending", query: { id: "query-a-0", stage: "aggregate", indexes: ["web"], sourcetypes: [], groupBy: ["src_ip"], entities: [] } } },
+          { type: "query.completed", queryId: "query-a-0", payload: { line: "mcp-result    query-a-0 — status=ok events=1 rows=1", result: { id: "query-a-0", status: "ok", entities: many } } },
+        ]),
+        [],
+        entityLimit === undefined ? {} : { entityLimit },
+      )
+    const entitiesOf = (graph: ReturnType<typeof graphWith>) => graph.nodes.filter((entry) => entry.kind === "entity").map((entry) => entry.id)
+    assert.equal(entitiesOf(graphWith()).length, MAX_GRAPH_ENTITIES)
+    // The outlier ranks first though its count is small; then the largest counts.
+    assert.deepEqual(entitiesOf(graphWith(3)).sort(), ["ent:src_ip=198.51.100.199", "ent:src_ip=198.51.100.198", "ent:src_ip=198.51.100.3"].sort())
+    assert.equal(graphWith(3).hidden.entities, 197)
+    assert.equal(entitiesOf(graphWith(Number.POSITIVE_INFINITY)).length, 200)
+    assert.equal(graphWith(Number.POSITIVE_INFINITY).hidden.entities, 0)
+  })
+
+  it("reads an entity limit from a query string: a whole number, all, or the default", () => {
+    assert.equal(entityLimitFrom(null, 120), 120)
+    assert.equal(entityLimitFrom("", 120), 120)
+    assert.equal(entityLimitFrom("40", 120), 40)
+    assert.equal(entityLimitFrom("all", 120), Number.POSITIVE_INFINITY)
+    for (const bad of ["0", "-5", "1.5", "lots", "1e3", "100001"]) assert.equal(entityLimitFrom(bad, 120), undefined, bad)
   })
 
   it("clips a long label and keeps the full value in the facts", () => {

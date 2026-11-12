@@ -191,6 +191,26 @@ describe("the cross-hunt graph index", { skip: NEEDS_DATABASE }, () => {
       for (const edge of graph.edges) assert.ok(ids.has(edge.from) && ids.has(edge.to), edge.id)
     }))
 
+  it("draws every entity unless a limit is asked for, keeping the most important", () =>
+    withTestStore(async (store) => {
+      const { index, sync } = fixture(store)
+      await sync()
+      const all = await index.overview()
+      const entities = all.nodes.filter((node) => node.kind === "entity")
+      assert.ok(entities.length >= 2)
+      assert.equal(all.hidden.entities, 0)
+      const one = await index.overview(undefined, 1)
+      const kept = one.nodes.filter((node) => node.kind === "entity")
+      assert.equal(kept.length, 1)
+      assert.equal(one.hidden.entities, entities.length - 1)
+      // The one kept was drilled into and met by two hunts, the most any entity reached here.
+      assert.ok(["ent:src_ip=203.0.113.7", "ent:host=web-01"].includes(kept[0]?.id ?? ""), kept[0]?.id)
+      assert.equal(kept[0]?.facts.find((fact) => fact.name === "Hunts")?.value, "2")
+      assert.notEqual(one.version, all.version)
+      const ids = new Set(one.nodes.map((node) => node.id))
+      for (const edge of one.edges) assert.ok(ids.has(edge.from) && ids.has(edge.to), edge.id)
+    }))
+
   it("reports a live hunt as live", () =>
     withTestStore(async (store) => {
       const index = new HuntGraphIndex(store)

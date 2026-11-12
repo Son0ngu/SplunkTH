@@ -3,7 +3,7 @@
 import { createInterface } from "node:readline/promises"
 import { stdin, stdout } from "node:process"
 
-import { parseRole, type Role } from "../src/access/roles.ts"
+import { ConsoleRoleStore } from "../src/access/role-store.ts"
 import { ConsoleUserStore } from "../src/access/user-store.ts"
 import { openStore } from "../src/storage/database.ts"
 
@@ -13,14 +13,12 @@ if (databaseUrl === "") throw new Error("SPLUNKTH_DATABASE_URL is required")
 if (username === undefined || displayName === undefined || rolesText === undefined) {
   throw new Error("usage: create-console-user <username> <display-name> <comma-separated-roles>")
 }
-const roles: Role[] = rolesText.split(",").map((entry) => {
-  const role = parseRole(entry.trim())
-  if (role === undefined) throw new Error(`unknown role ${JSON.stringify(entry.trim())}`)
-  return role
-})
+const roles = rolesText.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "")
 const password = await readSecret("Password: ")
 const store = await openStore(databaseUrl)
 try {
+  // The roles must exist before an account can hold them.
+  await new ConsoleRoleStore(store).ensureBuiltIns()
   const user = await new ConsoleUserStore(store).upsertUser({ username, displayName, password, roles })
   process.stdout.write(`Console user ${user.username} is active with roles ${user.roles.join(", ")}\n`)
 } finally {
