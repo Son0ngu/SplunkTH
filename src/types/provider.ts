@@ -54,8 +54,14 @@ export interface ProviderRequest {
   maxTokens: number
   temperature?: number
   stopSequences?: readonly string[]
+  /** Constrains the reply's shape on servers that support it. */
+  responseFormat?: ResponseFormat
   metadata: RequestMetadata
 }
+
+export type ResponseFormat =
+  | { readonly kind: "json_object" }
+  | { readonly kind: "json_schema"; readonly name: string; readonly schema: JsonValue }
 
 // ── events ──────────────────────────────────────────────────────────────────
 

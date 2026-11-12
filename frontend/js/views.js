@@ -1,6 +1,8 @@
-import { get, post } from "./api.js"
+import { download, get, post } from "./api.js"
+import { createHuntGraph } from "./hunt-graph.js"
 import {
   codeBlock,
+  createTrace,
   emptyState,
   errorState,
   h,
@@ -10,6 +12,7 @@ import {
   parseBaseline,
   parseCollect,
   parseDataAll,
+  parseKv,
   parseProgram,
   pageIntro,
   pill,
@@ -18,7 +21,6 @@ import {
   table,
   tile,
   toast,
-  traceBlock,
 } from "./ui.js"
 
 function formData(form) {
@@ -54,6 +56,7 @@ function eventLine(event) {
   if (event.type === "plan.proposed") return `${clock}  plan scope=${(payload.scope?.indexes ?? []).join(",")} steps=${(payload.steps ?? []).join(" → ")}`
   if (event.type === "approval.requested") return `${clock}  approval requested kind=${payload.kind} reason=${payload.reason}`
   if (event.type === "approval.decided") return `${clock}  approval ${payload.kind} by=${payload.operatorId} — ${payload.comment}`
+  if (event.type === "approval-mode.changed") return `${clock}  approval mode ${payload.from} → ${payload.to} by=${payload.operatorId}`
   if (event.type === "permission.decided") return `${clock}  permission ${payload.operation}=${payload.decision} — ${payload.reason}`
   return `${clock}  ${event.type}`
 }
@@ -79,6 +82,297 @@ function inconclusiveSummary(events, status) {
   )
 }
 
+/** A query window in UTC, start to end. */
+function windowText(window) {
+  return window === undefined ? "—" : `${instantText(window.earliest)} → ${instantText(window.latest)}`
+}
+
+function ratioText(value) {
+  return value === undefined || value === null ? "—" : `${Number(value).toLocaleString("en-US")}×`
+}
+
+function summaryBlock(span, label, badge, ...body) {
+  return h("section", { class: `tile tile--${span}` }, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, label), badge), ...body)
+}
+
+/**
+ * The finding the planner proposed about one entity, with the measurements
+ * the code read from the searches it cited, and the analyst's answer.
+ */
+function findingBlock(run, finding, onDecide) {
+  const decided = run.findingDecision !== undefined
+  const measurements = Array.isArray(finding.measurements) ? finding.measurements : []
+  return summaryBlock(
+    "full",
+    "Proposed finding",
+    decided ? pill(run.findingDecision, run.findingDecision === "confirmed" ? "supported" : "refuted") : pill("awaiting analyst", "open"),
+    h("h3", { class: "finding-entity code" }, finding.value ?? finding.entityId),
+    facts([
+      ["Field", finding.field],
+      ["Proposed conclusion", pill(finding.conclusion ?? "unknown")],
+      ["Basis", finding.carriedByEvidence === true ? "Carried by the evidence rules." : "The planner's judgement of the measurements below."],
+    ]),
+    finding.carriedByEvidence === true
+      ? null
+      : h("p", { class: "small warning" }, `The evidence rules did not carry this finding. It rests on the planner's reading of measurements the hunt recorded${decided ? "." : ", and needs your decision."}`),
+    h("figure", { class: "planner-words" }, h("figcaption", { class: "tile-label" }, "The planner's words"), h("blockquote", {}, finding.statement ?? "")),
+    h("div", { class: "tile-label" }, `Measurements · ${measurements.length} · every number is read from the search named beside it`),
+    table(
+      ["Search", "Source", "Question", "Window", "Value", "Ratio to median", "Population"],
+      measurements.map((entry) => [
+        entry.searchId,
+        h("span", { class: "code" }, entry.source),
+        h("span", { class: "cell-wrap" }, entry.question),
+        windowText(entry.window),
+        countText(entry.value),
+        ratioText(entry.ratioToMedian),
+        countText(entry.population),
+      ]),
+      { empty: "The planner cited no search that measured this entity." },
+    ),
+    decided
+      ? facts([
+          ["Decision", run.findingDecision],
+          ["Decided by", run.findingDecidedBy],
+          ["Decided at", instantText(run.findingDecidedAt)],
+          ["Note", run.findingNote],
+        ])
+      : h(
+          "form",
+          { class: "decision-form", onSubmit: onDecide },
+          h("p", { class: "small muted" }, "Your answer is recorded beside the proposal. It does not change the hunt's verdict."),
+          h("div", { class: "form-row" },
+            h("div", { class: "field" }, h("label", {}, "Reviewer"), h("input", { name: "reviewerId", type: "text", required: true, value: remembered("splunkth.operator"), placeholder: "SOC analyst name" })),
+            h("div", { class: "field" }, h("label", {}, "Note"), h("input", { name: "note", type: "text", placeholder: "Optional: why you confirm or reject" })),
+          ),
+          h("div", { class: "inline-actions" },
+            h("button", { class: "btn-primary", type: "submit", name: "decision", value: "confirmed" }, "Confirm finding"),
+            h("button", { class: "btn-danger", type: "submit", name: "decision", value: "rejected" }, "Reject finding"),
+          ),
+        ),
+  )
+}
+
+/**
+ * What a finished hunt did and found, from the summary it wrote itself:
+ * statistics, the verdict and its reason, the proposed finding, what was
+ * traced, and what was left open.
+ */
+function huntSummary(run, onDecide) {
+  const summary = run.summary
+  const stats = summary.statistics ?? {}
+  const searches = stats.searches ?? {}
+  const traced = summary.traced ?? {}
+  const verdict = summary.verdict ?? {}
+  const open = Array.isArray(summary.open) ? summary.open : []
+  const list = (value) => (Array.isArray(value) ? value : [])
+  const sources = list(stats.sources)
+  return h(
+    "div",
+    { class: "tile-grid" },
+    h(
+      "div",
+      { class: "tile-label span-all" },
+      summary.basis === "trace"
+        ? "Hunt summary · read back from this run's trace (it ran before hunts wrote measurements, entities and findings)"
+        : "Hunt summary · counted from the hunt's own records",
+    ),
+    metricCard(
+      "Searches",
+      countText((searches.aggregate ?? 0) + (searches.evidence ?? 0)),
+      `${countText(searches.aggregate)} aggregate · ${countText(searches.evidence)} raw-event · ${countText(searches.timeProfile)} time-profile${(searches.failed ?? 0) > 0 ? ` · ${searches.failed} failed` : ""}${(searches.notRun ?? 0) > 0 ? ` · ${searches.notRun} not run` : ""}`,
+      "Q",
+    ),
+    metricCard("Events counted", countText(stats.eventsCounted), `${countText(stats.rawEventsRead)} raw event(s) read`, "E", "blue"),
+    metricCard("Sources searched", countText(sources.length), stats.covered === undefined ? "no search completed" : windowText(stats.covered), "S", "slate"),
+    metricCard("Planner turns", countText(stats.plannerTurns), `${countText(stats.refusedActions)} refused · ${countText(stats.plannerFailures)} without an answer`, "P", (stats.plannerFailures ?? 0) > 0 ? "amber" : "mint"),
+    summaryBlock(
+      "wide",
+      "Verdict",
+      pill(verdict.status ?? "unknown"),
+      h("p", {}, `${verdict.termination ?? ""} — ${verdict.detail ?? ""}`),
+      verdict.analyzerReason === undefined ? null : [h("div", { class: "tile-label" }, "The analyzer's reason"), h("p", { class: "small" }, verdict.analyzerReason)],
+      facts([["Sources", sources.join(", ")]]),
+    ),
+    summaryBlock(
+      "third",
+      "Not established",
+      pill(String(open.length), open.length === 0 ? "neutral" : "open"),
+      open.length === 0
+        ? h("p", { class: "small muted" }, "The hunt recorded nothing left open.")
+        : h("ul", { class: "list-clean small" }, open.map((entry) => h("li", {}, entry))),
+    ),
+    summary.finding === undefined ? null : findingBlock(run, summary.finding, onDecide),
+    summaryBlock(
+      "full",
+      "Searches",
+      pill(String(list(traced.searches).length), "neutral"),
+      table(
+        ["ID", "Kind", "Source", "Question", "Window", "Status", "Events", "Rows"],
+        list(traced.searches).map((entry) => [
+          entry.id,
+          entry.kind,
+          h("span", { class: "code" }, entry.source),
+          h("span", { class: "cell-wrap" }, entry.question),
+          windowText(entry.window),
+          pill(entry.status ?? "unknown", entry.status === "ok" || entry.status === "rewritten" ? "supported" : entry.status === "error" ? "refuted" : "neutral"),
+          countText(entry.events),
+          countText(entry.rows),
+        ]),
+        { scroll: true, empty: "The planner ran no search." },
+      ),
+    ),
+    summaryBlock(
+      "half",
+      "Measured",
+      pill(String(list(traced.observations).length), "neutral"),
+      table(
+        ["Entity", "What was measured"],
+        list(traced.observations).map((entry) => [
+          h("span", { class: "cell-wrap code" }, entry.entityId),
+          h(
+            "span",
+            { class: "cell-wrap" },
+            entry.linkedTo === undefined
+              ? `${entry.dimension}${entry.measuredField === undefined ? "" : ` (distinct ${entry.measuredField})`}: ${ratioText(entry.ratioToMedian)} the median across ${countText(entry.population)} entities${entry.within === undefined ? "" : ` within ${entry.within}`}`
+              : `linkage: also present in ${entry.linkedTo} (${countText(entry.events)} event(s))`,
+          ),
+        ]),
+        { scroll: true, empty: "No entity was measured as standing out or as linked." },
+      ),
+    ),
+    summaryBlock(
+      "half",
+      "Entities that stood out",
+      pill(String(list(traced.entities).length), "neutral"),
+      table(
+        ["Entity", "Count", "Ratio to median", "Share"],
+        list(traced.entities).map((entry) => [
+          h("span", { class: "cell-wrap code" }, entry.entityId),
+          countText(entry.count),
+          ratioText(entry.ratioToMedian),
+          entry.shareOfTotal === undefined ? "—" : entry.shareOfTotal > 0 && entry.shareOfTotal < 0.01 ? "<1%" : `${Math.round(entry.shareOfTotal * 100)}%`,
+        ]),
+        { scroll: true, empty: "No aggregate surfaced an entity." },
+      ),
+    ),
+    summaryBlock(
+      "wide",
+      "Evidence read",
+      pill(String(list(traced.evidence).length), "neutral"),
+      table(
+        ["ID", "Stance", "Confidence", "Finding"],
+        list(traced.evidence).map((entry) => [
+          entry.id,
+          pill(entry.stance ?? "unknown"),
+          `${Math.round((entry.confidence ?? 0) * 100)}%`,
+          h("span", { class: "cell-wrap" }, entry.finding),
+        ]),
+        { scroll: true, empty: "No raw events were read." },
+      ),
+    ),
+    summaryBlock(
+      "third",
+      "Activity peaks",
+      pill(String(list(traced.peaks).length), "neutral"),
+      list(traced.peaks).length === 0
+        ? h("p", { class: "small muted" }, "No period stood out, or the time profile was not read.")
+        : h(
+            "ul",
+            { class: "list-clean small" },
+            list(traced.peaks).map((peak) =>
+              h(
+                "li",
+                {},
+                h("div", {}, `${peak.source} · ${String(peak.start ?? "").slice(0, 10)}`),
+                h("div", { class: "muted" }, `${countText(peak.count)} event(s), ${ratioText(peak.ratioToMedian)} the median period`),
+                peak.covered === true ? null : h("div", { class: "warning" }, "not searched"),
+              ),
+            ),
+          ),
+    ),
+  )
+}
+
+/**
+ * A table of runs whose rows open in place: a click on a row (or Enter/Space
+ * on it, for a keyboard) loads that run and drops its summary down under the
+ * row. One request per row, made when it is first opened. A finding's
+ * decision form works here as it does on the run's own page.
+ */
+function runTable(headers, entries, cellsOf, empty = "Nothing to show.") {
+  if (entries.length === 0) return table(headers, [], { empty })
+  const body = h("tbody")
+  for (const entry of entries) {
+    const name = entry.threat?.title ?? entry.threat?.id ?? entry.runId
+    const panel = h("td", { colspan: headers.length, class: "row-detail" })
+    const detail = h("tr", { class: "row-detail-row", hidden: true }, panel)
+    // The row is the control: focusable, announced as a button that expands.
+    const row = h(
+      "tr",
+      { class: "row-open", tabindex: "0", role: "button", "aria-expanded": "false", "aria-label": `Summary of ${name}` },
+      cellsOf(entry).map((cell) => h("td", {}, cell)),
+    )
+    let loaded = false
+
+    const show = async () => {
+      replaceContent(panel, loadingState("Loading the run's summary…"))
+      try {
+        const run = (await get(`/api/hunts/${encodeURIComponent(entry.runId)}`)).data ?? {}
+        loaded = true
+        replaceContent(
+          panel,
+          run.summary === undefined
+            ? h("p", { class: "small muted" }, "This run has no summary yet: it has not reached a verdict.")
+            : huntSummary(run, (event) => void decide(event, run)),
+        )
+      } catch (error) {
+        replaceContent(panel, errorState("The run could not be loaded", error.message))
+      }
+    }
+    const decide = async (event, run) => {
+      event.preventDefault()
+      const decision = event.submitter?.value
+      const values = formData(event.currentTarget)
+      const buttons = [...event.currentTarget.querySelectorAll("button[type=submit]")]
+      for (const button of buttons) button.disabled = true
+      try {
+        await post(`/api/hunts/${encodeURIComponent(run.runId)}/finding`, {
+          expectedRevision: run.revision,
+          reviewerId: text(values.reviewerId),
+          decision,
+          ...(text(values.note) === "" ? {} : { note: text(values.note) }),
+        })
+        remember("splunkth.operator", text(values.reviewerId))
+        toast(`Finding ${decision}. The hunt's verdict is unchanged.`)
+      } catch (error) {
+        toast(error.message, "error")
+      }
+      // Either way, show what is now recorded.
+      await show()
+    }
+    const flip = () => {
+      const opening = detail.hidden
+      detail.hidden = !opening
+      row.classList.toggle("row-open--shown", opening)
+      row.setAttribute("aria-expanded", String(opening))
+      if (opening && !loaded) void show()
+    }
+    // A link or a control inside the row keeps its own meaning.
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("a, input, select, textarea, button") === null) flip()
+    })
+    row.addEventListener("keydown", (event) => {
+      if (event.target !== row || (event.key !== "Enter" && event.key !== " ")) return
+      event.preventDefault()
+      flip()
+    })
+    body.append(row, detail)
+  }
+  const head = h("thead", {}, h("tr", {}, headers.map((header) => h("th", { scope: "col" }, header))))
+  return h("div", { class: "table-wrap" }, h("table", { class: "table-runs" }, head, body))
+}
+
 function metricCard(label, value, meta, icon, tone = "mint") {
   return h(
     "section",
@@ -95,13 +389,14 @@ function runActivity(runs) {
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(today)
     date.setDate(today.getDate() - (6 - index))
-    return { date, key: date.toISOString().slice(0, 10), count: 0 }
+    return { date, key: date.toDateString(), count: 0 }
   })
   const byDay = new Map(days.map((day) => [day.key, day]))
   for (const run of runs) {
     const date = new Date(run.completedAt)
     if (!Number.isFinite(date.getTime())) continue
-    const day = byDay.get(date.toISOString().slice(0, 10))
+    // Local calendar day on both sides: a UTC key drops today's runs for a viewer east of Greenwich.
+    const day = byDay.get(date.toDateString())
     if (day !== undefined) day.count += 1
   }
   const max = Math.max(1, ...days.map((day) => day.count))
@@ -109,14 +404,14 @@ function runActivity(runs) {
     "div",
     { class: "activity-chart", "aria-label": "Agent runs over the last seven days" },
     days.map((day) => {
-      const height = day.count === 0 ? 4 : Math.max(12, Math.round((day.count / max) * 100))
+      const height = day.count === 0 ? 0 : Math.max(4, Math.round((day.count / max) * 100))
       return h(
         "div",
         { class: "activity-column" },
         h(
           "div",
           { class: "activity-track" },
-          h("div", { class: "activity-bar", style: `height:${height}%`, "data-zero": String(day.count === 0) }, h("span", { class: "activity-count" }, String(day.count))),
+          h("div", { class: "activity-bar", style: { height: `${height}%` }, "data-zero": String(day.count === 0) }, h("span", { class: "activity-count" }, String(day.count))),
         ),
         h("div", { class: "activity-day" }, day.date.toLocaleDateString(undefined, { weekday: "short" })),
       )
@@ -205,17 +500,80 @@ export async function overview() {
       body:
         recent.length === 0
           ? h("p", { class: "small muted" }, "No durable run has been recorded.")
-          : table(
-              ["Completed", "Threat", "Verdict", "Artifact"],
-              recent.slice(0, 6).map((run) => [
-                new Date(run.completedAt ?? run.startedAt).toLocaleString(),
-                run.threat?.title ?? run.threat?.id ?? "—",
-                verdictCell(run.status ?? run.state),
-                h("a", { href: `#/hunts?run=${encodeURIComponent(run.runId)}` }, "Inspect trace"),
-              ]),
-            ),
+          : runTable(["Completed", "Threat", "Verdict", "Artifact"], recent.slice(0, 6), (run) => [
+              new Date(run.completedAt ?? run.startedAt).toLocaleString(),
+              run.threat?.title ?? run.threat?.id ?? "—",
+              verdictCell(run.status ?? run.state),
+              h("a", { href: `#/hunts?run=${encodeURIComponent(run.runId)}` }, "Inspect trace"),
+            ]),
     }),
   ]
+}
+
+// ── approval mode ───────────────────────────────────────────────────────────
+
+const APPROVAL_MODES = [
+  ["manual", "Manual", "You approve the plan and every raw-evidence search."],
+  ["plan", "Plan", "You approve the plan once. Evidence searches inside it run without asking."],
+  ["auto", "Auto accept", "The plan and the evidence searches inside the index allowlist run without asking."],
+]
+const MODE_ALWAYS = "In every mode a new index, an unusual query and a detection proposal still wait for a person."
+
+function modeLabel(mode) {
+  return APPROVAL_MODES.find(([id]) => id === mode)?.[1] ?? "Manual"
+}
+
+/** Per-viewer convenience only: the last operator name and mode typed in this browser. */
+function remembered(key) {
+  try {
+    return localStorage.getItem(key) ?? ""
+  } catch {
+    return ""
+  }
+}
+
+function remember(key, value) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // private windows may refuse storage
+  }
+}
+
+/** Three buttons, one pressed, and one line saying what the pressed mode does. */
+/** The lesser of a mode and the deployment's ceiling: a run acts in no mode above it. */
+function cappedMode(mode, ceiling) {
+  const rank = (id) => APPROVAL_MODES.findIndex(([candidate]) => candidate === id)
+  return rank(mode) <= rank(ceiling) ? mode : ceiling
+}
+
+function modeSwitch(current, onPick, ceiling = "auto") {
+  const hint = h("p", { class: "small muted mode-hint" })
+  const buttons = APPROVAL_MODES.map(([mode, label]) => {
+    const allowed = cappedMode(mode, ceiling) === mode
+    return h(
+      "button",
+      {
+        type: "button",
+        class: "segment",
+        dataset: { mode },
+        disabled: !allowed,
+        ...(allowed ? {} : { title: "Not allowed by this deployment (SPLUNKTH_MAX_APPROVAL_MODE)" }),
+        onClick: () => onPick(mode),
+      },
+      label,
+    )
+  })
+  const show = (wanted) => {
+    const mode = cappedMode(wanted, ceiling)
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.mode === mode))
+    hint.textContent = APPROVAL_MODES.find(([id]) => id === mode)?.[2] ?? ""
+  }
+  show(current)
+  return {
+    node: h("div", { class: "mode-switch" }, h("div", { class: "segmented", role: "group", "aria-label": "Approval mode" }, buttons), hint),
+    show,
+  }
 }
 
 // ── hunts ───────────────────────────────────────────────────────────────────
@@ -245,6 +603,15 @@ export async function hunts(_segments, params = new URLSearchParams()) {
       "DeepSeek selects from a constrained action protocol. SplunkTH validates, budgets, executes and records the evidence path before the agent may conclude.",
     ),
   )
+  const modeCeiling = APPROVAL_MODES.some(([id]) => id === historyPayload.maxApprovalMode) ? historyPayload.maxApprovalMode : "auto"
+  let composerMode = cappedMode(
+    APPROVAL_MODES.some(([id]) => id === remembered("splunkth.approvalMode")) ? remembered("splunkth.approvalMode") : "manual",
+    modeCeiling,
+  )
+  const composerSwitch = modeSwitch(composerMode, (mode) => {
+    composerMode = mode
+    composerSwitch.show(mode)
+  }, modeCeiling)
   const form = h(
     "form",
     { class: "tile tile--wide hunt-composer", onSubmit: (event) => void submit(event) },
@@ -270,9 +637,22 @@ export async function hunts(_segments, params = new URLSearchParams()) {
       h("label", { for: "hunt-justification" }, "No-exclusions rationale", h("span", { class: "optional" }, "Optional · human-authored")),
       h("input", { id: "hunt-justification", name: "noExclusionsJustification", type: "text", placeholder: "Required only if a generated rule intentionally carries no exclusions" }),
     ),
+    h(
+      "div", { class: "form-row" },
+      h("div", { class: "field" },
+        h("label", { for: "hunt-operator" }, "Operator ID", h("span", { class: "optional" }, "Answers for the mode")),
+        h("input", { id: "hunt-operator", name: "operatorId", type: "text", value: remembered("splunkth.operator"), placeholder: "SOC analyst name" }),
+      ),
+      h("div", { class: "field" },
+        h("label", {}, "Approval mode"),
+        composerSwitch.node,
+        h("p", { class: "small muted mode-always" }, MODE_ALWAYS),
+      ),
+    ),
     h("div", { class: "form-actions form-actions--split" }, h("p", { class: "hint" }, "Live evidence only · bounded queries · no auto-deploy"), h("button", { class: "btn-primary", type: "submit" }, "Start agent hunt")),
   )
   const result = h("div", { class: "tile", id: "hunt-result" }, emptyState("Agent idle", "The live execution trace and verdict will appear here."))
+  const graph = createHuntGraph()
   const historyCount = pill("0 runs", "neutral")
   const historyBody = h("div")
   const historyTile = h(
@@ -281,11 +661,19 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Durable run history"), historyCount),
     historyBody,
   )
-  container.append(form, result, historyTile)
+  container.append(form, result, graph.node, historyTile)
   renderHistory(history)
+  // What is on screen for the selected run. The trace and the graph live as
+  // long as the run is shown; only the summary is rebuilt, and only when what
+  // it displays changed. Rebuilding everything on each poll is what used to
+  // reset the trace's scroll position and wipe a half-typed form every second.
+  let shown = null
+  let latestRun = null
+  let watchGeneration = 0
+  let historyState = null
   if (selected !== undefined) {
     const selectedView = renderRun(selected[0].data ?? {}, selected[1].data ?? [])
-    if (!selectedView.terminal && !selectedView.waiting && selectedRunId !== null) {
+    if (!selectedView.terminal && selectedRunId !== null) {
       // Wait until app.js attaches this view. The poller exits as soon as the
       // result node is detached by navigation, while the server-side job keeps
       // running independently.
@@ -300,9 +688,10 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     historyCount.textContent = `${entries.length} ${entries.length === 1 ? "run" : "runs"}`
     replaceContent(
       historyBody,
-      table(
+      runTable(
         ["When", "Threat", "Verdict", "Artifact / Proposal"],
-        entries.map((entry) => [
+        entries,
+        (entry) => [
           new Date(entry.completedAt ?? entry.startedAt).toLocaleString(),
           entry.threat?.title ?? entry.threat?.id ?? "—",
           verdictCell(entry.status ?? entry.state ?? entry.exitCode),
@@ -312,8 +701,8 @@ export async function hunts(_segments, params = new URLSearchParams()) {
             h("a", { href: `#/hunts?run=${encodeURIComponent(entry.runId)}` }, "Inspect trace"),
             entry.proposal === undefined ? null : h("a", { href: `#/proposal?name=${encodeURIComponent(entry.proposal)}` }, "Open proposal"),
           ),
-        ]),
-        { empty: "No durable run has been recorded." },
+        ],
+        "No durable run has been recorded.",
       ),
     )
   }
@@ -325,6 +714,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
 
   function renderRun(run, events = []) {
     const runId = run.runId ?? "unknown"
+    latestRun = run
     const trace = eventLog(events)
     const legacyTrace = linesOf(run).filter((line) => /^(phase|progress|action|analysis|mcp-query|mcp-spl|mcp-result|verdict)\s+/.test(line))
     const visibleTrace = trace.length > 0 ? trace : legacyTrace
@@ -332,8 +722,74 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     const terminal = TERMINAL_RUN_STATES.has(run.state)
     const proposal = run.proposal
     const status = run.status ?? run.state ?? "unknown"
-    const pendingApproval = run.pendingApproval
     const receipts = Array.isArray(run.executionReceipts) ? run.executionReceipts : []
+    const inconclusive = terminal && String(status).toLowerCase().includes("inconclusive")
+
+    if (shown === null || shown.runId !== runId) {
+      shown = {
+        runId,
+        signature: "",
+        head: h("div", { class: "tile-head" }),
+        summary: h("div", { class: "run-summary" }),
+        hunt: h("div", { class: "hunt-summary" }),
+        traceNote: h("p", { class: "small muted" }),
+        trace: createTrace(),
+      }
+      replaceContent(
+        result,
+        shown.head,
+        shown.summary,
+        shown.hunt,
+        h("div", { class: "tile-label trace-title" }, "Live MCP trace · durable guarded SPL + result summary"),
+        shown.traceNote,
+        shown.trace.node,
+      )
+      graph.show(runId)
+    }
+
+    const signature = JSON.stringify([
+      run.state,
+      status,
+      run.approvalMode,
+      run.pendingApproval?.approvalId,
+      proposal,
+      run.programRecordedAt,
+      run.programEligible,
+      receipts.map((receipt) => receipt.outcome),
+      inconclusive ? events.length : 0,
+      run.summary !== undefined,
+      run.findingDecision,
+    ])
+    if (signature !== shown.signature) {
+      shown.signature = signature
+      renderSummary(run, events, { waiting, terminal, status, receipts, inconclusive })
+      replaceContent(shown.hunt, run.summary === undefined ? null : huntSummary(run, (event) => void decideFinding(event)))
+      graph.refresh()
+    }
+
+    shown.traceNote.hidden = visibleTrace.length > 0
+    shown.traceNote.textContent = waiting ? "The requested checkpoint is shown in Decision queue." : "Waiting for the worker to report progress…"
+    shown.trace.node.hidden = visibleTrace.length === 0
+    if (visibleTrace.length > 0) shown.trace.update(visibleTrace)
+    return { proposal, status, waiting, terminal }
+  }
+
+  async function exportRun(runId, format, button) {
+    button.disabled = true
+    try {
+      toast(`Saved ${await download(`/api/hunts/${encodeURIComponent(runId)}/export?format=${format}`)}`)
+    } catch (error) {
+      toast(error.message, "error")
+    } finally {
+      button.disabled = false
+    }
+  }
+
+  function renderSummary(run, events, { waiting, terminal, status, receipts, inconclusive }) {
+    const runId = run.runId ?? "unknown"
+    const proposal = run.proposal
+    const mode = run.approvalMode ?? "manual"
+    const pendingApproval = run.pendingApproval
     const uncertainReceipts = receipts.filter((receipt) => receipt.outcome !== "completed")
     const canAddToProgram = run.programEligible === true && run.programRecordedAt === undefined
     const actions = h(
@@ -349,15 +805,23 @@ export async function hunts(_segments, params = new URLSearchParams()) {
       run.programRecordedAt === undefined
         ? null
         : h("a", { class: "btn", href: "#/program" }, "Open program record"),
+      h(
+        "div",
+        { class: "export-group", role: "group", "aria-label": "Export this hunt" },
+        h("span", { class: "tile-label" }, "Export"),
+        ["txt", "json", "xlsx"].map((format) =>
+          h("button", { type: "button", class: "chip", title: `Download this hunt as .${format}`, onClick: (event) => void exportRun(runId, format, event.currentTarget) }, `.${format}`),
+        ),
+      ),
     )
     const programForm = canAddToProgram
       ? h(
           "form",
-          { class: "program-handoff", onSubmit: (event) => void recordProgram(event, run) },
+          { class: "program-handoff", onSubmit: (event) => void recordProgram(event) },
           h("div", { class: "tile-label" }, "Explicit program handoff"),
           h("p", { class: "small muted" }, "This ad-hoc run is not counted in Program hunts until a SOC analyst records it."),
           h("div", { class: "form-row" },
-            h("div", { class: "field" }, h("label", {}, "Operator ID"), h("input", { name: "operatorId", type: "text", required: true, placeholder: "SOC analyst name" })),
+            h("div", { class: "field" }, h("label", {}, "Operator ID"), h("input", { name: "operatorId", type: "text", required: true, value: remembered("splunkth.operator"), placeholder: "SOC analyst name" })),
             h("div", { class: "field" }, h("label", {}, "Disposition"), h("input", { name: "disposition", type: "text", required: true, placeholder: "Why this belongs in the hunting program" })),
           ),
           h("button", { class: "btn-primary", type: "submit" }, "Add to program"),
@@ -371,25 +835,41 @@ export async function hunts(_segments, params = new URLSearchParams()) {
           h("summary", {}, "Cancel this run"),
           h(
             "form",
-            { class: "decision-form", onSubmit: (event) => void cancelRun(event, run) },
+            { class: "decision-form", onSubmit: (event) => void cancelRun(event) },
             h("div", { class: "form-row" },
-              h("div", { class: "field" }, h("label", {}, "Operator ID"), h("input", { name: "operatorId", type: "text", required: true, placeholder: "SOC analyst name" })),
+              h("div", { class: "field" }, h("label", {}, "Operator ID"), h("input", { name: "operatorId", type: "text", required: true, value: remembered("splunkth.operator"), placeholder: "SOC analyst name" })),
               h("div", { class: "field" }, h("label", {}, "Cancellation reason"), h("input", { name: "comment", type: "text", required: true, placeholder: "Why the run must stop" })),
             ),
             h("button", { class: "btn-danger", type: "submit" }, "Confirm cancellation"),
           ),
         )
+    // The mode can change while the hunt runs: a waiting hunt switched to
+    // Plan or Auto accept continues at once.
+    const operator = h("input", { type: "text", "aria-label": "Operator ID for the mode change", value: remembered("splunkth.operator"), placeholder: "Operator ID" })
+    const runSwitch = modeSwitch(mode, (wanted) => void changeMode(wanted, operator, runSwitch), modeCeiling)
+    const modeControl = terminal || run.state === "awaiting-proposal-review"
+      ? null
+      : h(
+          "div",
+          { class: "run-mode" },
+          h("div", { class: "run-mode-head" }, h("div", { class: "tile-label" }, "Approval mode"), operator),
+          runSwitch.node,
+          h("p", { class: "small muted" }, MODE_ALWAYS),
+        )
+
     replaceContent(
-      result,
-      h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, terminal ? "Run result" : waiting ? "SOC checkpoint" : "Active run"), pill(run.state ?? status)),
+      shown.head,
+      h("div", { class: "tile-label" }, terminal ? "Run result" : waiting ? "SOC checkpoint" : "Active run"),
+      h("div", { class: "inline-actions" }, pill(modeLabel(mode), mode === "manual" ? "neutral" : "info"), pill(run.state ?? status)),
+    )
+    replaceContent(
+      shown.summary,
       h("p", { class: "run-status" }, status),
       h("p", { class: "small code" }, `Run ID: ${runId}`),
       terminal
         ? null
-        : h("p", { class: "small muted hunt-background-note" }, waiting ? "The checkpoint is durable. The agent will not continue until SOC decides." : "Safe to leave this page · the server continues independently of this tab."),
-      terminal && String(status).toLowerCase().includes("inconclusive")
-        ? inconclusiveSummary(events, status)
-        : null,
+        : h("p", { class: "small muted hunt-background-note" }, waiting ? "The checkpoint is durable. The agent will not continue until SOC decides, or until the approval mode covers it." : "Safe to leave this page · the server continues independently of this tab."),
+      inconclusive && run.summary === undefined ? inconclusiveSummary(events, status) : null,
       receipts.length === 0
         ? null
         : h(
@@ -410,18 +890,48 @@ export async function hunts(_segments, params = new URLSearchParams()) {
               : h("p", { class: "small warning" }, "Automatic replay is blocked for uncertain or failed receipts so a restart cannot duplicate a Splunk query. Review the trace before starting a revised hunt."),
           ),
       actions.childNodes.length === 0 ? null : actions,
+      modeControl,
       programForm,
       cancelForm,
-      h("div", { class: "tile-label trace-title" }, "Live MCP trace · durable guarded SPL + result summary"),
-      visibleTrace.length === 0
-        ? h("p", { class: "small muted" }, waiting ? "The requested checkpoint is shown in Decision queue." : "Waiting for the worker to report progress…")
-        : traceBlock(visibleTrace.slice(-200)),
     )
-    return { proposal, status, waiting, terminal }
   }
 
-  async function recordProgram(event, run) {
+  /** Fetches the selected run now, for an action that should show its effect at once. */
+  async function refreshRun(runId) {
+    const [fresh, events] = await Promise.all([
+      get(`/api/hunts/${encodeURIComponent(runId)}`),
+      get(`/api/hunts/${encodeURIComponent(runId)}/events`),
+    ])
+    if (!result.isConnected) return undefined
+    return renderRun(fresh.data ?? {}, events.data ?? [])
+  }
+
+  async function changeMode(wanted, operatorInput, control) {
+    const run = latestRun
+    if (run === null || (run.approvalMode ?? "manual") === wanted) return
+    const operatorId = text(operatorInput.value)
+    if (operatorId === "") {
+      toast("Enter your operator ID to change the approval mode: the mode acts in your name.", "error")
+      operatorInput.focus()
+      return
+    }
+    control.show(wanted)
+    try {
+      await post(`/api/hunts/${encodeURIComponent(run.runId)}/mode`, { mode: wanted, operatorId })
+      remember("splunkth.operator", operatorId)
+      toast(`Approval mode is now ${modeLabel(wanted)}.`)
+      const view = await refreshRun(run.runId)
+      // A hunt that was waiting may be running again: make sure it is watched.
+      if (view !== undefined && !view.terminal) void watchRun(run.runId)
+    } catch (error) {
+      control.show(run.approvalMode ?? "manual")
+      toast(error.message, "error")
+    }
+  }
+
+  async function recordProgram(event) {
     event.preventDefault()
+    const run = latestRun
     const form = event.currentTarget
     const button = form.querySelector("button[type=submit]")
     const values = formData(form)
@@ -432,11 +942,8 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         operatorId: text(values.operatorId),
         disposition: text(values.disposition),
       })
-      const [fresh, events] = await Promise.all([
-        get(`/api/hunts/${encodeURIComponent(run.runId)}`),
-        get(`/api/hunts/${encodeURIComponent(run.runId)}/events`),
-      ])
-      renderRun(fresh.data ?? {}, events.data ?? [])
+      remember("splunkth.operator", text(values.operatorId))
+      await refreshRun(run.runId)
       await refreshHistory()
       toast("Hunt recorded in the program. Program metrics now include it.")
     } catch (error) {
@@ -445,19 +952,46 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     }
   }
 
-  async function cancelRun(event, run) {
+  /** Records the analyst's answer to the proposed finding. The verdict is not changed by it. */
+  async function decideFinding(event) {
     event.preventDefault()
+    const run = latestRun
+    const decision = event.submitter?.value
+    const values = formData(event.currentTarget)
+    const buttons = [...event.currentTarget.querySelectorAll("button[type=submit]")]
+    for (const button of buttons) button.disabled = true
+    try {
+      await post(`/api/hunts/${encodeURIComponent(run.runId)}/finding`, {
+        expectedRevision: run.revision,
+        reviewerId: text(values.reviewerId),
+        decision,
+        ...(text(values.note) === "" ? {} : { note: text(values.note) }),
+      })
+      remember("splunkth.operator", text(values.reviewerId))
+      await refreshRun(run.runId)
+      toast(`Finding ${decision}. The hunt's verdict is unchanged.`)
+    } catch (error) {
+      for (const button of buttons) button.disabled = false
+      toast(error.message, "error")
+      // Someone else may have decided meanwhile: show what is recorded.
+      if (error.status === 409) await refreshRun(run.runId)
+    }
+  }
+
+  async function cancelRun(event) {
+    event.preventDefault()
+    const run = latestRun
     const button = event.currentTarget.querySelector("button[type=submit]")
     const values = formData(event.currentTarget)
     button.disabled = true
     try {
-      const response = await post(`/api/hunts/${encodeURIComponent(run.runId)}/cancel`, {
+      await post(`/api/hunts/${encodeURIComponent(run.runId)}/cancel`, {
         expectedRevision: run.revision,
         operatorId: text(values.operatorId),
         comment: text(values.comment),
       })
-      const events = await get(`/api/hunts/${encodeURIComponent(run.runId)}/events`)
-      renderRun(response.data ?? {}, events.data ?? [])
+      remember("splunkth.operator", text(values.operatorId))
+      await refreshRun(run.runId)
       await refreshHistory()
       toast("Hunt cancelled. Any pending approval was superseded.")
     } catch (error) {
@@ -466,21 +1000,46 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     }
   }
 
-  async function watchRun(runId) {
+  /**
+   * Keeps the selected run current until it ends. It keeps watching while the
+   * run waits for a decision, more slowly: the decision may come from the
+   * Decision queue in another tab, or from a change of approval mode.
+   * `onSettle` is told once, the first time the run stops or waits.
+   */
+  async function watchRun(runId, onSettle) {
+    const generation = ++watchGeneration
+    let told = false
     while (result.isConnected) {
       const [payload, eventPayload] = await Promise.all([
         get(`/api/hunts/${encodeURIComponent(runId)}`),
         get(`/api/hunts/${encodeURIComponent(runId)}/events`),
       ])
       if (!result.isConnected) return undefined
+      // A newer watcher (another run, or this one restarted) has taken over.
+      if (generation !== watchGeneration) return undefined
       const run = payload.data ?? {}
-      await refreshHistory().catch(() => {})
-      if (!result.isConnected) return undefined
+      if (run.state !== historyState) {
+        historyState = run.state
+        await refreshHistory().catch(() => {})
+        if (!result.isConnected) return undefined
+      }
       const view = renderRun(run, eventPayload.data ?? [])
-      if (view.terminal || view.waiting) return run
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_000))
+      if ((view.terminal || view.waiting) && !told) {
+        told = true
+        onSettle?.(run)
+      }
+      if (view.terminal) return run
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, view.waiting ? 2_500 : 1_000))
     }
     return undefined
+  }
+
+  function announce(run) {
+    if (run.state === "awaiting-plan-approval") toast("Hunt created. Review and approve its plan in Decision queue.")
+    else if (run.state === "awaiting-evidence-approval") toast("The agent paused before reading raw evidence. SOC approval is required.")
+    else if (run.state === "awaiting-scope-approval") toast("The agent needs an index outside the approved plan. SOC scope approval is required.")
+    else if (run.proposal !== undefined) toast("Proposal written. A named human must review it.")
+    else if (TERMINAL_RUN_STATES.has(run.state)) toast(`Hunt finished: ${run.status}.`, run.state === "failed" ? "error" : "info")
   }
 
   async function submit(event) {
@@ -488,26 +1047,25 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     const data = formData(form)
     const button = form.querySelector("button[type=submit]")
     button.disabled = true
+    shown = null
     replaceContent(result, loadingState("Starting the hunt…"))
     try {
       const accepted = await post("/api/hunts", {
         threat: { id: text(data.id), kind: text(data.kind), title: text(data.title), text: text(data.text) },
         providerId: "deepseek",
+        approvalMode: composerMode,
+        ...(text(data.operatorId) === "" ? {} : { operatorId: text(data.operatorId) }),
         ...(text(data.noExclusionsJustification) === ""
           ? {}
           : { noExclusionsJustification: text(data.noExclusionsJustification) }),
       })
       const runId = accepted.data?.runId
       if (typeof runId !== "string" || runId === "") throw new Error("the server accepted the hunt without a run id")
+      remember("splunkth.approvalMode", composerMode)
+      if (text(data.operatorId) !== "") remember("splunkth.operator", text(data.operatorId))
       window.history.replaceState(null, "", `#/hunts?run=${encodeURIComponent(runId)}`)
       await refreshHistory()
-      const run = await watchRun(runId)
-      if (run === undefined) return
-      if (run.state === "awaiting-plan-approval") toast("Hunt created. Review and approve its plan in Decision queue.")
-      else if (run.state === "awaiting-evidence-approval") toast("The agent paused before reading raw evidence. SOC approval is required.")
-      else if (run.state === "awaiting-scope-approval") toast("The agent needs an index outside the approved plan. SOC scope approval is required.")
-      else if (run.proposal !== undefined) toast("Proposal written. A named human must review it.")
-      else if (TERMINAL_RUN_STATES.has(run.state)) toast(`Hunt finished: ${run.status}.`, run.state === "failed" ? "error" : "info")
+      void watchRun(runId, announce)
     } catch (error) {
       replaceContent(result, errorState(error.message))
       toast(error.message, "error")
@@ -879,75 +1437,203 @@ export async function program() {
   }
 }
 
+// ── evidence pages: shared pieces ───────────────────────────────────────────
+
+/** A count with thousands separators; anything that is not a number stays unknown. */
+function countText(value) {
+  const number = Number(value)
+  return value === undefined || value === null || value === "" || !Number.isFinite(number) ? "—" : number.toLocaleString("en-US")
+}
+
+/** An instant in UTC to the minute: estate times are compared with query windows, which are UTC. */
+function instantText(value) {
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? `${date.toISOString().slice(0, 16).replace("T", " ")} UTC` : (value ?? "—")
+}
+
+/** A share of a whole as a bar with its figure beside it. */
+function meter(percent) {
+  const share = Math.max(0, Math.min(100, Number(percent) || 0))
+  return h(
+    "div",
+    { class: "meter-cell" },
+    h("span", {}, share > 0 && share < 1 ? "<1%" : `${Math.round(share)}%`),
+    h("span", { class: "meter", "aria-hidden": "true" }, h("span", { class: "meter-fill", style: { width: `${share}%` } })),
+  )
+}
+
+/** The command's own lines, kept one click away so the reading above can be checked against them. */
+function rawOutput(lines) {
+  return h("details", { class: "raw-output" }, h("summary", {}, `Raw command output · ${lines.length} line(s)`), logBlock(lines))
+}
+
+function facts(pairs) {
+  return h("dl", { class: "fact-list" }, pairs.filter(([, value]) => value !== undefined && value !== "").flatMap(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))
+}
+
+function tileWith(className, label, badge, ...body) {
+  return h("section", { class: `tile ${className}` }, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, label), badge), ...body)
+}
+
 // ── data ────────────────────────────────────────────────────────────────────
 
 export async function data() {
-  const estate = h("div", { class: "tile tile--full", id: "estate" }, emptyState("Estate not loaded", "data-all reads the live estate; it never falls back to synthetic data.", h("button", { class: "btn-primary", onClick: () => void loadAll() }, "Load estate")))
-  const collectResult = h("div", { class: "tile tile--full", id: "collect-result" }, emptyState("No field looked up", "data-collect asks every index and sourcetype where the field appears."))
+  const status = (await get("/api/status").catch(() => ({ data: {} }))).data ?? {}
+  const allowed = status.indexes ?? []
+  const loadButton = h("button", { class: "btn-primary", type: "button", onClick: () => void loadAll() }, "Load estate")
+  const summary = h("div", { class: "contents" })
+  const sourcetypes = h("section", { class: "tile tile--wide tile--tall" })
+  const indexes = h("section", { class: "tile" })
+  const matches = h("section", { class: "tile tile--full" })
   const form = h(
     "form",
-    { class: "tile tile--full", onSubmit: (event) => void collect(event) },
+    { class: "tile", onSubmit: (event) => void collect(event) },
     h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Find a field")),
-    h(
-      "div",
-      { class: "form-row" },
-      h("div", { class: "field" }, h("label", { for: "collect-field" }, "Field"), h("input", { id: "collect-field", name: "field", type: "text", required: true, placeholder: "field name" })),
-      h("div", { class: "field" }, h("label", { for: "collect-index" }, "Index", h("span", { class: "optional" }, "Optional")), h("input", { id: "collect-index", name: "index", type: "text", placeholder: "limit discovery to one allowed index" })),
-    ),
+    h("p", { class: "small muted" }, "Asks every allowed index and sourcetype where a field appears, and how well it is populated."),
+    h("div", { class: "field" }, h("label", { for: "collect-field" }, "Field"), h("input", { id: "collect-field", name: "field", type: "text", required: true, placeholder: "field name" })),
+    h("div", { class: "field" }, h("label", { for: "collect-index" }, "Index", h("span", { class: "optional" }, "Optional")), h("input", { id: "collect-index", name: "index", type: "text", placeholder: "limit discovery to one allowed index" })),
     h("div", { class: "form-actions" }, h("button", { class: "btn-primary", type: "submit" }, "Collect")),
   )
-  return [pageIntro("Live telemetry", "Evidence plane", "Discover what the connected Splunk estate actually exposes. Missing and unavailable remain different states."), estate, form, collectResult]
+
+  replaceContent(
+    summary,
+    metricCard("Evidence", status.evidence ?? "unknown", "live health check of the Splunk plane", "E", status.evidence === "ready" ? "mint" : "amber"),
+    metricCard("Allowed indexes", String(allowed.length), allowed.join(", ") || "none configured", "I", "blue"),
+    metricCard("Sourcetypes", "—", "load the estate to count them", "S", "slate"),
+    metricCard("Events", "—", "load the estate to count them", "N", "slate"),
+  )
+  replaceContent(
+    sourcetypes,
+    h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Sourcetypes")),
+    emptyState("Estate not loaded", "Reading the estate asks Splunk for every sourcetype of the allowed indexes. It never falls back to synthetic data.", h("button", { class: "btn-primary", type: "button", onClick: () => void loadAll() }, "Load estate")),
+  )
+  replaceContent(
+    indexes,
+    h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Indexes")),
+    allowed.length === 0
+      ? h("p", { class: "small muted" }, "No index is on the allowlist, so no search can run.")
+      : h("ul", { class: "list-clean small" }, allowed.map((name) => h("li", { class: "mono" }, name))),
+    h("p", { class: "small muted" }, "The allowlist comes from configuration. Counts and extent appear once the estate is loaded."),
+  )
+  replaceContent(
+    matches,
+    h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Field matches")),
+    emptyState("No field looked up", "A match names the index and sourcetype that carry the field, its coverage and sample values."),
+  )
+
+  return [
+    pageIntro("Live telemetry", "Evidence plane", "Discover what the connected Splunk estate actually exposes. Missing and unavailable remain different states.", loadButton),
+    summary,
+    sourcetypes,
+    indexes,
+    form,
+    matches,
+  ]
 
   async function loadAll() {
-    replaceContent(estate, loadingState("Reading the estate… this can take a moment on a busy index."))
+    loadButton.disabled = true
+    replaceContent(sourcetypes, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Sourcetypes")), loadingState("Reading the estate… this can take a moment on a busy index."))
     try {
       const payload = await get("/api/data/all")
-      const parsed = parseDataAll(linesOf(payload))
+      const lines = linesOf(payload)
+      const parsed = parseDataAll(lines)
       const partial = !payload.ok && parsed.indexes.length > 0
+      const total = parsed.indexes.reduce((sum, index) => sum + (Number(index.events) || 0), 0)
+      const listed = parsed.sourcetypes.reduce((sum, sourcetype) => sum + (Number(sourcetype.events) || 0), 0)
       replaceContent(
-        estate,
-        h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Estate"), pill(partial ? "partial" : payload.ok ? "live" : "refused", partial ? "open" : payload.ok ? "info" : "refuted")),
-        h("div", { class: "grid-2" },
-          table(["Index", "Events", "Extent"], parsed.indexes.map((index) => [index.name, index.events ?? "—", index.extent ?? "—"]), { empty: "No index reported." }),
-          table(["Sourcetype", "Index", "Events", "Last seen"], parsed.sourcetypes.map((st) => [st.name, st.index ?? "—", st.events ?? "—", st.lastSeen ?? "—"]), { empty: "No sourcetype reported." }),
+        summary,
+        metricCard("Evidence", partial ? "partial" : payload.ok ? "live" : "refused", parsed.summary || "no summary returned", "E", payload.ok ? "mint" : "amber"),
+        metricCard("Indexes", String(parsed.indexes.length), parsed.indexes.map((index) => index.name).join(", ") || "none reported", "I", "blue"),
+        metricCard("Sourcetypes", String(parsed.sourcetypes.length), "reported by the allowed indexes", "S"),
+        metricCard("Events", countText(total), parsed.indexes.length === 0 ? "no index reported a count" : "across the indexes below", "N", "blue"),
+      )
+      replaceContent(
+        sourcetypes,
+        h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Sourcetypes"), pill(partial ? "partial" : payload.ok ? "live" : "refused", partial ? "open" : payload.ok ? "supported" : "refuted")),
+        table(
+          ["Sourcetype", "Index", "Events", "Share of listed", "Last seen"],
+          [...parsed.sourcetypes]
+            .sort((left, right) => (Number(right.events) || 0) - (Number(left.events) || 0))
+            .map((sourcetype) => [
+              h("span", { class: "mono" }, sourcetype.name),
+              sourcetype.index ?? "—",
+              countText(sourcetype.events),
+              listed === 0 ? "—" : meter(((Number(sourcetype.events) || 0) / listed) * 100),
+              instantText(sourcetype.lastSeen),
+            ]),
+          { empty: "No sourcetype reported." },
         ),
-        h("div", { class: "stack" }, parsed.models.map((model) => h("div", { class: "small" }, `datamodel ${model.name} · accelerated=${model.accelerated ?? "?"}`))),
+        parsed.errors.length === 0 ? null : h("div", { class: "error" }, h("h3", {}, "The estate refused part of the reading"), h("p", { class: "code" }, parsed.errors.join("\n"))),
+        rawOutput(lines),
+      )
+      replaceContent(
+        indexes,
+        h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Indexes")),
+        parsed.indexes.length === 0
+          ? h("p", { class: "small muted" }, "No index reported.")
+          : parsed.indexes.map((index) => {
+              const [from, to] = String(index.extent ?? "").split("..")
+              return h(
+                "div",
+                { class: "fact-card" },
+                h("div", { class: "fact-card-title mono" }, index.name),
+                facts([
+                  ["Events", countText(index.events)],
+                  ["First event", from === "" ? undefined : instantText(from)],
+                  ["Last event", to === undefined ? undefined : instantText(to)],
+                  ["Measured over", index.over],
+                ]),
+              )
+            }),
+        h("div", { class: "tile-label fact-card-section" }, "Data models"),
+        parsed.models.length === 0
+          ? h("p", { class: "small muted" }, "None reported. Read the notes below before treating that as none existing.")
+          : h("ul", { class: "list-clean small" }, parsed.models.map((model) => h("li", {}, h("span", { class: "mono" }, model.name), ` · accelerated ${model.accelerated ?? "unknown"}`))),
         parsed.source === "" ? null : h("p", { class: "small muted" }, parsed.source),
-        parsed.warnings.length === 0 ? null : h("ul", { class: "list-clean small" }, parsed.warnings.map((warning) => h("li", {}, warning))),
-        h("p", { class: "small muted" }, parsed.summary),
-        logBlock(linesOf(payload)),
+        parsed.warnings.map((warning) => h("p", { class: "small warning" }, warning)),
       )
       if (!payload.ok && !partial) toast("The estate refused the reading; see the output.", "error")
     } catch (error) {
-      replaceContent(estate, errorState(error.message))
+      replaceContent(sourcetypes, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Sourcetypes")), errorState(error.message, () => void loadAll()))
       toast(error.message, "error")
+    } finally {
+      loadButton.disabled = false
+      loadButton.textContent = "Reload estate"
     }
   }
 
   async function collect(event) {
     event.preventDefault()
     const formValues = formData(form)
-    replaceContent(collectResult, loadingState("Asking every sourcetype…"))
+    replaceContent(matches, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Field matches")), loadingState("Asking every sourcetype…"))
     try {
       const query = new URLSearchParams({ field: text(formValues.field) })
       if (text(formValues.index) !== "") query.set("index", text(formValues.index))
       const payload = await get(`/api/data/collect?${query.toString()}`)
-      const parsed = parseCollect(linesOf(payload))
+      const lines = linesOf(payload)
+      const parsed = parseCollect(lines)
       replaceContent(
-        collectResult,
-        h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Match"), pill(payload.ok ? "found" : "not found", payload.ok ? "supported" : "env")),
+        matches,
+        h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, `Field matches · ${text(formValues.field)}`), pill(payload.ok ? "found" : "not found", payload.ok ? "supported" : "env")),
         table(
           ["Index", "Sourcetype", "Field", "Type", "Coverage", "Samples"],
-          parsed.matches.map((match) => [match.index, match.sourcetype, match.field, match.type, match.coverage, match.samples ?? "—"]),
+          parsed.matches.map((match) => [
+            match.index,
+            h("span", { class: "mono" }, match.sourcetype),
+            h("span", { class: "mono" }, match.field),
+            match.type,
+            meter(Number.parseFloat(match.coverage)),
+            h("span", { class: "cell-wrap" }, match.samples ?? "—"),
+          ]),
           { empty: parsed.notFound || "No match." },
         ),
         h("p", { class: "small muted" }, parsed.summary),
-        parsed.errors.length === 0 ? null : logBlock(parsed.errors),
-        logBlock(linesOf(payload)),
+        parsed.errors.length === 0 ? null : h("div", { class: "error" }, h("p", { class: "code" }, parsed.errors.join("\n"))),
+        rawOutput(lines),
       )
       if (!payload.ok) toast("No index reports that field.", "error")
     } catch (error) {
-      replaceContent(collectResult, errorState(error.message))
+      replaceContent(matches, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Field matches")), errorState(error.message))
       toast(error.message, "error")
     }
   }
@@ -956,27 +1642,41 @@ export async function data() {
 // ── baseline ────────────────────────────────────────────────────────────────
 
 export async function baseline() {
-  const result = h("div", { class: "tile tile--full", id: "baseline-result" }, emptyState("No profile run", "A baseline ranks entities by the values exclusive to them. Abnormal is not malicious."))
+  const summary = h("div", { class: "contents" })
+  const outliers = h("section", { class: "tile tile--wide" })
+  const detail = h("div", { class: "contents" })
   const form = h(
     "form",
-    { class: "tile tile--full", onSubmit: (event) => void run(event) },
-    h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Estate baseline")),
-    h(
-      "div",
-      { class: "form-row" },
-      h("div", { class: "field" }, h("label", { for: "base-index" }, "Index"), h("input", { id: "base-index", name: "index", required: true, placeholder: "allowed index" })),
-      h("div", { class: "field" }, h("label", { for: "base-concept" }, "Behavior concept"), h("input", { id: "base-concept", name: "concept", required: true, placeholder: "what behavior is being profiled?" })),
-      h("div", { class: "field" }, h("label", { for: "base-sourcetype" }, "Sourcetype (optional)"), h("input", { id: "base-sourcetype", name: "sourcetype", type: "text" })),
-      h("div", { class: "field" }, h("label", { for: "base-lookback" }, "Lookback days (1–7)"), h("input", { id: "base-lookback", name: "lookbackDays", type: "number", min: "1", max: "7", value: "7" })),
-    ),
+    { class: "tile", onSubmit: (event) => void run(event) },
+    h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Profile one slice")),
+    h("div", { class: "field" }, h("label", { for: "base-index" }, "Index"), h("input", { id: "base-index", name: "index", type: "text", required: true, placeholder: "allowed index" })),
+    h("div", { class: "field" }, h("label", { for: "base-concept" }, "Behavior concept"), h("input", { id: "base-concept", name: "concept", type: "text", required: true, placeholder: "what behavior is being profiled?" })),
+    h("div", { class: "field" }, h("label", { for: "base-sourcetype" }, "Sourcetype", h("span", { class: "optional" }, "Optional")), h("input", { id: "base-sourcetype", name: "sourcetype", type: "text" })),
+    h("div", { class: "field" }, h("label", { for: "base-lookback" }, "Lookback days", h("span", { class: "optional" }, "1 to 7")), h("input", { id: "base-lookback", name: "lookbackDays", type: "number", min: "1", max: "7", value: "7" })),
     h("div", { class: "form-actions" }, h("button", { class: "btn-primary", type: "submit" }, "Profile")),
   )
-  return [pageIntro("Behavioral context", "Estate baseline", "Rank unusual entity behavior inside one bounded slice. Outlier means investigate—not malicious."), form, result]
+  const idle = (label) => metricCard(label, "—", "run a profile to measure it", label.charAt(0), "slate")
+  replaceContent(summary, idle("Usable fields"), idle("Excluded fields"), idle("Outliers"), idle("Slice"))
+  replaceContent(
+    outliers,
+    h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Outliers")),
+    emptyState("No profile run", "A baseline ranks entities by the values exclusive to them. Abnormal is not malicious."),
+  )
+  return [
+    pageIntro("Behavioral context", "Estate baseline", "Rank unusual entity behavior inside one bounded slice. Outlier means investigate—not malicious."),
+    summary,
+    form,
+    outliers,
+    detail,
+  ]
 
   async function run(event) {
     event.preventDefault()
     const values = formData(form)
-    replaceContent(result, loadingState("Profiling one bounded slice…"))
+    const button = form.querySelector("button[type=submit]")
+    button.disabled = true
+    replaceContent(outliers, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Outliers")), loadingState("Profiling one bounded slice…"))
+    replaceContent(detail)
     try {
       const payload = await post("/api/baselines", {
         index: text(values.index),
@@ -984,28 +1684,65 @@ export async function baseline() {
         ...(text(values.sourcetype) === "" ? {} : { sourcetype: text(values.sourcetype) }),
         ...(values.lookbackDays === "" ? {} : { lookbackDays: Number(values.lookbackDays) }),
       })
-      const parsed = parseBaseline(linesOf(payload))
+      const lines = linesOf(payload)
+      const parsed = parseBaseline(lines)
+      const slice = parseKv(parsed.profile)
+      const usable = parsed.offers.filter((offer) => offer.usable)
+      const excluded = parsed.offers.filter((offer) => !offer.usable)
+      const [verdict = "", ...reason] = parsed.baseline.split(" — ")
       replaceContent(
-        result,
-        h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Profile"), pill(parsed.baseline.split(" — ")[0] || (payload.ok ? "profiled" : "refused"), payload.ok ? "supported" : "env")),
-        h("p", { class: "small mono" }, parsed.profile),
+        summary,
+        metricCard("Usable fields", String(usable.length), "at or above the coverage floor", "U"),
+        metricCard("Excluded fields", String(excluded.length), "below the floor, never grouped by", "X", excluded.length > 0 ? "amber" : "mint"),
+        metricCard("Outliers", String(parsed.outliers.length), "entities carrying a value no other carries", "O", parsed.outliers.length > 0 ? "amber" : "blue"),
+        metricCard("Slice", slice.window ?? "—", [slice.index, slice.sourcetype].filter(Boolean).join(" · ") || "no slice reported", "S", "blue"),
+      )
+      replaceContent(
+        outliers,
+        h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Outliers"), pill(verdict || (payload.ok ? "profiled" : "refused"), payload.ok ? "supported" : "env")),
+        reason.length === 0 ? null : h("p", { class: "small" }, reason.join(" — ")),
         table(
-          ["Field", "Coverage", "Use", "Reason"],
-          [...parsed.offers.filter((offer) => offer.usable), ...parsed.offers.filter((offer) => !offer.usable).slice(0, 20)].map((offer) => [offer.name, `${offer.coverage}%`, offer.usable ? "usable" : "excluded", offer.reason]),
+          ["Entity", "Exclusive values", "Events", "Reason"],
+          parsed.outliers.map((outlier) => [h("span", { class: "mono" }, outlier.entity), `${outlier.exclusive} of ${outlier.distinct} (${outlier.share}%)`, countText(outlier.events), h("span", { class: "cell-wrap" }, outlier.reason)]),
+          { empty: "No entity carries an exclusive value." },
         ),
-        h("p", { class: "small muted" }, `${parsed.offers.filter((offer) => offer.usable).length} usable · ${parsed.offers.filter((offer) => !offer.usable).length} below the floor (first 20 shown)`),
-        h("div", { class: "divider" }),
-        h("p", { class: "small" }, parsed.baseline),
-        parsed.guard === "" ? null : h("p", { class: "small" }, `guard: ${parsed.guard}`),
-        parsed.spl === "" ? null : codeBlock(parsed.spl, "executed SPL"),
-        table(["Outlier", "Exclusive", "Events", "Reason"], parsed.outliers.map((outlier) => [outlier.entity, `${outlier.exclusive}/${outlier.distinct} (${outlier.share}%)`, String(outlier.events), outlier.reason]), { empty: "No entity carries an exclusive value." }),
         parsed.ambiguous === "" ? null : h("p", { class: "small muted" }, parsed.ambiguous),
-        parsed.warnings.length === 0 ? null : logBlock(parsed.warnings),
-        logBlock(linesOf(payload)),
+        parsed.warnings.map((warning) => h("p", { class: "small warning" }, warning)),
+      )
+      replaceContent(
+        detail,
+        tileWith(
+          "tile--wide",
+          "Fields offered",
+          null,
+          table(
+            ["Field", "Coverage", "Use", "Reason"],
+            [...usable, ...excluded.slice(0, 20)].map((offer) => [h("span", { class: "mono" }, offer.name), meter(offer.coverage), pill(offer.usable ? "usable" : "excluded", offer.usable ? "supported" : "env"), h("span", { class: "cell-wrap" }, offer.reason)]),
+            { empty: "No field was offered.", scroll: true },
+          ),
+          h("p", { class: "small muted" }, `${usable.length} usable · ${excluded.length} below the floor (first 20 shown)`),
+        ),
+        tileWith(
+          "",
+          "Query",
+          parsed.guard === "" ? null : pill(parsed.guard),
+          facts([
+            ["Index", slice.index],
+            ["Sourcetype", slice.sourcetype],
+            ["Concept", slice.concept],
+            ["Entity field", slice.entity],
+            ["Value field", slice.value],
+            ["Window", slice.window],
+          ]),
+          parsed.spl === "" ? null : codeBlock(parsed.spl, "executed SPL"),
+          rawOutput(lines),
+        ),
       )
     } catch (error) {
-      replaceContent(result, errorState(error.message))
+      replaceContent(outliers, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Outliers")), errorState(error.message))
       toast(error.message, "error")
+    } finally {
+      button.disabled = false
     }
   }
 }
@@ -1016,29 +1753,55 @@ export async function status() {
   const payload = await get("/api/status")
   const s = payload.data ?? {}
   const ready = s.ready === true
-  const rows = [
-    ["Splunk evidence", pill(s.evidence ?? "unknown", s.evidence === "ready" ? "supported" : "open"), s.evidence === "ready" ? "metadata health check passed" : "configure endpoint and explicit index allowlist"],
-    ["Model planner", pill(s.model ?? "unknown", ["ready", "configured"].includes(s.model) ? "supported" : "open"), s.model === "not-configured" ? "set DEEPSEEK_API_KEY" : "DeepSeek action protocol enabled"],
-    ["Knowledge plane", pill(s.knowledge ?? "unknown", s.knowledge === "unavailable" ? "env" : "info"), s.knowledge === "unavailable" ? "hunt continues degraded and overlap remains unknown" : "reviewed estate pack selected"],
-    ["Human review", pill("required", "supported"), "decisions are persisted immutably beside proposal digests"],
+  const indexes = s.indexes ?? []
+  const features = s.features ?? []
+  const modelReady = ["ready", "configured"].includes(s.model)
+  const planes = [
+    ["Splunk evidence", s.evidence ?? "unknown", s.evidence === "ready", s.evidence === "ready" ? "The metadata health check passed." : "Configure the endpoint and an explicit index allowlist."],
+    ["Model planner", s.model ?? "unknown", modelReady, s.model === "not-configured" ? "No model key is set, so no agent hunt can plan." : "The planner's action protocol is enabled."],
+    ["Knowledge plane", s.knowledge ?? "unknown", s.knowledge !== "unavailable", s.knowledge === "unavailable" ? "Hunts continue degraded; overlap with existing detections stays unknown." : "A reviewed estate pack is selected."],
+    ["Human review", "required", true, "Decisions are persisted immutably beside proposal digests."],
+    ["API token", s.tokenPresent === true ? "present" : "missing", s.tokenPresent === true, "Every route but the page itself refuses a request without it."],
+  ]
+  const limits = [
+    "The server refuses non-loopback binding and short or blank API tokens.",
+    "No synthetic evidence or ACME knowledge can be selected from a production route.",
+    "The frontend cannot publish, deploy, enable or schedule a detection.",
+    "Unknown, unavailable and zero are rendered as different states.",
   ]
   return [
-    pageIntro("Runtime truth", "System readiness", "These states come from current configuration and a live evidence health check. Nothing is hard-coded green."),
-    tile({ label: "MVP", value: pill(ready ? "READY" : "NOT READY", ready ? "supported" : "open"), meta: ready ? "evidence and model planes available" : "finish the required configuration below" }),
-    tile({ label: "Indexes", value: String((s.indexes ?? []).length), meta: (s.indexes ?? []).join(", ") || "none configured" }),
-    tile({ label: "Version", value: s.version ?? "—", meta: "local · loopback · token required" }),
-    tile({ label: "Features", value: String((s.features ?? []).length), meta: (s.features ?? []).join(" · ") }),
-    tile({ span: "12", label: "Runtime planes", body: table(["Plane", "Status", "Detail"], rows) }),
+    pageIntro("Runtime truth", "System readiness", "These states come from current configuration and a live evidence health check. Nothing is hard-coded green.", h("button", { type: "button", onClick: () => window.dispatchEvent(new HashChangeEvent("hashchange")) }, "Check again")),
+    metricCard("Readiness", ready ? "READY" : "SETUP", ready ? "evidence and model planes available" : "finish the configuration below", "R", ready ? "mint" : "amber"),
+    metricCard("Environment", s.environment ?? "unknown", "where evidence is read from", "E", s.environment === "live" ? "blue" : "amber"),
+    metricCard("Indexes", String(indexes.length), indexes.join(", ") || "none configured", "I", indexes.length > 0 ? "blue" : "amber"),
+    metricCard("Version", s.version ?? "—", "local · loopback · token required", "V", "slate"),
     tile({
-      span: "12",
-      label: "Limits",
+      span: "8",
+      label: "Runtime planes",
       body: h(
-        "ul",
-        { class: "list-clean small" },
-        h("li", {}, "The server refuses non-loopback binding and short or blank API tokens."),
-        h("li", {}, "No synthetic evidence or ACME knowledge can be selected from a production route."),
-        h("li", {}, "The frontend cannot publish, deploy, enable or schedule a detection."),
-        h("li", {}, "Unknown, unavailable and zero are rendered as different states."),
+        "div",
+        { class: "plane-list" },
+        planes.map(([name, value, ok, note]) =>
+          h(
+            "div",
+            { class: "plane-row" },
+            h("span", { class: `plane-dot plane-dot--${ok ? "ready" : "attention"}`, "aria-hidden": "true" }),
+            h("span", { class: "plane-name" }, name),
+            h("span", { class: "plane-value" }, value),
+            h("span", { class: "plane-detail" }, note),
+          ),
+        ),
+      ),
+    }),
+    tile({
+      span: "4",
+      label: `Features · ${features.length}`,
+      body: h(
+        "div",
+        { class: "stack" },
+        features.length === 0 ? h("p", { class: "small muted" }, "This build reports no feature.") : h("div", { class: "tag-list" }, features.map((feature) => h("span", { class: "tag-chip" }, feature))),
+        h("div", { class: "tile-label fact-card-section" }, "Limits"),
+        h("ul", { class: "list-clean small" }, limits.map((limit) => h("li", {}, limit))),
       ),
     }),
   ]

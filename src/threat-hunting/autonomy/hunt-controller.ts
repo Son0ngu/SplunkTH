@@ -60,7 +60,12 @@ import {
   explainAllowList,
   type AllowedActionInput,
 } from "./allowed-actions.ts"
-import { validateAction, validateAgainstState, type Violation } from "./action-validator.ts"
+import {
+  validateAction,
+  validateAgainstState,
+  type StateValidationContext,
+  type Violation,
+} from "./action-validator.ts"
 import {
   InMemoryPlannerLedger,
   LoopDetector,
@@ -71,6 +76,14 @@ import {
 import type { HuntPlanner, PlannerOutcome } from "./planner.ts"
 import { plannerStateBytes, type PlannerConceptMapping, type PlannerHuntState } from "./planner-state.ts"
 import { selectConcept } from "./concept-selection.ts"
+import {
+  buildHuntSummary,
+  measurementsOf,
+  searchIds,
+  searchSummary,
+  type HuntFinding,
+  type HuntSummary,
+} from "./hunt-summary.ts"
 import { isAbortError } from "./model/errors.ts"
 
 /**
@@ -125,7 +138,14 @@ import type { HuntingHypothesis, HypothesisTransition } from "../types/hypothesi
 import { transition } from "../types/hypothesis.ts"
 import type { ThreatInput } from "../types/threat.ts"
 import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
+import {
+  MIN_POPULATION,
+  activityPeaks,
+  observationsFrom,
+  type ActivityBucket,
+} from "../analysis/observations.ts"
 import type {
+  AggregateShape,
   GuardDecision,
   QueryBudget,
   QueryIntent,
@@ -137,6 +157,8 @@ import type {
   EvidenceLedger,
   EvidenceLedgerEntry,
   HypothesisAssessment,
+  MeasuredDimension,
+  MeasuredObservation,
   ObservedEntity,
   ReducedEvidence,
 } from "../types/evidence.ts"
@@ -180,6 +202,11 @@ export interface HuntControllerOptions {
   queryBudget: QueryBudget
   /** §11: reasoning/action limits. The model cannot expand it. */
   huntBudget?: HuntBudget
+  /**
+   * Let the planner use every live sourcetype and every field it was seen to
+   * carry, beside the named concepts (`TelemetryMapperOptions.estateSources`).
+   */
+  estateSources?: boolean
   /** Overridable so tests pin short windows. */
   defaultLookbackSeconds?: number
   /** §29: how long a planner call may take before it is a timeout. */
@@ -248,6 +275,8 @@ export interface HuntOutcome {
    * than merely failing.
    */
   maxPlannerStateBytes: number
+  /** What the hunt did and found, in numbers read from its own records. */
+  summary: HuntSummary
   /** §26: the resolved explainability walk. */
   trace: readonly HuntTraceHop[]
 }
@@ -268,7 +297,7 @@ export class HuntController {
   // Deterministic subsystems — orchestrated, never duplicated (§6).
   readonly interpreter = new ThreatInterpreter()
   readonly hypothesisBuilder = new HypothesisBuilder()
-  readonly mapper = new TelemetryMapper()
+  readonly mapper: TelemetryMapper
   readonly queryPlanner = new QueryPlanner()
   readonly optimizer: SplOptimizer
   readonly guard = new QueryGuard()
@@ -286,10 +315,37 @@ export class HuntController {
   readonly reconciliationLedger = new InMemoryReconciliationLedger()
   readonly snapshots = new InMemorySnapshotStore()
   readonly plannerLedger: PlannerLedger
+  /**
+   * What each completed aggregate surfaced, by query record id, in order. An
+   * audit surface like the ledgers: progress reporting reads it; the planner
+   * and the analyzer do not.
+   */
+  readonly surfaced: { readonly queryId: string; readonly entities: readonly ObservedEntity[] }[] = []
+  /** What this run's aggregates measured; the analyzer's measured rule reads it. */
+  readonly #observations: MeasuredObservation[] = []
+  /** The dimensions a whole-population aggregate has measured, outlier or not. */
+  readonly #measuredDimensions = new Set<MeasuredDimension>()
+  /**
+   * When each sourcetype this hunt aggregates was active, by `index/sourcetype`.
+   * One search sees one window; this is what says which window to look in.
+   */
+  readonly #activity = new Map<string, ActivityProfile>()
+
+  /**
+   * Field profiles read in this run, by `index/sourcetype`. Profiling is one
+   * metadata call per sourcetype, one at a time; a live run spent 93 seconds
+   * reading the same thirteen sourcetypes three times. A profile is reused
+   * while it is younger than `FIELD_PROFILE_TTL_MS`.
+   */
+  readonly #fieldProfiles = new Map<string, { readAt: number; fields: readonly FieldProfile[] }>()
 
   #currentKnowledge: EnterpriseKnowledge = blankKnowledge()
   #currentProfile: SplunkEnvironmentProfile = blankProfile()
   #lastReductionWarnings: readonly string[] = []
+  /** What the last planner state listed as not established; the summary reports it. */
+  #openQuestions: readonly string[] = []
+  /** The finding the planner proposed about one entity, when it named one. */
+  #finding: HuntFinding | undefined
   /**
    * The conclusion the planner proposed and validation accepted, kept for the
    * final settle. `HypothesisStatus` cannot carry `insufficient-environment`,
@@ -328,6 +384,7 @@ export class HuntController {
     this.#planner = options.planner
     this.#queryBudget = options.queryBudget
     this.#budget = new BudgetLedger(options.huntBudget ?? DEFAULT_HUNT_BUDGET)
+    this.mapper = new TelemetryMapper({ estateSources: options.estateSources ?? false })
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
     this.#now = options.now ?? (() => new Date())
@@ -365,6 +422,13 @@ export class HuntController {
     // Per-run, like the signal: a conclusion from an earlier run must not settle
     // this one's status.
     this.#settledConclusion = undefined
+    this.surfaced.length = 0
+    this.#measuredDimensions.clear()
+    this.#observations.length = 0
+    this.#activity.clear()
+    this.#openQuestions = []
+    this.#finding = undefined
+    this.#fieldProfiles.clear()
     const huntId = `hunt-${input.id}`
     this.#currentHuntId = huntId
 
@@ -486,6 +550,7 @@ export class HuntController {
         lastAssessment,
       })
       maxPlannerStateBytes = Math.max(maxPlannerStateBytes, plannerStateBytes(state))
+      this.#openQuestions = state.unresolvedQuestions
 
       // ── 3b. call the planner ONCE (§7) ───────────────────────────────────
       this.#budget.spendTurn()
@@ -508,13 +573,14 @@ export class HuntController {
           break
         }
         if (plannerOutcome.status === "provider-error" || plannerOutcome.status === "timeout") {
-          // §29: a provider outage is `planner-error`. ONE retry is allowed so a
-          // transient blip does not end the hunt; a second ends it. The retry
+          // §29: a provider outage is `planner-error`. Retries are allowed up to
+          // the budget so a transient blip does not end the hunt. Each retry
           // still costs a turn, so it cannot become an unbounded spin.
           plannerErrorStreak += 1
-          if (plannerErrorStreak >= 2) {
+          const limit = this.#budget.limit.maxPlannerFailures
+          if (plannerErrorStreak >= limit) {
             termination = "planner-error"
-            terminationDetail = `planner failed twice consecutively (${plannerOutcome.status}: ${failureDetail(plannerOutcome)})`
+            terminationDetail = `planner failed ${limit === 2 ? "twice" : `${limit} times`} consecutively (${plannerOutcome.status}: ${failureDetail(plannerOutcome)})`
             this.#markTermination(recordId, termination)
             break
           }
@@ -575,6 +641,13 @@ export class HuntController {
         ...(lastAssessment !== undefined ? { analyzerVerdict: lastAssessment.verdict } : {}),
         hasSupportingEvidence: this.#supportingEvidence(hypotheses[0]!.id) > 0,
         evidenceAvailability: profiled.availability,
+        openLeads:
+          allowed.includes("RUN_AGGREGATE_SEARCH") && this.#budget.remaining().aggregateSearchesRemaining > 0
+            ? this.#openLeads()
+            : [],
+        ...(shape.action.type === "CONCLUDE_HUNT" && shape.action.entityId !== undefined
+          ? this.#measuredEntity(candidateEntities.get(shape.action.entityId))
+          : {}),
       })
 
       if (!stateCheck.ok) {
@@ -718,7 +791,16 @@ export class HuntController {
       // ── 3h. an accepted conclusion ends the hunt ─────────────────────────
       if (action.type === "CONCLUDE_HUNT") {
         termination = "concluded"
-        terminationDetail = `the planner concluded \`${action.conclusion}\``
+        // Set by `#conclude` a moment ago; read through a call so the compiler
+        // does not hold it to the `undefined` this method assigned at its start.
+        const finding = this.#proposedFinding()
+        terminationDetail =
+          finding === undefined
+            ? `the planner concluded \`${action.conclusion}\``
+            : finding.carriedByEvidence
+              ? `the planner concluded \`${action.conclusion}\` on ${finding.entityId}`
+              : `the planner proposed \`${action.conclusion}\` on ${finding.entityId} from ` +
+                `${finding.measurements.length} recorded measurement(s); the evidence rules do not carry it, so a person decides`
         this.#markTermination(recordId, termination)
         break
       }
@@ -798,6 +880,7 @@ export class HuntController {
       reconciliationRecordIds: snapshotIds,
       maxPlannerStateBytes,
       ...(detection !== undefined ? { detection } : {}),
+      ...(lastAssessment === undefined ? {} : { analyzerReason: lastAssessment.reasoning }),
     })
   }
 
@@ -826,6 +909,7 @@ export class HuntController {
     reconciliationRecordIds: readonly string[]
     detection?: DetectionCandidate
     maxPlannerStateBytes?: number
+    analyzerReason?: string
   }): HuntOutcome {
     const plannerRecords = this.plannerLedger.forHunt(input.huntId)
     const finalStatus =
@@ -834,6 +918,30 @@ export class HuntController {
         evidenceAvailability: input.evidenceAvailability,
       })
     const snapshotIds = input.reconciliationRecordIds ?? []
+    const summary = buildHuntSummary({
+      verdict: {
+        status: finalStatus,
+        termination: input.termination,
+        detail: input.terminationDetail,
+        ...(input.analyzerReason === undefined ? {} : { analyzerReason: input.analyzerReason }),
+      },
+      ...(this.#finding === undefined ? {} : { finding: this.#finding }),
+      plannerTurns: this.#budget.turnsUsed,
+      refusedActions: plannerRecords.filter((record) => record.chosenAction !== undefined && !record.validation.accepted).length,
+      plannerFailures: plannerRecords.filter((record) => record.chosenAction === undefined).length,
+      records: this.queryLedger.all(),
+      surfaced: this.surfaced,
+      observations: this.#observations,
+      evidence: this.evidenceLedger.all(),
+      peaks: this.#activityLeads().map((lead) => ({
+        source: lead.concept,
+        start: lead.start,
+        count: lead.count,
+        ratioToMedian: lead.ratioToMedian,
+        covered: lead.covered,
+      })),
+      open: this.#openQuestions,
+    })
     return {
       huntId: input.huntId,
       objective: `${input.input.kind}: ${input.input.title}`,
@@ -852,6 +960,7 @@ export class HuntController {
       reconciliationRecordIds: snapshotIds,
       ...(input.detection !== undefined ? { detection: input.detection } : {}),
       maxPlannerStateBytes: input.maxPlannerStateBytes ?? 0,
+      summary,
       trace: [
         { from: "Hypothesis", to: "PlannerAction", ids: plannerRecords.map((record) => record.id) },
         {
@@ -1065,23 +1174,23 @@ export class HuntController {
       return refused(fingerprint, target.id, "maxTelemetryVerifications reached")
     }
     const reprofiled = await this.#profileEnvironment(context.knowledge)
-    context.resolve({
-      ...context,
-      profile: reprofiled.profile,
-      reconciled: this.#reconcile(
-        context.knowledge,
-        reprofiled.profile,
-        context.knowledge.availability ?? "available",
-        reprofiled.availability,
-      ),
-    })
+    const reconciled = this.#reconcile(
+      context.knowledge,
+      reprofiled.profile,
+      context.knowledge.availability ?? "available",
+      reprofiled.availability,
+    )
+    context.resolve({ ...context, profile: reprofiled.profile, reconciled })
+    await this.#profileActivity(target, action.concepts, { ...context, profile: reprofiled.profile, reconciled })
     const populated = reprofiled.profile.fields.filter((field) => field.coverage > 0).length
+    const peaks = this.#activityLeads()
     return {
       summary: `verify ${action.concepts.join(", ")}`,
       outcomeLine: `${populated} populated field(s) across ${reprofiled.profile.indexes.length} index(es), re-reconciled against live observation`,
       execution: execution(
         "ok",
-        `profiled ${reprofiled.profile.sourcetypes.length} sourcetype(s)`,
+        `profiled ${reprofiled.profile.sourcetypes.length} sourcetype(s)` +
+          (peaks.length === 0 ? "" : `; activity peaks: ${peaks.map((peak) => `${peak.concept} on ${peak.start.slice(0, 10)} (${peak.ratioToMedian} times the median)`).join(", ")}`),
       ),
       fingerprint,
       hypothesisId: target.id,
@@ -1100,15 +1209,22 @@ export class HuntController {
     action: Extract<HuntAction, { type: "RUN_AGGREGATE_SEARCH" | "RUN_EVIDENCE_SEARCH" }>,
     stage: Extract<SearchStage, "AGGREGATION" | "EVIDENCE">,
     context: ApplyContext,
+    /** Set by `#profileActivity`: the search is the system's own time profile, not a planner action. */
+    timeline?: { readonly spanSeconds: number; readonly offsetSeconds: number; readonly into: ActivityBucket[] },
   ): Promise<AppliedAction> {
     const fingerprint = actionFingerprint(action)
     const target = context.hypotheses.find((hypothesis) => hypothesis.id === action.hypothesisId)
     if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
 
+    // The planner's first look at a sourcetype is preceded by the system's own
+    // look at WHEN that sourcetype was active, when verification did not run.
+    if (timeline === undefined && action.type === "RUN_AGGREGATE_SEARCH") {
+      await this.#profileActivity(target, action.concepts, context)
+    }
+
     const spent =
-      stage === "AGGREGATION"
-        ? this.#budget.spendAggregateSearch()
-        : this.#budget.spendEvidenceSearch()
+      timeline !== undefined ||
+      (stage === "AGGREGATION" ? this.#budget.spendAggregateSearch() : this.#budget.spendEvidenceSearch())
     if (!spent) {
       return refused(
         fingerprint,
@@ -1142,8 +1258,10 @@ export class HuntController {
     // `requiredTelemetry` order) are documented in `concept-selection.ts`, along
     // with the passing-but-wrong hunt each produced. The policy is where that
     // reasoning now lives, and it is tested there in isolation.
+    // Raw events are read from the telemetry that surfaced the entity, unless
+    // the planner names another to follow the entity's value into.
     const requestedConcepts =
-      action.type === "RUN_AGGREGATE_SEARCH" ? action.concepts : []
+      action.concepts ?? [this.#surfacingConcept(entities)].filter((concept) => concept !== undefined)
     const selection = selectConcept(target.behavior, mappingResult.mappings, requestedConcepts)
     const mapping = selection?.selected
     if (mapping === undefined) {
@@ -1171,6 +1289,20 @@ export class HuntController {
       }
     }
 
+    // The measure of an aggregate: a count of events, or the number of
+    // different values of one field. The field is named in the concept's
+    // language and translated exactly as a group-by entry is.
+    let aggregate: AggregateShape | undefined =
+      timeline === undefined ? undefined : { kind: "timeline", spanSeconds: timeline.spanSeconds }
+    if (action.type === "RUN_AGGREGATE_SEARCH" && action.measure === "distinct") {
+      const named = action.measureField ?? ""
+      const field = mapping.fieldMapping[named] ?? (Object.values(mapping.fieldMapping).includes(named) ? named : undefined)
+      if (field === undefined) {
+        return refused(fingerprint, target.id, `measureField is not exposed by the ${mapping.concept} mapping: ${named}`)
+      }
+      aggregate = { kind: "distinct", field }
+    }
+
     // §11/§18 (TH6C): the REQUEST is clamped, never trusted. What the planner
     // asked for and what it gets are different numbers, and the clamping lives
     // here rather than in the planner's arithmetic.
@@ -1187,16 +1319,38 @@ export class HuntController {
     // inconclusive about data that is sitting there. When the last-seen instant
     // is OLDER than the requested reach, the estate-anchored window cannot
     // include this sourcetype, so the window ends at its last event instead.
+    // RAW EVENTS ARE READ WHERE THE ENTITY WAS SEEN. An evidence search that
+    // names no window of its own takes the window of the aggregate that
+    // surfaced its entity; any other default can return nothing for an entity
+    // the hunt has already counted, and that empty answer says nothing.
+    // A time profile reads index summaries, no events: it is discovery, and it
+    // is recorded as that so it is never mistaken for one of the hunt's aggregates.
+    const recordedStage: SearchStage = timeline === undefined ? stage : "DISCOVERY"
     const mappingWindow =
+      (action.type === "RUN_EVIDENCE_SEARCH" && action.windowEndOffsetSeconds === undefined
+        ? this.#surfacingWindow(entities)
+        : undefined) ??
       this.#offsetWindow(context.profile, timeRangeSeconds, action.windowEndOffsetSeconds ?? 0) ??
-      this.#mappingWindow(mapping, context.profile, timeRangeSeconds)
+      // The time profile tiles the estate from its end; a window re-anchored at
+      // the sourcetype's last event would overlap the next slice.
+      (timeline === undefined ? this.#mappingWindow(mapping, context.profile, timeRangeSeconds) : undefined)
+
+    // An entity narrows by its own field where this telemetry carries that
+    // field. Elsewhere its VALUE is followed as a literal the events must
+    // contain: the same address, name or file is spelled the same in every
+    // source, whatever the field around it is called.
+    const ownFields = new Set(Object.values(mapping.fieldMapping))
+    const ownEntities = entities.filter((entity) => ownFields.has(entity.field))
+    const followed = entities
+      .filter((entity) => !ownFields.has(entity.field))
+      .map((entity) => ({ origin: entity.field, value: entity.value }))
 
     const intent: QueryIntent = {
-      id: `intent-${stage === "AGGREGATION" ? "agg" : "ev"}-${this.queryLedger.all().length}`,
+      id: `intent-${timeline !== undefined ? "time" : stage === "AGGREGATION" ? "agg" : "ev"}-${this.queryLedger.all().length}`,
       hypothesisId: target.id,
       purpose: action.objective,
       concept: mapping.concept,
-      stage,
+      stage: recordedStage,
       indexes: [mapping.index],
       ...(mapping.sourcetype !== undefined ? { sourcetypes: [mapping.sourcetype] } : {}),
       timeRangeSeconds,
@@ -1214,11 +1368,16 @@ export class HuntController {
         action.type === "RUN_AGGREGATE_SEARCH"
           ? action.groupBy.map((group) => mapping.fieldMapping[group] ?? group)
           : [],
+      ...(aggregate === undefined ? {} : { aggregate }),
       requiredFields:
         action.type === "RUN_AGGREGATE_SEARCH"
-          ? action.groupBy.map((group) => mapping.fieldMapping[group] ?? group)
-          : Object.values(mapping.fieldMapping).slice(0, 8),
-      ...(entities.length > 0 ? { entities } : {}),
+          ? [
+              ...action.groupBy.map((group) => mapping.fieldMapping[group] ?? group),
+              ...(aggregate?.kind === "distinct" ? [aggregate.field] : []),
+            ]
+          : [...new Set(Object.values(mapping.fieldMapping))].slice(0, MAX_EVIDENCE_FIELDS),
+      ...(ownEntities.length > 0 ? { entities: ownEntities } : {}),
+      ...(followed.length > 0 ? { terms: followed } : {}),
       provenance: derived(`planner:${target.id}`, mapping.confidence),
     }
 
@@ -1229,6 +1388,36 @@ export class HuntController {
       this.#queryBudget,
       context.profile,
     )
+    // THE SAME SEARCH TWICE IS NOT A SECOND LOOK. A live run re-issued an
+    // aggregate it had already run, character for character, and paid a query
+    // of its budget for rows it already had. Same SPL over the same window is
+    // the same answer, so the planner is told where that answer is and the
+    // budget unit is returned.
+    const plannedSpl = decision.rewrittenSpl ?? candidate.spl
+    const earlier = this.queryLedger
+      .all()
+      .find(
+        (record) =>
+          (record.executionStatus === "ok" || record.executionStatus === "rewritten") &&
+          (record.executedSPL ?? record.guardDecision.rewrittenSpl ?? record.generatedSPL) === plannedSpl &&
+          JSON.stringify(record.window) === JSON.stringify(candidate.window),
+      )
+    if (earlier !== undefined) {
+      if (timeline === undefined) this.#budget.refundSearch(stage === "AGGREGATION" ? "aggregate" : "evidence")
+      const found =
+        earlier.resultSummary === undefined
+          ? ""
+          : ` (${earlier.resultSummary.totalEvents} event(s), ${earlier.resultSummary.returnedRows} row(s))`
+      const detail = `this exact search already ran in this hunt as ${earlier.id}${found}; its answer has not changed. Ask something it did not answer: another field, another entity or another window.`
+      return {
+        summary: action.objective,
+        outcomeLine: detail,
+        execution: execution("refused", detail, [earlier.id]),
+        fingerprint,
+        hypothesisId: target.id,
+      }
+    }
+
     const recordId = `query-${candidate.id}-${this.queryLedger.all().length}`
 
     if (decision.status === "DENY") {
@@ -1238,7 +1427,7 @@ export class HuntController {
         id: recordId,
         hypothesisId: target.id,
         intentId: intent.id,
-        stage,
+        stage: recordedStage,
         intent,
         generatedSPL: candidate.spl,
         window: candidate.window,
@@ -1298,7 +1487,7 @@ export class HuntController {
         id: recordId,
         hypothesisId: target.id,
         intentId: intent.id,
-        stage,
+        stage: recordedStage,
         intent,
         generatedSPL: candidate.spl,
         window: candidate.window,
@@ -1320,7 +1509,7 @@ export class HuntController {
       id: recordId,
       hypothesisId: target.id,
       intentId: intent.id,
-      stage,
+      stage: recordedStage,
       intent,
       generatedSPL: candidate.spl,
       window: candidate.window,
@@ -1350,6 +1539,32 @@ export class HuntController {
         throw new HuntCancelledError("the search was cancelled after the provider was called (§24)")
       }
 
+      if (timeline !== undefined && "rows" in result) {
+        for (const row of result.rows) {
+          const at = row["_time"]
+          const startMs = typeof at === "number" ? at * 1000 : Date.parse(String(at))
+          const count = Number(row["count"])
+          if (!Number.isFinite(startMs) || !Number.isFinite(count)) continue
+          timeline.into.push({ startMs, count, offsetSeconds: timeline.offsetSeconds })
+        }
+        this.queryLedger.complete?.(recordId, {
+          executionStatus: decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok",
+          ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
+          resultSummary: {
+            totalEvents: result.rows.reduce((sum, row) => sum + (Number(row["count"]) || 0), 0),
+            returnedRows: result.rows.length,
+            elapsedMs: Date.now() - started,
+          },
+        })
+        return {
+          summary: action.objective,
+          outcomeLine: `${result.rows.length} time bucket(s)`,
+          execution: execution("ok", `time profile returned ${result.rows.length} bucket(s)`, [recordId]),
+          fingerprint,
+          hypothesisId: target.id,
+        }
+      }
+
       const context_ = {
         queryId: candidate.id,
         hypothesisId: target.id,
@@ -1364,6 +1579,33 @@ export class HuntController {
           : this.reducer.reduceEvidence(result, this.#queryBudget, context_)
 
       this.#lastReductionWarnings = reduced.warnings.map((warning) => warning.message)
+
+      // A value followed into this telemetry and found there is a measured
+      // link between the two sources; followed and not found, the link was
+      // looked for and is not there.
+      if (followed.length > 0) {
+        this.#measuredDimensions.add("linkage")
+        for (const term of reduced.totalEvents > 0 ? followed : []) {
+          const known = this.#observations.some(
+            (observation) =>
+              observation.dimension === "linkage" &&
+              observation.field === term.origin &&
+              observation.value === term.value &&
+              observation.linkedTo === mapping.concept,
+          )
+          if (known) continue
+          this.#observations.push({
+            dimension: "linkage",
+            field: term.origin,
+            value: term.value,
+            measure: reduced.totalEvents,
+            ratioToMedian: 0,
+            population: 0,
+            queryId: reduced.queryId,
+            linkedTo: mapping.concept,
+          })
+        }
+      }
       this.queryLedger.complete?.(recordId, {
         executionStatus: decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok",
         ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
@@ -1377,6 +1619,24 @@ export class HuntController {
       if (stage === "AGGREGATION") {
         // §19/§34.C: the aggregate's job is to surface CANDIDATES. It records no
         // evidence entry — an aggregate is prevalence, not a finding.
+        this.surfaced.push({ queryId: recordId, entities: reduced.entities })
+        // The same shape `observationsFrom` reads: one field, ranked among its peers.
+        if (intent.groupBy.length === 1 && !(intent.entities ?? []).some((entity) => entity.field === intent.groupBy[0])) {
+          this.#measuredDimensions.add(intent.aggregate?.kind === "distinct" ? "breadth" : "volume")
+        }
+        for (const observation of observationsFrom(reduced, intent)) {
+          // One observation per entity and dimension: the strongest reading.
+          const index = this.#observations.findIndex(
+            (known) =>
+              known.dimension === observation.dimension &&
+              known.field === observation.field &&
+              known.value === observation.value,
+          )
+          if (index < 0) this.#observations.push(observation)
+          else if (observation.ratioToMedian > (this.#observations[index]?.ratioToMedian ?? 0)) {
+            this.#observations[index] = observation
+          }
+        }
         for (const entity of reduced.entities) {
           const id = `${entity.field}:${entity.value}`
           if (!context.candidateEntities.has(id)) {
@@ -1411,6 +1671,7 @@ export class HuntController {
           intent,
           evidence: reduced,
           mapping: this.#mappingResult(target, context.knowledge, context.profile, context.reconciled),
+          observations: this.#observations,
         },
         this.evidenceLedger.forHypothesis(target.id),
       )
@@ -1497,17 +1758,47 @@ export class HuntController {
     const index = context.hypotheses.findIndex((hypothesis) => hypothesis.id === action.hypothesisId)
     const target = context.hypotheses[index]
     if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
-    context.hypotheses[index] = { ...target, status: conclusionToStatus(action.conclusion) }
+    // A finding the planner proposes about one entity. Every number in it is
+    // read here, from the searches it cited; the planner contributed the
+    // entity, the ids and one sentence.
+    const entity = action.entityId === undefined ? undefined : context.candidateEntities.get(action.entityId)
+    const supporting = this.evidenceLedger.forHypothesis(target.id).filter((entry) => entry.stance === "supporting")
+    if (entity !== undefined) {
+      const cited = new Set(action.measurementIds ?? [])
+      const about = (queryId: string): boolean => {
+        const intent = this.queryLedger.all().find((record) => record.id.includes(queryId))?.intent
+        return (
+          (intent?.entities ?? []).some((own) => own.field === entity.field && own.value === entity.value) ||
+          (intent?.terms ?? []).some((term) => term.origin === entity.field && term.value === entity.value)
+        )
+      }
+      this.#finding = {
+        entityId: entity.id,
+        field: entity.field,
+        value: entity.value,
+        conclusion: action.conclusion,
+        carriedByEvidence: action.conclusion === "supported" && supporting.some((entry) => about(entry.queryId)),
+        statement: action.reason,
+        measurements: measurementsOf(entity, this.queryLedger.all(), this.surfaced).filter((measurement) =>
+          cited.has(measurement.searchId),
+        ),
+      }
+    }
+    // The hunt's status is what the evidence rules carry. `supported` proposed
+    // without a supporting reading stays a proposal, and the status says so.
+    const conclusion: HuntConclusion =
+      action.conclusion === "supported" && supporting.length === 0 ? "inconclusive" : action.conclusion
+    context.hypotheses[index] = { ...target, status: conclusionToStatus(conclusion) }
     // §32: keep the planner's own conclusion, so `insufficient-environment`
     // survives to the outcome instead of being flattened by the status mapping.
-    context.settledConclusion = action.conclusion
+    context.settledConclusion = conclusion
     // The same value, held where the final settle can see it. `context` is the
     // per-action apply context and is discarded when the action completes.
-    this.#settledConclusion = action.conclusion
+    this.#settledConclusion = conclusion
     return {
       summary: `conclude ${action.conclusion}`,
-      outcomeLine: `hypothesis status set to \`${conclusionToStatus(action.conclusion)}\``,
-      execution: execution("ok", `concluded ${action.conclusion}`),
+      outcomeLine: `hypothesis status set to \`${conclusionToStatus(conclusion)}\``,
+      execution: execution("ok", `concluded ${conclusion}`),
       fingerprint,
       hypothesisId: target.id,
     }
@@ -1595,11 +1886,44 @@ export class HuntController {
             }
           : {}),
         candidateEntities: input.candidateEntities,
+        observations: this.#observations.map((observation) => ({
+          entityId: `${observation.field}:${observation.value}`,
+          dimension: observation.dimension,
+          ...(observation.linkedTo === undefined
+            ? { ratioToMedian: observation.ratioToMedian, population: observation.population }
+            : { linkedTo: observation.linkedTo, events: observation.measure }),
+          ...(observation.measuredField === undefined ? {} : { measuredField: observation.measuredField }),
+          ...(observation.within === undefined ? {} : { within: observation.within }),
+        })),
+        activityPeaks: this.#activityLeads().map((lead) => ({
+          concept: lead.concept,
+          start: lead.start,
+          count: lead.count,
+          ratioToMedian: lead.ratioToMedian,
+          desiredTimeRangeSeconds: lead.rangeSeconds,
+          windowEndOffsetSeconds: lead.offsetSeconds,
+          covered: lead.covered,
+        })),
+        searches: this.#searches(),
         lastReductionWarnings: this.#lastReductionWarnings,
       },
-      unresolvedQuestions: input.mappingResult.unmappedConcepts.map(
-        (concept) => `${concept.concept}: ${concept.reason}`,
-      ),
+      unresolvedQuestions: [
+        ...input.mappingResult.unmappedConcepts.map((concept) => `${concept.concept}: ${concept.reason}`),
+        ...this.#openLeads(),
+        // A claim about how much or how varied is open until it is measured
+        // against the population; the analyzer supports nothing on it before.
+        ...input.hypotheses.flatMap((hypothesis) =>
+          (hypothesis.behavior.claimedDimensions ?? [])
+            .filter((dimension) => !this.#measuredDimensions.has(dimension))
+            .map((dimension) =>
+              dimension === "linkage"
+                ? `${hypothesis.id}: the brief claims one stage is linked to another, and no value has been followed from ` +
+                  `one telemetry source into another yet (pass an entity id to a search whose "concepts" names a different source)`
+                : `${hypothesis.id}: the brief claims ${dimension}, which no aggregate over the whole population has measured yet ` +
+                  `(one groupBy field, measure "${dimension === "breadth" ? "distinct" : "count"}")`,
+            ),
+        ),
+      ],
       rejectedConclusions: input.rejectedConclusions,
       allowedNextActions: input.allowed,
     }
@@ -1680,6 +2004,57 @@ export class HuntController {
     return isRefusal(resolved) ? undefined : resolved
   }
 
+  #proposedFinding(): HuntFinding | undefined {
+    return this.#finding
+  }
+
+  /** The planner's searches, under the ids a conclusion cites. */
+  #searches(): PlannerHuntState["evidence"]["searches"] {
+    const records = this.queryLedger.all()
+    const ids = searchIds(records)
+    return records.flatMap((record) => {
+      const id = ids.get(record.id)
+      return id === undefined ? [] : [searchSummary(record, id)]
+    })
+  }
+
+  /** For a conclusion that names an entity: the searches that measured it, and whether its raw events were read. */
+  #measuredEntity(
+    entity: CandidateEntity | undefined,
+  ): Pick<StateValidationContext, "entityMeasurements" | "entitiesRead"> {
+    if (entity === undefined) return {}
+    const measurements = measurementsOf(entity, this.queryLedger.all(), this.surfaced)
+    const kinds = new Map(this.#searches().map((search) => [search.id, search.kind]))
+    return {
+      entityMeasurements: { [entity.id]: measurements.map((measurement) => measurement.searchId) },
+      entitiesRead: measurements.some((measurement) => kinds.get(measurement.searchId) === "evidence") ? [entity.id] : [],
+    }
+  }
+
+  /** The telemetry concept of the latest aggregate that surfaced one of these entities. */
+  #surfacingConcept(entities: readonly { field: string; value: string }[]): string | undefined {
+    for (const entry of [...this.surfaced].reverse()) {
+      const saw = entry.entities.some((observed) =>
+        entities.some((entity) => entity.field === observed.field && entity.value === observed.value),
+      )
+      if (saw) return this.queryLedger.all().find((record) => record.id === entry.queryId)?.intent.concept
+    }
+    return undefined
+  }
+
+  /** The window of the latest aggregate that surfaced one of these entities. */
+  #surfacingWindow(entities: readonly { field: string; value: string }[]): SearchWindow | undefined {
+    for (const entry of [...this.surfaced].reverse()) {
+      const saw = entry.entities.some((observed) =>
+        entities.some((entity) => entity.field === observed.field && entity.value === observed.value),
+      )
+      if (!saw) continue
+      const window = this.queryLedger.all().find((record) => record.id === entry.queryId)?.window
+      if (window !== undefined) return window
+    }
+    return undefined
+  }
+
   /** A window ending `offsetSeconds` before the estate's newest event, clamped to the estate. */
   #offsetWindow(
     profile: SplunkEnvironmentProfile,
@@ -1697,6 +2072,127 @@ export class HuntController {
     if (!Number.isFinite(latestMs) || !(earliestMs < latestMs)) return undefined
     const resolved = trySearchWindow(new Date(earliestMs).toISOString(), new Date(latestMs).toISOString())
     return isRefusal(resolved) ? undefined : resolved
+  }
+
+  /**
+   * Reads when the sourcetype behind `concepts` was active, once per hunt.
+   *
+   * It runs only when the estate holds more history than one search window can
+   * see: then most of the history is outside the planner's default window, and
+   * nothing else tells it which slice holds the activity. The searches are the
+   * system's own, built and guarded like any other and visible in the trace;
+   * they are counted by `maxActivityProfileSearches`, apart from the planner's.
+   * A slice that fails or returns nothing leaves that stretch unknown, and an
+   * unknown stretch raises no lead.
+   */
+  async #profileActivity(
+    target: HuntingHypothesis,
+    concepts: readonly string[],
+    context: ApplyContext,
+  ): Promise<void> {
+    const span = estateSpanSeconds(context.profile)
+    const width = this.#clampTimeRange(MAX_SEARCH_WINDOW_SECONDS, context.reconciled)
+    if (span === undefined || width <= 0 || span <= width) return
+    // History older than the budgeted slices stays unprofiled, and raises no lead.
+    const slices = Math.min(Math.ceil(span / width), this.#budget.limit.maxActivityProfileSearches)
+    if (slices <= 0) return
+    const mappingResult = this.#mappingResult(target, context.knowledge, context.profile, context.reconciled)
+    const mapping = selectConcept(target.behavior, mappingResult.mappings, concepts)?.selected
+    if (mapping === undefined) return
+    const key = `${mapping.index}/${mapping.sourcetype ?? ""}`
+    if (this.#activity.has(key)) return
+    const buckets: ActivityBucket[] = []
+    // Days when the history is long enough to rank them, hours otherwise.
+    const spanSeconds = span >= MIN_POPULATION * 86_400 ? 86_400 : 3_600
+    this.#activity.set(key, {
+      concept: mapping.concept,
+      index: mapping.index,
+      ...(mapping.sourcetype === undefined ? {} : { sourcetype: mapping.sourcetype }),
+      buckets,
+      spanSeconds,
+      estateLatestMs: Date.parse(context.profile.estateWindow?.latest ?? ""),
+    })
+    for (let slice = 0; slice < slices; slice += 1) {
+      if (this.#signal.aborted) return
+      const offsetSeconds = slice * width
+      await this.#runSearch(
+        {
+          type: "RUN_AGGREGATE_SEARCH",
+          hypothesisId: target.id,
+          reason: "system: when was this telemetry active",
+          objective: `events per ${spanSeconds === 86_400 ? "day" : "hour"} of ${mapping.concept}`,
+          concepts: [mapping.concept],
+          desiredTimeRangeSeconds: width,
+          groupBy: [],
+          ...(slice === 0 ? {} : { windowEndOffsetSeconds: offsetSeconds }),
+        },
+        "AGGREGATION",
+        context,
+        { spanSeconds, offsetSeconds, into: buckets },
+      )
+    }
+  }
+
+  /** The time buckets that stand out, and whether a population aggregate has looked at each. */
+  #activityLeads(): ActivityLead[] {
+    const leads: ActivityLead[] = []
+    for (const profile of this.#activity.values()) {
+      // A bucket cut by a slice boundary arrives in two parts.
+      const whole = new Map<number, ActivityBucket>()
+      for (const bucket of profile.buckets) {
+        const known = whole.get(bucket.startMs)
+        whole.set(
+          bucket.startMs,
+          known === undefined
+            ? bucket
+            : { ...(bucket.count > known.count ? bucket : known), count: bucket.count + known.count },
+        )
+      }
+      for (const peak of activityPeaks([...whole.values()]).slice(0, MAX_ACTIVITY_LEADS)) {
+        const covered = this.queryLedger.all().some((record) => {
+          if (record.stage !== "AGGREGATION" || record.executionStatus === "not-run") return false
+          if (record.intent.aggregate?.kind === "timeline" || (record.intent.entities ?? []).length > 0) return false
+          if (record.intent.indexes[0] !== profile.index || record.intent.sourcetypes?.[0] !== profile.sourcetype) {
+            return false
+          }
+          const window = record.window
+          return (
+            window !== undefined &&
+            Date.parse(window.earliest) <= peak.startMs &&
+            peak.startMs < Date.parse(window.latest)
+          )
+        })
+        leads.push({
+          concept: profile.concept,
+          start: new Date(peak.startMs).toISOString(),
+          count: peak.count,
+          ratioToMedian: peak.ratioToMedian,
+          // The window to look in is the period itself, stated whole so nothing
+          // is left to combine. A wider window ranks the period's actors among
+          // the ordinary activity of the days around it.
+          rangeSeconds: profile.spanSeconds,
+          offsetSeconds: Math.max(
+            0,
+            Math.floor((profile.estateLatestMs - peak.startMs) / 1000) - profile.spanSeconds,
+          ),
+          covered,
+        })
+      }
+    }
+    return leads
+  }
+
+  /** What the hunt has been pointed at and has not looked at yet, as the planner reads it. */
+  #openLeads(): string[] {
+    return this.#activityLeads()
+      .filter((lead) => !lead.covered)
+      .map(
+        (lead) =>
+          `${lead.concept}: ${lead.count} event(s) on ${lead.start.slice(0, 10)}, ${lead.ratioToMedian} times the median ` +
+          `of the other periods, and no aggregate over the whole population has covered that period yet ` +
+          `(RUN_AGGREGATE_SEARCH with one groupBy field, "desiredTimeRangeSeconds": ${lead.rangeSeconds} and ` +
+          `"windowEndOffsetSeconds": ${lead.offsetSeconds})`,
+      )
   }
 
   #mappingResult(
@@ -2058,30 +2554,51 @@ export class HuntController {
       throw new HuntCancelledError("the environment profile was cancelled during discovery (§24)")
     }
 
-    const fields: FieldProfile[] = []
+    // One profile per sourcetype, as many in flight as the query budget allows:
+    // the same ceiling the transport enforces on searches. Results keep the
+    // discovery order, so the profile does not depend on which read ended first.
     let fieldFailures = 0
-    for (const [profileIndex, sourcetype] of sourcetypes.value.entries()) {
-      // Not `continue`: a cancelled run must not keep profiling the remaining
-      // sourcetypes one discovery call at a time.
-      if (this.#signal.aborted) {
-        throw new HuntCancelledError("the environment profile was cancelled during field profiling (§24)")
+    const bySourcetype: (readonly FieldProfile[])[] = sourcetypes.value.map(() => [])
+    let nextSourcetype = 0
+    const profileNext = async (): Promise<void> => {
+      for (;;) {
+        // Not a skip: a cancelled run must not keep profiling the remaining
+        // sourcetypes one discovery call at a time.
+        if (this.#signal.aborted) {
+          throw new HuntCancelledError("the environment profile was cancelled during field profiling (§24)")
+        }
+        const profileIndex = nextSourcetype
+        const sourcetype = sourcetypes.value[profileIndex]
+        if (sourcetype === undefined) return
+        nextSourcetype += 1
+        const cacheKey = `${sourcetype.index}/${sourcetype.name}`
+        const cached = this.#fieldProfiles.get(cacheKey)
+        if (cached !== undefined && this.#now().getTime() - cached.readAt < FIELD_PROFILE_TTL_MS) {
+          bySourcetype[profileIndex] = cached.fields
+          continue
+        }
+        const profiled = await safely<readonly FieldProfile[]>(
+          {
+            runId: this.#currentHuntId,
+            stepId: `profile-${profileCycle}-fields-${profileIndex}`,
+            operation: "metadata",
+            indexes: [sourcetype.index],
+            sourcetypes: [sourcetype.name],
+            remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+            reason: `profile fields for ${sourcetype.index}/${sourcetype.name}`,
+          },
+          () => this.#splunk.profileFields(sourcetype.name, sourcetype.index),
+          [],
+        )
+        if (!profiled.ok) fieldFailures += 1
+        // Only a successful read is kept: a failed one must be tried again.
+        else this.#fieldProfiles.set(cacheKey, { readAt: this.#now().getTime(), fields: profiled.value })
+        bySourcetype[profileIndex] = profiled.value
       }
-      const profiled = await safely<readonly FieldProfile[]>(
-        {
-          runId: this.#currentHuntId,
-          stepId: `profile-${profileCycle}-fields-${profileIndex}`,
-          operation: "metadata",
-          indexes: [sourcetype.index],
-          sourcetypes: [sourcetype.name],
-          remainingSearches: this.#budget.remaining().totalQueriesRemaining,
-          reason: `profile fields for ${sourcetype.index}/${sourcetype.name}`,
-        },
-        () => this.#splunk.profileFields(sourcetype.name, sourcetype.index),
-        [],
-      )
-      if (!profiled.ok) fieldFailures += 1
-      fields.push(...profiled.value)
     }
+    const lanes = Math.max(1, Math.min(this.#queryBudget.maxConcurrentSearches, sourcetypes.value.length))
+    await Promise.all(Array.from({ length: lanes }, profileNext))
+    const fields: FieldProfile[] = bySourcetype.flat()
 
     const availability: EvidenceAvailability =
       !indexes.ok || !sourcetypes.ok ? "unavailable" : fieldFailures > 0 ? "partial" : "available"
@@ -2160,7 +2677,11 @@ export class HuntController {
       validation: { accepted: false, violations: [] },
       execution: execution(
         "not-executed",
-        `planner call did not return an action (${input.outcome.status})`,
+        // The reason is what an operator needs to tell a flaky provider from a
+        // model that cannot follow the contract; clipped, it is one trace line.
+        `planner call did not return an action (${input.outcome.status}${
+          "detail" in input.outcome ? `: ${input.outcome.detail.slice(0, 160)}` : ""
+        })`,
       ),
       materialProgress: false,
       progressDetail: "",
@@ -2411,6 +2932,32 @@ interface ApplyContext {
  * boundary, and a shared guard would couple two files that must be able to
  * change independently.
  */
+/** Raw events an evidence search projects: the concept's roles first, then the fullest fields. */
+const MAX_EVIDENCE_FIELDS = 24
+/** The planner is pointed at the heaviest few periods of a sourcetype, not at every one. */
+const MAX_ACTIVITY_LEADS = 3
+
+interface ActivityProfile {
+  readonly concept: string
+  readonly index: string
+  readonly sourcetype?: string
+  readonly buckets: ActivityBucket[]
+  readonly spanSeconds: number
+  readonly estateLatestMs: number
+}
+
+interface ActivityLead {
+  readonly concept: string
+  /** The start of the period, ISO 8601. */
+  readonly start: string
+  readonly count: number
+  readonly ratioToMedian: number
+  /** The window to look in: its width and how far before the estate's end it ends. */
+  readonly rangeSeconds: number
+  readonly offsetSeconds: number
+  readonly covered: boolean
+}
+
 function estateSpanSeconds(profile: SplunkEnvironmentProfile): number | undefined {
   const estate = profile.estateWindow
   if (estate === undefined) return undefined
@@ -2431,6 +2978,9 @@ function execution(
 ): PlannerLedgerEntry["execution"] {
   return { status, detail, causedQueryRecordIds, causedEvidenceEntryIds, causedKnowledgeRecordIds }
 }
+
+/** How long a field profile read in this run stands in for a new read. */
+const FIELD_PROFILE_TTL_MS = 15 * 60 * 1000
 
 function refused(fingerprint: string, hypothesisId: string, detail: string): AppliedAction {
   return {

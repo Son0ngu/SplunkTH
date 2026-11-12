@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kiến trúc logic · tám lớp</title>
+  <!-- Font source: system. No font link: every stack resolves to an installed face that covers Vietnamese. -->
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      /* Skin: SplunkTH light theme (frontend/styles/tokens.css) mapped to diagram-design roles. */
+      --color-paper:   #eaf2ef;   /* --bg-canvas */
+      --color-ink:     #13231f;   /* --text-primary */
+      --color-muted:   #4b625c;   /* --text-secondary */
+      --color-accent:  #056a4a;   /* --accent-strong */
+      --font-sans:     'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1280px; width: 100%; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. */
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+    /* Paper has no scrollbar, so the local scroller would clip instead of
+       scroll. Let the diagram scale down to the sheet. Must come after the
+       svg rule above. */
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Mục 5.1 · Kiến trúc logic</p>
+    <h1>Tám lớp, lớp trên dùng lớp dưới</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" lang="vi" role="img" aria-labelledby="architecture-logical-title architecture-logical-desc">
+        <title id="architecture-logical-title">Kiến trúc logic: tám lớp của nền tảng</title>
+        <desc id="architecture-logical-desc">Tám lớp xếp chồng từ kênh con người xuống hệ thống ngoài, mỗi lớp liệt kê các thành phần của nó. Lớp trên dùng lớp dưới. Lớp 5, động cơ điều tra, là động cơ đã có; các lớp còn lại bao quanh nó.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4b625c"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#056a4a"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#1d4ed8"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#eaf2ef"/>
+
+        <!-- Direction column (left margin): the upper layer uses the lower one -->
+        <text x="72" y="60" fill="#4b625c" font-size="8" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" text-anchor="middle" letter-spacing="0.18em">NGƯỜI DÙNG</text>
+        <line x1="72" y1="72" x2="72" y2="576" stroke="rgba(19,35,31,0.3)" stroke-width="1"/>
+        <polygon points="68,576 76,576 72,584" fill="#4b625c"/>
+        <text x="72" y="600" fill="#4b625c" font-size="8" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" text-anchor="middle" letter-spacing="0.18em">HẠ TẦNG</text>
+
+        <!-- 01 Kênh con người -->
+        <rect x="120" y="72" width="1120" height="64" fill="#ffffff"/>
+        <text x="140" y="108" fill="#4b625c" font-size="9" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.14em">01</text>
+        <text x="184" y="109" fill="#13231f" font-size="14" font-weight="600" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Kênh con người</text>
+        <text x="1220" y="108" fill="#13231f" font-size="11" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="end">Console web<tspan fill="#556863"> · </tspan>ChatOps gateway<tspan fill="#556863"> (Telegram · Zalo · Mattermost)</tspan></text>
+        <!-- 02 API và access plane -->
+        <rect x="120" y="136" width="1120" height="64" fill="#ffffff"/>
+        <text x="140" y="172" fill="#4b625c" font-size="9" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.14em">02</text>
+        <text x="184" y="173" fill="#13231f" font-size="14" font-weight="600" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">API và access plane</text>
+        <text x="1220" y="172" fill="#13231f" font-size="11" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="end">REST API<tspan fill="#556863"> (phiên đăng nhập)</tspan><tspan fill="#556863"> · </tspan>Policy engine<tspan fill="#556863"> (vai trò, thuộc tính)</tspan><tspan fill="#556863"> · </tspan>Run grant<tspan fill="#556863"> · </tspan>Credential broker<tspan fill="#556863"> · </tspan>Audit log<tspan fill="#556863"> (chuỗi băm)</tspan></text>
+        <!-- 03 Nguồn kích hoạt -->
+        <rect x="120" y="200" width="1120" height="64" fill="#ffffff"/>
+        <text x="140" y="236" fill="#4b625c" font-size="9" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.14em">03</text>
+        <text x="184" y="237" fill="#13231f" font-size="14" font-weight="600" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Nguồn kích hoạt</text>
+        <text x="1220" y="236" fill="#13231f" font-size="11" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="end">Hunt brief<tspan fill="#556863"> · </tspan>Alert intake<tspan fill="#556863"> · </tspan>Intel intake<tspan fill="#556863"> · </tspan>Bộ lập lịch</text>
+        <!-- 04 Module nghiệp vụ -->
+        <rect x="120" y="264" width="1120" height="64" fill="#ffffff"/>
+        <text x="140" y="300" fill="#4b625c" font-size="9" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.14em">04</text>
+        <text x="184" y="301" fill="#13231f" font-size="14" font-weight="600" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Module nghiệp vụ</text>
+        <text x="1220" y="300" fill="#13231f" font-size="11" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="end">Monitor<tspan fill="#556863"> (case, triage, bảng điểm)</tspan><tspan fill="#556863"> · </tspan>Intel<tspan fill="#556863"> (khớp, ưu tiên, rò rỉ)</tspan><tspan fill="#556863"> · </tspan>Detection<tspan fill="#556863"> (đề xuất, backtest, review)</tspan><tspan fill="#556863"> · </tspan>Respond<tspan fill="#556863"> (danh mục hành động, broker)</tspan></text>
+        <!-- 05 Động cơ điều tra -->
+        <rect x="120" y="328" width="1120" height="64" fill="#ffffff"/>
+        <rect x="120" y="328" width="1120" height="64" fill="rgba(31,197,142,0.11)"/>
+        <text x="140" y="364" fill="#056a4a" font-size="9" font-weight="600" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.14em">05</text>
+        <text x="184" y="365" fill="#13231f" font-size="14" font-weight="600" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Động cơ điều tra</text>
+        <text x="1220" y="364" fill="#13231f" font-size="11" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="end">Controller<tspan fill="#556863"> · </tspan>Planner<tspan fill="#556863"> · </tspan>Validator, budget<tspan fill="#556863"> · </tspan>Query guard<tspan fill="#556863"> · </tspan>Reducer, analyzer</text>
+        <!-- 06 Model plane nội bộ -->
+        <rect x="120" y="392" width="1120" height="64" fill="#ffffff"/>
+        <text x="140" y="428" fill="#4b625c" font-size="9" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.14em">06</text>
+        <text x="184" y="429" fill="#13231f" font-size="14" font-weight="600" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Model plane nội bộ</text>
+        <text x="1220" y="428" fill="#13231f" font-size="11" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="end">Model router<tspan fill="#556863"> · </tspan>LLM nội bộ<tspan fill="#556863"> · </tspan>Embedding, truy hồi<tspan fill="#556863"> · </tspan>Bộ đo</text>
+        <!-- 07 Asset và knowledge plane -->
+        <rect x="120" y="456" width="1120" height="64" fill="#ffffff"/>
+        <text x="140" y="492" fill="#4b625c" font-size="9" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.14em">07</text>
+        <text x="184" y="493" fill="#13231f" font-size="14" font-weight="600" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Asset và knowledge plane</text>
+        <text x="1220" y="492" fill="#13231f" font-size="11" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="end">Knowledge pack<tspan fill="#556863"> · </tspan>Asset graph<tspan fill="#556863"> · </tspan>Intel store<tspan fill="#556863"> · </tspan>Case memory</text>
+        <!-- 08 Hệ thống ngoài -->
+        <rect x="120" y="520" width="1120" height="64" fill="rgba(19,35,31,0.03)"/>
+        <text x="140" y="556" fill="#4b625c" font-size="9" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.14em">08</text>
+        <text x="184" y="557" fill="#13231f" font-size="14" font-weight="600" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Hệ thống ngoài</text>
+        <text x="1220" y="556" fill="#13231f" font-size="11" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="end">Splunk qua MCP<tspan fill="#556863"> · </tspan>SOAR<tspan fill="#556863"> · </tspan>IdP, AD<tspan fill="#556863"> · </tspan>Nguồn tình báo công khai</text>
+
+        <!-- Hairline dividers, outer silhouette, focal stroke (drawn last so they stay crisp) -->
+        <line x1="120" y1="136" x2="1240" y2="136" stroke="rgba(19,35,31,0.12)" stroke-width="1"/>
+        <line x1="120" y1="200" x2="1240" y2="200" stroke="rgba(19,35,31,0.12)" stroke-width="1"/>
+        <line x1="120" y1="264" x2="1240" y2="264" stroke="rgba(19,35,31,0.12)" stroke-width="1"/>
+        <line x1="120" y1="456" x2="1240" y2="456" stroke="rgba(19,35,31,0.12)" stroke-width="1"/>
+        <line x1="120" y1="520" x2="1240" y2="520" stroke="rgba(19,35,31,0.12)" stroke-width="1"/>
+        <rect x="120" y="72" width="1120" height="512" fill="none" stroke="#4b625c" stroke-width="1"/>
+        <rect x="120" y="328" width="1120" height="64" fill="none" stroke="#056a4a" stroke-width="1.2"/>
+
+        <!-- Legend strip -->
+        <line x1="40" y1="644" x2="1240" y2="644" stroke="rgba(19,35,31,0.1)" stroke-width="0.8"/>
+        <text x="40" y="660" fill="#4b625c" font-size="8" font-family="'Noto Sans Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace" letter-spacing="0.18em">CHÚ GIẢI</text>
+        <rect x="40" y="676" width="14" height="10" rx="2" fill="rgba(31,197,142,0.11)" stroke="#056a4a" stroke-width="1"/>
+        <text x="62" y="685" fill="#4b625c" font-size="10" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Lớp 5 là động cơ đã có; các lớp còn lại bao quanh nó</text>
+        <rect x="364" y="676" width="14" height="10" rx="2" fill="#ffffff" stroke="#4b625c" stroke-width="1"/>
+        <text x="386" y="685" fill="#4b625c" font-size="10" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Lớp của nền tảng</text>
+        <rect x="508" y="676" width="14" height="10" rx="2" fill="rgba(19,35,31,0.03)" stroke="rgba(19,35,31,0.3)" stroke-width="1"/>
+        <text x="530" y="685" fill="#4b625c" font-size="10" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Hệ thống ngoài nền tảng</text>
+        <line x1="688" y1="681" x2="708" y2="681" stroke="rgba(19,35,31,0.3)" stroke-width="1"/>
+        <polygon points="708,677 708,685 716,681" fill="#4b625c"/>
+        <text x="724" y="685" fill="#4b625c" font-size="10" font-family="'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', sans-serif">Lớp trên dùng lớp dưới</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

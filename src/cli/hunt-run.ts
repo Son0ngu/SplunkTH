@@ -44,10 +44,15 @@ import {
   type HuntOutcome,
 } from "../threat-hunting/autonomy/hunt-controller.ts"
 import type { ThreatHuntActionBoundary } from "../threat-hunting/runtime/action-executor.ts"
+import { analysisTraceData, queryTraceData, resultTraceData } from "../threat-hunting/runtime/trace-facts.ts"
+import { summaryLines } from "../threat-hunting/autonomy/hunt-summary.ts"
+import type { JsonValue } from "../types/json.ts"
+import type { HuntTraceData } from "../threat-hunting/runtime/types.ts"
 import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_PLANNER_BUDGET } from "../threat-hunting/autonomy/budget.ts"
 import { DeepSeekPlannerTransport } from "../threat-hunting/autonomy/model/deepseek-planner-transport.ts"
 import { ModelHuntPlanner } from "../threat-hunting/autonomy/model/model-hunt-planner.ts"
+import { parseStructuredOutputMode } from "../threat-hunting/autonomy/model/schema.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../threat-hunting/hunt-orchestrator.ts"
 import { HuntOrchestrator } from "../threat-hunting/hunt-orchestrator.ts"
 import type { KnowledgeProvider } from "../threat-hunting/knowledge/knowledge-provider.ts"
@@ -119,7 +124,8 @@ export interface HuntRunOptions {
   readonly proposalPath?: string
   /** Environment for provider selection; defaults to `process.env`. */
   readonly env?: Readonly<Record<string, string | undefined>>
-  readonly write: (line: string) => void
+  /** `data` is the structured form of the fact a line states; see `trace-facts.ts`. */
+  readonly write: (line: string, data?: HuntTraceData) => void
   readonly dependencies?: HuntRunDependencies
 }
 
@@ -326,22 +332,24 @@ export function plannerFor(
   model: string | undefined,
 ): { planner: HuntPlanner; label: string } {
   switch (providerId) {
-    case "deepseek": {
+    case "deepseek":
+    case "openai-compatible": {
       const provider = createProvider({
-        id: "deepseek",
+        id: providerId,
         env: { ...env },
         ...(model === undefined ? {} : { model }),
       })
       return {
         planner: new ModelHuntPlanner({
           transport: new DeepSeekPlannerTransport(provider, model === undefined ? {} : { model }),
+          structuredOutput: parseStructuredOutputMode(env["MODEL_STRUCTURED_OUTPUT"]),
         }),
-        label: `model (deepseek${model === undefined ? "" : `, ${model}`})`,
+        label: `model (${providerId}${model === undefined ? "" : `, ${model}`})`,
       }
     }
     default:
       throw new Error(
-        `unknown provider "${providerId}" for --hunt-run (expected "deepseek")`,
+        `unknown provider "${providerId}" for --hunt-run (expected "deepseek" or "openai-compatible")`,
       )
   }
 }
@@ -517,10 +525,17 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       maxAggregateSearches: 10,
       maxEvidenceSearches: 4,
       maxTotalQueries: 12,
+      // Eight windows of history per sourcetype are read for when it was busy.
+      maxActivityProfileSearches: 8,
       // A live model sometimes wraps its JSON in prose; the decoder refuses it
       // (by design) and feeds back, so allow a few corrections, not two.
       maxInvalidActions: 4,
+      // A model behind a proxy fails in runs; two failures in a row were ending
+      // live hunts one step before their conclusion.
+      maxPlannerFailures: 4,
     },
+    // The estate decides what can be asked: every live sourcetype and field.
+    estateSources: true,
     // 30s was too tight for a live reasoning model behind a proxy.
     plannerTimeoutMs: 90_000,
     now,
@@ -566,6 +581,7 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       if (entry === undefined) continue
       options.write(
         `analysis      ${entry.id} — ${entry.stance} confidence=${Math.round(entry.confidence * 100)}%; ${entry.finding}`,
+        analysisTraceData(entry, controller.queryLedger.all()),
       )
     }
     reportedEvidenceEntries = evidenceEntries.length
@@ -580,6 +596,7 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
         options.write(`mcp-spl       ${record.id} — ${executableSpl}`)
         options.write(
           `mcp-query     ${record.id} — ${record.stage.toLowerCase()} guard=${record.guardDecision.status} status=${record.executionStatus}`,
+          queryTraceData(record),
         )
       }
       if (record.executionStatus !== "pending" && previous !== record.executionStatus) {
@@ -592,6 +609,7 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
                 : ` error=${record.failure.category}`
               : ` events=${summary.totalEvents} rows=${summary.returnedRows}` +
                 (summary.elapsedMs === undefined ? "" : ` elapsed=${summary.elapsedMs}ms`)),
+          resultTraceData(record, controller.surfaced),
         )
       }
       queryStates.set(record.id, record.executionStatus)
@@ -617,6 +635,11 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
   options.write(
     `verdict       ${outcome.finalStatus} (${outcome.termination}) — ${outcome.terminationDetail}`,
   )
+  // The summary travels twice: as lines a person reads in the trace, and as
+  // data on the first of them, so a view renders it without parsing prose.
+  const [headline, ...rest] = summaryLines(outcome.summary)
+  options.write(`summary       ${headline ?? ""}`, { kind: "summary", summary: outcome.summary as unknown as JsonValue })
+  for (const line of rest) options.write(`summary       ${line}`)
   options.write(
     `record        ${outcome.plannerTurns} planner turn(s), ${outcome.plannerRecordIds.length} planner record(s), ` +
       `${outcome.reconciliationRecordIds.length} reconciliation record(s), snapshot ${outcome.snapshotId}`,

@@ -11,6 +11,9 @@ and may describe an earlier state of the code.
 | [USAGE.md](USAGE.md) | Every feature and how to use it |
 | [DESIGN.md](DESIGN.md) | Architecture, hunt loop, trust boundaries, UI design |
 | [ROADMAP.md](ROADMAP.md) | Known limits and next steps |
+| [HUONG-PHAT-TRIEN.md](HUONG-PHAT-TRIEN.md) | Long-term platform plan (Vietnamese): threat intelligence, SOC Tier 1/2 monitoring, on-prem AI, access control, ChatOps; architecture and diagrams |
+| [spec/README.md](spec/README.md) | Implementation spec: 38 task cards with signatures, REST contract, PostgreSQL schema and test lists; [spec/HUONG-DAN.md](spec/HUONG-DAN.md) is the owner's guide (Vietnamese) |
+| [diagrams/](diagrams/) | Rendered architecture diagrams (PNG, SVG, editable HTML) |
 | [FRONTEND.md](FRONTEND.md) | UI contract |
 | [MVP.md](MVP.md) | Acceptance criteria |
 

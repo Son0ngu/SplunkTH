@@ -5,6 +5,7 @@ import { redactSecrets } from "../../util/redact.ts"
 import type { ThreatInput } from "../types/threat.ts"
 import type { HuntExecution } from "../types/program.ts"
 import { analyseSpl } from "../../permissions/spl-risk.ts"
+import { autoAccept, capMode } from "./approval-mode.ts"
 import { digestJson } from "./digest.ts"
 import { HuntApprovalStore } from "./approval-store.ts"
 import { HuntCheckpointStore } from "./checkpoint-store.ts"
@@ -15,20 +16,26 @@ import {
   type ThreatHuntApprovalPrompt,
   type ThreatHuntApprovalResolution,
 } from "./action-executor.ts"
-import type {
-  HuntApprovalDecision,
-  HuntApprovalRequest,
-  HuntExecutionReceipt,
-  HuntEventType,
-  HuntRunRecord,
-  HuntRunState,
+import { summaryOf } from "./run-summary.ts"
+import {
+  FINDING_DECISIONS,
+  TERMINAL_HUNT_RUN_STATES,
+  type FindingDecision,
+  type HuntApprovalDecision,
+  type HuntApprovalMode,
+  type HuntApprovalRequest,
+  type HuntExecutionReceipt,
+  type HuntEventType,
+  type HuntRunRecord,
+  type HuntRunState,
+  type HuntTraceData,
 } from "./types.ts"
 
 export interface HuntJobRunnerInput {
   readonly run: HuntRunRecord
   readonly signal: AbortSignal
   readonly actionExecutor: ThreatHuntActionExecutor
-  readonly write: (line: string) => void
+  readonly write: (line: string, data?: HuntTraceData) => void
 }
 
 export interface HuntJobRunnerResult {
@@ -46,6 +53,8 @@ export interface HuntJobServiceOptions {
   readonly runner: HuntJobRunner
   readonly planIndexes: readonly string[]
   readonly now?: () => Date
+  /** The deployment's ceiling: a mode above it is refused, and never acted on. */
+  readonly maxApprovalMode?: HuntApprovalMode
 }
 
 export interface SubmitHuntInput {
@@ -53,6 +62,8 @@ export interface SubmitHuntInput {
   readonly startedBy: string
   readonly planner: string
   readonly noExclusionsJustification?: string
+  /** Absent means `manual`. The person in `startedBy` answers for what the mode accepts. */
+  readonly approvalMode?: HuntApprovalMode
 }
 
 export interface DecideHuntApprovalInput {
@@ -95,6 +106,7 @@ export class HuntJobService {
   submit(input: SubmitHuntInput): HuntRunRecord {
     const now = this.#now()
     const runId = `${now.replace(/[:.]/g, "-")}-${safeId(input.threat.id)}-${randomUUID().slice(0, 8)}`
+    this.#assertModeAllowed(input.approvalMode ?? "manual")
     let run = this.runs.create({
       runId,
       threat: input.threat,
@@ -103,6 +115,9 @@ export class HuntJobService {
       ...(input.noExclusionsJustification === undefined
         ? {}
         : { noExclusionsJustification: input.noExclusionsJustification }),
+      ...(input.approvalMode === undefined
+        ? {}
+        : { approvalMode: input.approvalMode, approvalModeSetBy: input.startedBy }),
       startedAt: now,
       state: "queued",
       status: "queued — preparing a reviewable hunt plan",
@@ -113,7 +128,32 @@ export class HuntJobService {
       startedBy: input.startedBy,
     })
     run = this.#requestPlanApproval(run)
-    return run
+    return this.#acceptPendingAutomatically(run) ?? run
+  }
+
+  /**
+   * Changes how much a person pre-approves, on behalf of `operatorId`, and
+   * applies the new mode to whatever the hunt is waiting on right now.
+   */
+  setApprovalMode(input: { runId: string; mode: HuntApprovalMode; operatorId: string }): HuntRunRecord {
+    const run = this.runs.get(input.runId)
+    if (run === undefined) throw new Error(`no such hunt run: ${input.runId}`)
+    const operatorId = input.operatorId.trim()
+    if (operatorId === "") throw new Error("an approval mode change requires operatorId")
+    if (TERMINAL_HUNT_RUN_STATES.has(run.state)) {
+      throw new Error(`cannot change the approval mode of a finished hunt (${run.state})`)
+    }
+    this.#assertModeAllowed(input.mode)
+    const previous = run.approvalMode ?? "manual"
+    if (previous === input.mode) return run
+    const next = this.runs.update(run.runId, run.revision, (value) => ({
+      ...value,
+      approvalMode: input.mode,
+      approvalModeSetBy: operatorId,
+      updatedAt: this.#now(),
+    }))
+    this.#emit(run.runId, "approval-mode.changed", { from: previous, to: input.mode, operatorId })
+    return this.#acceptPendingAutomatically(next) ?? next
   }
 
   async decideApproval(input: DecideHuntApprovalInput): Promise<HuntRunRecord> {
@@ -128,23 +168,27 @@ export class HuntJobService {
     if (run.revision !== input.expectedRevision) {
       throw new StaleRunRevisionError(input.expectedRevision, run.revision)
     }
+    return this.#applyDecision(run, approval, input.decision)
+  }
 
+  /** Records one decision, a person's or the approval mode's, and moves the hunt on. */
+  #applyDecision(
+    current: HuntRunRecord,
+    approval: HuntApprovalRequest,
+    decision: HuntApprovalDecision,
+  ): HuntRunRecord {
+    let run = current
     const decided = this.approvals.decide(
       run.runId,
       approval.approvalId,
       approval.runRevision,
-      input.decision,
+      decision,
     )
-    this.#emit(run.runId, "approval.decided", {
-      approvalId: approval.approvalId,
-      kind: input.decision.kind,
-      operatorId: input.decision.operatorId,
-      comment: input.decision.comment,
-    }, { approvalId: approval.approvalId, stepId: approval.stepId })
+    this.#emitDecided(approval, decision)
 
     const waiter = this.#waiters.get(approval.approvalId)
     if (waiter !== undefined) {
-      waiter(input.decision)
+      waiter(decision)
       return this.runs.get(run.runId) ?? run
     }
 
@@ -157,11 +201,11 @@ export class HuntJobService {
         return run
       }
       const state: HuntRunState =
-        input.decision.kind === "request-revision" ? "awaiting-soc-context" : "denied"
+        decision.kind === "request-revision" ? "awaiting-soc-context" : "denied"
       return this.#transition(
         run,
         state,
-        input.decision.kind === "request-revision"
+        decision.kind === "request-revision"
           ? "SOC requested a revised plan; add context to continue"
           : "hunt plan denied by SOC",
         { pendingApprovalId: undefined, ...(state === "denied" ? { completedAt: this.#now() } : {}) },
@@ -244,7 +288,8 @@ export class HuntJobService {
     })
     if (run.state === "awaiting-soc-context") {
       run = this.#transition(run, "planning", "SOC context added — revising hunt plan")
-      return this.#requestPlanApproval(run, input.text)
+      run = this.#requestPlanApproval(run, input.text)
+      return this.#acceptPendingAutomatically(run) ?? run
     }
     return this.runs.get(run.runId) ?? run
   }
@@ -276,6 +321,52 @@ export class HuntJobService {
     this.#emit(run.runId, "program.recorded", {
       operatorId: input.operatorId.trim(),
       disposition: input.disposition.trim(),
+    })
+    return next
+  }
+
+  /**
+   * Records the analyst's answer to the finding the planner proposed.
+   *
+   * The answer is kept beside the proposal. It does not change the verdict:
+   * what the evidence rules carried stays what they carried.
+   */
+  recordFindingDecision(input: {
+    runId: string
+    expectedRevision: number
+    reviewerId: string
+    decision: FindingDecision
+    note?: string
+  }): HuntRunRecord {
+    const run = this.runs.get(input.runId)
+    if (run === undefined) throw new Error(`no such hunt run: ${input.runId}`)
+    if (run.findingDecision !== undefined) throw new Error("the finding has already been decided")
+    if (run.revision !== input.expectedRevision) {
+      throw new StaleRunRevisionError(input.expectedRevision, run.revision)
+    }
+    if (run.completedAt === undefined) throw new Error("the hunt has not finished")
+    const finding = summaryOf(this.events.list(run.runId))?.finding
+    if (finding === undefined) throw new Error("the hunt proposed no finding")
+    const reviewerId = input.reviewerId.trim()
+    if (reviewerId === "") throw new Error("a finding decision requires a named reviewer")
+    if (!(FINDING_DECISIONS as readonly string[]).includes(input.decision)) {
+      throw new Error(`a finding decision is one of: ${FINDING_DECISIONS.join(", ")}`)
+    }
+    const note = redactSecrets(input.note?.trim() ?? "")
+    const decidedAt = this.#now()
+    const next = this.runs.update(run.runId, run.revision, (value) => ({
+      ...value,
+      updatedAt: decidedAt,
+      findingDecision: input.decision,
+      findingDecidedBy: reviewerId,
+      findingDecidedAt: decidedAt,
+      ...(note === "" ? {} : { findingNote: note }),
+    }))
+    this.#emit(run.runId, "finding.decided", {
+      reviewerId,
+      decision: input.decision,
+      entityId: finding.entityId,
+      ...(note === "" ? {} : { note }),
     })
     return next
   }
@@ -350,12 +441,13 @@ export class HuntJobService {
     })
 
     try {
-      run = this.#transition(run, "profiling", "profiling the live Splunk environment")
+      // Worded so the redactor's `Splunk <token>` pattern cannot match it.
+      run = this.#transition(run, "profiling", "profiling live telemetry in Splunk")
       const result = await this.#options.runner({
         run,
         signal: controller.signal,
         actionExecutor,
-        write: (line) => this.#recordLine(runId, line),
+        write: (line, data) => this.#recordLine(runId, line, data),
       })
       if (this.#closing) return
       run = this.runs.get(runId) ?? run
@@ -410,8 +502,21 @@ export class HuntJobService {
     let run = this.runs.get(runId)
     if (run === undefined) return { kind: "deny", reason: "hunt run no longer exists" }
     let approval = existing
+    const approvalId = approval?.approvalId ?? `approval-${randomUUID()}`
+    // The mode's verdict reads only the request's kind and risk, and neither
+    // depends on the run revision the durable request is stamped with below.
+    const verdict = autoAccept(
+      this.#modeOf(run),
+      approval ?? this.#approvalFromPrompt(run, approvalId, prompt),
+    )
+    if (approval === undefined && verdict.kind === "accept") {
+      // Accepted by the mode. The request is recorded all the same, so the
+      // trail shows which exact SPL was accepted and on whose behalf; the hunt
+      // never enters a waiting state.
+      approval = this.approvals.create(this.#approvalFromPrompt(run, approvalId, prompt))
+      this.#emitRequested(approval)
+    }
     if (approval === undefined) {
-      const approvalId = `approval-${randomUUID()}`
       const waitingState: HuntRunState =
         prompt.approvalKind === "scope-expansion"
           ? "awaiting-scope-approval"
@@ -439,18 +544,22 @@ export class HuntJobService {
         executionReceipts: this.checkpoints.get(runId)?.executionReceipts ?? [],
         updatedAt: this.#now(),
       })
-      this.#emit(runId, "approval.requested", {
-        approvalId,
-        kind: approval.kind,
-        reason: approval.reason,
-        guardedSpl: approval.guardedSpl ?? null,
-        indexes: [...approval.indexes],
-        sourcetypes: [...approval.sourcetypes],
-        lookbackSeconds: approval.lookbackSeconds ?? null,
-        risk: approval.risk as unknown as JsonValue,
-        budgets: approval.budgets,
-        requestDigest: approval.requestDigest,
-      }, { approvalId, stepId: approval.stepId })
+      this.#emitRequested(approval)
+    }
+
+    if (verdict.kind === "accept") {
+      const decision = this.#automaticDecision(run, approval, verdict.reason)
+      this.approvals.decide(runId, approval.approvalId, approval.runRevision, decision)
+      this.#emitDecided(approval, decision)
+      // Only a request that was already waiting (created before the mode
+      // changed, or before a restart) has a waiting state to leave.
+      run = this.runs.get(runId) ?? run
+      if (run.pendingApprovalId === approval.approvalId) {
+        this.#transition(run, "investigating", "accepted by the approval mode — continuing hunt", {
+          pendingApprovalId: undefined,
+        })
+      }
+      return { kind: "approve", grant: { kind: "allow-once", requestDigest: prompt.requestDigest } }
     }
 
     const decision = await new Promise<HuntApprovalDecision>((resolve) => {
@@ -476,6 +585,76 @@ export class HuntJobService {
       }
     }
     return { kind: "deny", reason: decision.comment }
+  }
+
+  /**
+   * Accepts whatever the run is waiting on when its approval mode allows that.
+   * Returns the run after the decision, or undefined when a person must decide.
+   */
+  #acceptPendingAutomatically(run: HuntRunRecord): HuntRunRecord | undefined {
+    if (run.pendingApprovalId === undefined) return undefined
+    const approval = this.approvals.get(run.runId, run.pendingApprovalId)
+    if (approval === undefined || approval.status !== "pending") return undefined
+    const verdict = autoAccept(this.#modeOf(run), approval)
+    if (verdict.kind !== "accept") return undefined
+    return this.#applyDecision(run, approval, this.#automaticDecision(run, approval, verdict.reason))
+  }
+
+  /**
+   * The mode this run acts in. A run recorded in a higher mode than the
+   * deployment now allows acts in the allowed one.
+   */
+  #modeOf(run: HuntRunRecord): HuntApprovalMode {
+    return capMode(run.approvalMode ?? "manual", this.#options.maxApprovalMode ?? "auto")
+  }
+
+  #assertModeAllowed(mode: HuntApprovalMode): void {
+    const ceiling = this.#options.maxApprovalMode ?? "auto"
+    if (capMode(mode, ceiling) !== mode) {
+      throw new Error(`approval mode ${mode} is not allowed: this deployment allows at most ${ceiling}`)
+    }
+  }
+
+  /** The decision the approval mode makes, attributed to whoever set the mode. */
+  #automaticDecision(
+    run: HuntRunRecord,
+    approval: HuntApprovalRequest,
+    reason: string,
+  ): HuntApprovalDecision {
+    const setBy = run.approvalModeSetBy ?? run.startedBy
+    return {
+      kind: "allow-once",
+      operatorId: `auto:${setBy}`,
+      comment: `accepted automatically in ${this.#modeOf(run)} mode set by ${setBy}: ${reason}`,
+      decidedAt: this.#now(),
+      idempotencyKey: `auto-${approval.approvalId}`,
+      automatic: true,
+    }
+  }
+
+  #emitRequested(approval: HuntApprovalRequest): void {
+    this.#emit(approval.runId, "approval.requested", {
+      approvalId: approval.approvalId,
+      kind: approval.kind,
+      reason: approval.reason,
+      guardedSpl: approval.guardedSpl ?? null,
+      indexes: [...approval.indexes],
+      sourcetypes: [...approval.sourcetypes],
+      lookbackSeconds: approval.lookbackSeconds ?? null,
+      risk: approval.risk as unknown as JsonValue,
+      budgets: approval.budgets,
+      requestDigest: approval.requestDigest,
+    }, { approvalId: approval.approvalId, stepId: approval.stepId })
+  }
+
+  #emitDecided(approval: HuntApprovalRequest, decision: HuntApprovalDecision): void {
+    this.#emit(approval.runId, "approval.decided", {
+      approvalId: approval.approvalId,
+      kind: decision.kind,
+      operatorId: decision.operatorId,
+      comment: decision.comment,
+      ...(decision.automatic === true ? { automatic: true } : {}),
+    }, { approvalId: approval.approvalId, stepId: approval.stepId })
   }
 
   #requestPlanApproval(run: HuntRunRecord, socContext?: string): HuntRunRecord {
@@ -598,7 +777,7 @@ export class HuntJobService {
     }
   }
 
-  #recordLine(runId: string, raw: string): void {
+  #recordLine(runId: string, raw: string, data?: HuntTraceData): void {
     if (this.#closing) return
     const line = redactSecrets(raw)
     const current = this.runs.get(runId)
@@ -641,8 +820,9 @@ export class HuntJobService {
       if (queryId !== undefined) refs = { stepId: queryId, queryId }
     }
     else if (/^analysis\s+/.test(line)) type = "analysis.updated"
+    else if (/^summary\s+/.test(line)) type = "run.summarized"
     else if (/^verdict\s+/.test(line)) type = "run.concluded"
-    if (type !== undefined) this.#emit(runId, type, { line }, refs)
+    if (type !== undefined) this.#emit(runId, type, { ...data, line }, refs)
   }
 
   #saveExecutionReceipt(runId: string, receipt: HuntExecutionReceipt): void {

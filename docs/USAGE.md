@@ -22,10 +22,15 @@ Copy `.env.example` to `.env`. `.env` is git-ignored.
 | `DEEPSEEK_API_KEY` | yes | Key for the planner model |
 | `DEEPSEEK_MODEL` | no | Model id; adapter default otherwise |
 | `DEEPSEEK_BASE_URL` | no | OpenAI-compatible base URL |
+| `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` | no | Any OpenAI-compatible server (vLLM, llama.cpp, Ollama, a hosted API). Each takes precedence over its `DEEPSEEK_*` counterpart; a base URL without a key is a local server. Setting the URL or the key makes the console use provider `openai-compatible` |
+| `MODEL_STRUCTURED_OUTPUT` | no | `off` (default), `json_object` or `json_schema`: constrain the planner's reply on a server that supports it ([Limits of one hunt](#limits-of-one-hunt)) |
+| `SPLUNKTH_MAX_APPROVAL_MODE` | no | Highest approval mode allowed: `manual`, `plan` or `auto` (default `auto`). A value that is not a mode stops the server |
 | `SPLUNK_MCP_ENDPOINT` | yes | Splunk MCP URL. `http://` only for loopback; remote must be `https://` |
 | `SPLUNK_MCP_INDEXES` | yes | Comma-separated index allowlist. Wildcards are refused |
 | `SPLUNK_MCP_ESTATE_WINDOW` | no | `earliest,latest` ISO instants for data whose "now" is not the wall clock |
 | `SPLUNKTH_KNOWLEDGE_PACK` | no | Path to your estate's knowledge pack ([section 6](#6-knowledge-packs)) |
+| `SPLUNKTH_DATABASE_URL` | no | PostgreSQL for the cross-hunt graph ([The database](#the-database)). Unset: hunts run, the cross-hunt views answer "unavailable" |
+| `SPLUNKTH_TEST_DATABASE_URL` | no | The database `npm run test:db` uses, in throwaway schemas |
 | `SPLUNKTH_UI_PORT` | no | UI port, default `4718` |
 | `SPLUNKTH_UI_TOKEN` | no | Fixed UI token (16+ characters); random per run otherwise |
 
@@ -45,7 +50,7 @@ between the dark and light themes.
 | Screen | Use it to |
 |---|---|
 | **Overview** | See readiness, run counts, the review queue, seven-day activity and recent runs |
-| **Agent hunts** | Submit a threat brief, watch the live trace, cancel a run, hand a run to the program |
+| **Agent hunts** | Submit a threat brief, watch the live trace, cancel a run, hand a run to the program, export a run as `.txt`, `.json` or `.xlsx` |
 | **Decision queue** | Approve, scope-approve, send back or deny a plan or an exact guarded query |
 | **Proposals** | Read a detection proposal's rule, validation and backtest; record a review |
 | **Program** | Read executions, candidates, the gap register and the report; record a program hunt |
@@ -53,18 +58,142 @@ between the dark and light themes.
 | **Baseline** | Run one bounded behavioural profile and read its outliers |
 | **System status** | Check evidence, model and knowledge readiness and the active limits |
 
+### The hunt summary
+
+A finished run shows a **Hunt summary** above its trace. The hunt writes it
+itself from its own records, so every number can be checked against a search
+in the table below it:
+
+| Part | Shows |
+|---|---|
+| Statistics | Searches run (aggregate, raw-event, time-profile, failed), events counted, raw events read, sources searched and the period they covered, planner turns with the refused and unanswered ones |
+| Verdict | The status, why the run stopped, and the analyzer's reason |
+| Proposed finding | Present when the planner named one entity: the entity, the conclusion it proposes, the planner's sentence, and a table of measurements (search, source, question, window, value, ratio to median, population) |
+| Searches, Measured, Entities that stood out, Evidence read, Activity peaks | What was traced |
+| Not established | What the hunt left open |
+
+A **proposed finding** is the planner's conclusion about one entity. The
+planner supplies the entity, the searches that measured it and one sentence;
+the numbers in the table are read by code from those searches' results. The
+finding is labelled either *carried by the evidence rules* or *the planner's
+judgement of the measurements*. An analyst answers it with **Confirm finding**
+or **Reject finding**, giving a name and an optional note. The answer is
+recorded once, beside the proposal, with who gave it and when. It does not
+change the hunt's verdict: a finding the rules did not carry stays a proposal a
+person confirmed, and the verdict stays what the evidence carried.
+
+Runs from before summaries existed show the page as before, without the
+section.
+
+### Exporting a hunt
+
+The **Export** buttons on a run save it as a file, at any point of the run:
+
+| Format | Holds |
+|---|---|
+| `.txt` | A report to read or attach: summary, findings, every query with its SPL, entities, the trace |
+| `.json` | The same content as a structured record (`format: "splunkth-hunt-export"`, `version: 1`) |
+| `.xlsx` | A workbook with one sheet each for Summary, Trace, Queries, Findings and Entities |
+
+Each format carries the hunt summary's statistics and what it left open. When
+the hunt proposed a finding, the report and the workbook gain `Finding` (the
+entity, the proposed conclusion, its kind, the planner's sentence and the
+analyst's decision) and `Measurements`; the record carries the whole `summary`
+and a `findingDecision`.
+
+The content is read from the stored run, its events and the hunt graph; nothing
+is searched again. The graph shows at most 120 entities, and the export says
+how many it left out. Every text cell of the workbook is stored as text, so a
+value that came from telemetry and starts with `=`, `+`, `-` or `@` opens as
+text and is never evaluated as a formula. The export holds entity values and
+trace lines, so treat the file like the data it came from.
+
 ### Agent hunts
 
 1. Fill in **Threat ID**, **Source type**, **Investigation title** and **Threat
    context**. Describe behaviour and the question; do not write SPL.
-2. Press **Start agent hunt**. The run is durable from that moment: closing the
+2. Choose an **Approval mode** (below) and, for Plan or Auto accept, give your
+   **Operator ID**: the mode decides in your name.
+3. Press **Start agent hunt**. The run is durable from that moment: closing the
    tab does not stop it.
-3. The run pauses at `awaiting-plan-approval`. Follow **Review SOC decision**.
-4. Watch the trace. The chips filter it into Planner, Permission, Query and
-   Analysis events. Each query line shows the exact guard-approved SPL.
-5. When the run ends, the result shows the verdict. An inconclusive run shows
+4. In Manual and Plan mode the run pauses at `awaiting-plan-approval`. Follow
+   **Review SOC decision**, or switch the mode in the run panel.
+5. Watch the trace. The chips filter it into Planner, Permission, Query and
+   Analysis events. Each query line shows the exact guard-approved SPL. The
+   trace keeps your place while it grows: it follows new lines only while you
+   are at its end, and otherwise shows a **↓ n new** button.
+6. Watch the **Hunt graph** (below the run panel).
+7. When the run ends, the result shows the verdict. An inconclusive run shows
    what was checked, the evidence and its limits, why it was not proven, and
    the next SOC action.
+
+#### Approval mode
+
+| Mode | A person decides | Accepted without asking |
+|---|---|---|
+| **Manual** (default) | The plan and every raw-evidence search | Nothing |
+| **Plan** | The plan | Evidence searches inside the approved plan |
+| **Auto accept** | Nothing in the ordinary course | The plan and evidence searches inside the index allowlist |
+
+In every mode these still wait for a person: an index outside the plan (scope
+expansion), a query that uses `join`, `transaction`, `map` or a wildcard index,
+a request for SOC context, and the review of a detection proposal.
+
+A mode never widens what a hunt may do. The query guard, the index allowlist
+and the budgets apply to every search in every mode; the mode only removes the
+click for requests that are ordinary. Each automatic decision is stored as a
+real approval, with the exact SPL, under the operator `auto:<who set the mode>`.
+
+The mode can be changed while a hunt runs, from the run panel. A hunt that is
+waiting continues at once when the new mode covers what it waits for.
+
+A deployment can set a ceiling with `SPLUNKTH_MAX_APPROVAL_MODE`. A mode above
+it is greyed out in the console and refused by the server with `403`, and a
+hunt recorded in a higher mode acts in the allowed one.
+
+#### Hunt graph
+
+A 3D graph of the selected run, built by the server from the run's durable
+events and updated while the run is live.
+
+| Node | Shape | Meaning |
+|---|---|---|
+| Hunt | circle with a state ring | The run and its verdict |
+| Hypothesis | diamond | What the queries test |
+| Query | rounded square, ring = state | One guarded search: its SPL, numbers, approval |
+| Telemetry | hexagon | An index and sourcetype some query searched |
+| Entity | circle | A value an aggregate surfaced; amber = outlier of its field, orange = an evidence search drilled into it |
+| Finding | triangle | An analyzer assessment and the query it rests on |
+
+Drag to rotate, shift-drag (or right-drag) to pan, click the graph and then
+scroll to zoom, double-click a node to centre it. Click a node to see what it
+is, its numbers, and everything it is connected to; each connected node is a
+button. The **Jump to node** menu lists every node for keyboard use. The chips
+hide and show node kinds. Arrow keys rotate, `+` and `-` zoom, `F` fits.
+
+The graph draws only when something changed, stops once its layout has
+settled, and does not draw while it is scrolled out of view. It shows at most
+120 entities, largest first; an entity that was drilled into is always kept.
+
+**Across hunts.** A node's panel lists the **other hunts that met it** (the
+same entity, telemetry or hypothesis) and how: drilled into, an outlier, seen,
+searched. The overview lists **related hunts**: those that share a node with
+this one, and those one step further, reached through an entity of a hunt in
+between. Each is a link that opens that hunt.
+
+The **All hunts** switch draws every hunt in one graph. A node between two
+hunts is something both met. Entities appear when two hunts met them or one
+drilled into them or found them an outlier; the newest 40 hunts are drawn.
+
+Hunts recorded before the event log existed are drawn from their trace lines,
+so they take part in both views. Their queries, telemetry and drilled entities
+are recovered; the entities an old aggregate surfaced were never stored and
+stay unknown.
+
+Both cross-hunt views read an index kept in PostgreSQL
+([The database](#the-database)). Without a database, or while it is down, they
+say `unavailable` with the reason and every hunt keeps running; they return by
+themselves when the database does.
 
 ### Decision queue
 
@@ -118,12 +247,51 @@ The planner chooses one action per turn from a closed set:
 | `RUN_EVIDENCE_SEARCH` | Retrieve a bounded raw sample for entities an aggregate surfaced |
 | `CONCLUDE_HUNT` | Propose a conclusion; refused unless the analyzer's verdict carries it |
 
-Two optional arguments make discovery possible on an unfamiliar estate:
+Three optional arguments make discovery possible on an unfamiliar estate:
 
+- `measure: "distinct"` with `measureField` makes an aggregate count the
+  different values of a field per group (`stats dc(<field>) as count by …`):
+  the breadth of each entity, ranked against its peers.
 - `candidateEntityIds` on an aggregate narrows it to an entity already
   surfaced, so the agent can group that entity by a second dimension.
 - `windowEndOffsetSeconds` ends the window that many seconds before the
   estate's newest event, so the agent can sweep earlier slices.
+
+**The estate decides what can be asked.** Beside the named concepts, every live
+sourcetype is a telemetry source under its own name, and every field its events
+were seen to carry (up to 64 per sourcetype, fullest first, without the
+platform's own `date_*`, `punct` and similar) can be grouped, measured and
+narrowed on. A hunt about DNS, file shares or the registry therefore needs no
+change to the code: the agent reads the field names and chooses.
+
+- There is no free-text filter. The agent filters by surfacing a value with an
+  aggregate and passing its id in `candidateEntityIds`. A ranking inside such a
+  filter is still a ranking, and the observation records the filter.
+- An entity passed to a search on a *different* source is followed there by
+  its value: where that source has no field of the entity's name, the value is
+  searched as a quoted literal. `RUN_EVIDENCE_SEARCH` takes an optional
+  `concepts` to name that source; without it, raw events come from the source
+  that surfaced the entity.
+- A value followed into another source and found there is recorded as a
+  `linkage` observation. A brief that speaks of stages ("followed by",
+  "subsequently", "correlate", "chain") claims linkage, and is supported only
+  when one entity's value was found in a second source and its events there
+  were read.
+
+One search sees at most seven days, and an estate usually holds more. So when
+the history is longer than one window, the system first reads **when** each
+sourcetype it is about to search was active: one index-summary search per
+window of history (`| tstats count where index=… sourcetype=… by _time
+span=86400s`), newest first, at most eight windows per sourcetype. A day that
+is at least ten times the median day is an activity peak. The planner sees the
+peaks in `evidence.activityPeaks`, each with the `windowEndOffsetSeconds` that
+reaches it, and no conclusion is accepted while a peak has not been covered by
+an aggregate over the whole population and an aggregate search is still
+available. Each peak carries one window to copy (`desiredTimeRangeSeconds` and
+`windowEndOffsetSeconds`): the search window that holds it, or that day alone
+when the window holds more than 500,000 events. These searches appear in the trace as `discovery` and are counted
+by their own budget, apart from the agent's searches. A window that fails or
+returns nothing stays unknown and raises no lead.
 
 Telemetry concepts the interpreter recognises: process creation, network
 connection, http request, payload download, file creation, authentication,
@@ -142,11 +310,55 @@ credential access, account modification.
 | Raw events per evidence search | 10 |
 | Planner call timeout | 90 seconds |
 
+What the engine does not do twice in one hunt: a field profile is reused for
+fifteen minutes, so a telemetry verification right after the opening profile
+costs two metadata calls and not one per sourcetype; and a search identical to
+one that already ran (same SPL, same window) is answered from the record
+without touching Splunk or the budget. Field profiles are read side by side,
+as many at once as the query budget's `maxConcurrentSearches` (2).
+
+An evidence search that names no window of its own reads the window of the
+aggregate that surfaced its entity, so raw events are fetched where the entity
+was counted. A `windowEndOffsetSeconds` on the evidence search overrides that.
+
+**The reply's shape travels with the state.** Every planner request ends with
+one line per action allowed this turn: its fields, which are required, and the
+values a closed field may take. The lines are generated from the same schemas
+as below. A model server that drops or shortens the system message therefore
+still shows the model what an action is; on the lab's provider this took
+usable replies from 4 of 10 to 10 of 10 in a side-by-side test.
+
+**Structured output.** With `MODEL_STRUCTURED_OUTPUT=json_object` the model
+server is asked for a JSON object, which removes replies wrapped in prose or
+code fences. With `json_schema` the request carries a schema generated from
+the turn's state: only the action types allowed this turn, only hypothesis and
+entity ids that exist, only fields the mappings expose, and the window ceiling.
+A server with strict structured output can then return nothing else. The
+decoder and the validator check every reply in every mode.
+
+A brief that speaks of volume (high-volume, excessive, brute force, …) or of
+breadth (scanning, enumeration, wide range, …) claims those dimensions. The
+analyzer supports such a hypothesis when one entity is an outlier on every
+claimed dimension (at least ten times the median of at least five peers) and
+its raw events were retrieved. Volume is measured by a plain aggregate, breadth
+by a `distinct` one. Until a whole-population aggregate has measured a claimed
+dimension, the planner's state lists it under `unresolvedQuestions`.
+
+A known name seen in a raw sample (a scanner signature, an administrative
+path) is a lead. When the brief claims a dimension, such a marker does not
+support the hypothesis on its own: the claim has to be measured.
+
+A brief may also say where the acting source is ("external actor", "internal
+host"). An entity in the source role whose address lies on the other side
+(private address space against public) does not carry the hypothesis, however
+far it stands out; the verdict reason says so and names the side to look at.
+A value that is not an address is never excluded by this rule.
+
 ### Verdicts
 
 | Verdict | Meaning |
 |---|---|
-| `supported` | A distinguishing property of the behaviour was observed in raw evidence |
+| `supported` | A distinguishing property of the behaviour was observed in raw evidence, or an entity was measured as an outlier on every dimension the brief claims and its raw events were retrieved |
 | `refuted` | Usable telemetry was searched and showed nothing, or everything was benign |
 | `inconclusive` | Evidence was ambiguous, or the planner stopped without a finding |
 | `insufficient-environment` | The estate lacks the telemetry needed to answer |
@@ -223,10 +435,16 @@ JSON, capped at 1 MiB.
 | Method and path | Purpose |
 |---|---|
 | `GET /api/status` | Evidence, model, knowledge readiness; version |
-| `GET /api/hunts` | Run history |
-| `POST /api/hunts` | Start a hunt; returns `202` and a `runId` |
-| `GET /api/hunts/:runId` | One run's state |
+| `GET /api/hunts` | Run history, and `maxApprovalMode` |
+| `POST /api/hunts` | Start a hunt; returns `202` and a `runId`. Optional `approvalMode`: `manual`, `plan` or `auto` |
+| `POST /api/hunts/:runId/mode` | Change the approval mode: `{ mode, operatorId }` |
+| `GET /api/hunts/:runId/graph?version=v` | The run as a graph; `{ unchanged: true }` when the caller holds this version |
+| `GET /api/hunts/:runId/graph/related` | Other hunts that met this hunt's nodes (`nodes`), and the related hunts with their distance (`runs`). `503` with the reason when the database cannot be used |
+| `GET /api/graph?version=v` | All hunts as one graph, same shape and same `unchanged` answer. `503` like the route above |
+| `GET /api/hunts/:runId` | One run's state, with `summary` once the hunt has written it and the `finding*` decision fields once an analyst has answered |
+| `POST /api/hunts/:runId/finding` | Record the analyst's answer to the proposed finding: `{ expectedRevision, reviewerId, decision: "confirmed" \| "rejected", note? }`. Once only; `409` for a stale revision, an unfinished hunt, no finding, or a finding already decided. The verdict is not changed |
 | `GET /api/hunts/:runId/events?after=n` | Sequenced event stream |
+| `GET /api/hunts/:runId/export?format=txt\|json\|xlsx` | The run as a file (`Content-Disposition: attachment`): a readable report, a structured record, or a workbook with the sheets Summary, Trace, Queries, Findings and Entities. `400` for another format, `404` for an unknown run |
 | `POST /api/hunts/:runId/cancel` | Cancel a run |
 | `POST /api/hunts/:runId/context` | Add SOC context and replan |
 | `POST /api/hunts/:runId/replan` | Same as context, for a returned plan |
@@ -293,13 +511,51 @@ Everything lives under `.splunkth/` in the project root, which is git-ignored.
 
 To clear local history, stop the server and delete `.splunkth/runs/`.
 
+### The database
+
+The cross-hunt graph is an index in PostgreSQL: tables `graph_runs`,
+`graph_nodes` and `graph_links`, walked from hunt to hunt by a recursive query.
+It is derived from `runs/`: the server brings it in line with the run records
+whenever a cross-hunt view is opened, so emptying the tables loses nothing.
+
+```
+SPLUNKTH_DATABASE_URL=postgres://user:password@host:5432/database
+```
+
+| Part of the URL | Rule |
+|---|---|
+| host | Plaintext only for `127.0.0.1`, `localhost` and `[::1]`. Any other host is reached over TLS with the certificate verified |
+| `?sslmode=` | `disable` (loopback only) or `verify-full`. Unverified TLS (`require`) is refused |
+| `?sslrootcert=/path/ca.pem` | The certificate authority, for a private one |
+| `?schema=name` | Work in this schema; it must exist |
+
+The server signs in with SCRAM-SHA-256, the PostgreSQL default; a server set to
+`md5` or `password` is refused. The client is part of this repository
+(`src/storage/postgres.ts`) and uses Node built-ins only. Schema changes are
+numbered migrations applied at start, all pending ones in one transaction. A
+URL that cannot be read stops the server; a database that cannot be reached
+does not.
+
+A local server in a container, bound to loopback:
+
+```bash
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+podman run -d --name splunkth-postgres -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_USER=splunkth -e POSTGRES_DB=splunkth -e POSTGRES_PASSWORD \
+  -v splunkth-pgdata:/var/lib/postgresql/data docker.io/library/postgres:17-alpine
+```
+
+After a reboot, `podman start splunkth-postgres`. Back it up with `pg_dump`
+once it holds more than the derived index.
+
 ## 8. npm scripts
 
 | Script | Purpose |
 |---|---|
 | `npm run frontend` (alias `mvp`) | Start the UI and REST API |
 | `npm start` | CLI |
-| `npm test` | Deterministic test suite |
+| `npm test` | Deterministic test suite, offline. Tests that need PostgreSQL are reported as skipped |
+| `npm run test:db` | The same suite with `.env` loaded, so the PostgreSQL tests run against `SPLUNKTH_TEST_DATABASE_URL` |
 | `npm run typecheck` (alias `build`) | TypeScript check |
 | `npm run live:splunk` | MCP adapter smoke test against a real estate |
 | `npm run live:deepseek` | Model provider smoke test |
@@ -313,7 +569,13 @@ To clear local history, stop the server and delete `.splunkth/runs/`.
 | `ECONNREFUSED 127.0.0.1:3008` | No tunnel to the MCP server. Start the `ssh -L` forward |
 | Evidence pill shows `MCP UNREACHABLE` | Same, or the MCP server is down on the Splunk host |
 | Every search returns 0 on old data | `SPLUNK_MCP_ESTATE_WINDOW` is unset, so windows end at the wall clock |
-| `planner-error` or `repeated-invalid-actions` | The model returned nothing, timed out, or wrapped its JSON in prose. Retry; check the provider |
+| `planner-error` or `repeated-invalid-actions` | The model returned nothing, timed out, or answered outside the action protocol. The trace line of each refused turn now states why. For prose or code fences set `MODEL_STRUCTURED_OUTPUT=json_object`; `json_schema` needs a server with strict structured output |
+| Every planner turn fails after setting `MODEL_STRUCTURED_OUTPUT` | The server does not accept `response_format`. Use `json_object`, or `off` |
+| `approval mode auto is not allowed here` | `SPLUNKTH_MAX_APPROVAL_MODE` caps the mode for this deployment |
+| Graph says `unavailable … no database is configured` | Set `SPLUNKTH_DATABASE_URL` ([The database](#the-database)) and restart |
+| Graph says `unavailable … connection was lost: connect ECONNREFUSED` | PostgreSQL is not running: `podman start splunkth-postgres`. The view returns by itself |
+| `password authentication failed` or `does not speak (code …)` | Wrong password in the URL, or the server's `pg_hba.conf` asks for a method other than `scram-sha-256` |
+| Server stops with `sslmode must be…` or `needs sslmode=verify-full` | The database URL asks for plaintext or unverified TLS to a host that is not loopback |
 | `time-range-insane` | The planner asked for more than 7 days in one search |
 | Verdict `insufficient-environment` | No sourcetype carries the needed concept. Add a knowledge pack or collect the telemetry |
 | `inconclusive` with searches left | The planner concluded early; rerun, or add SOC context and replan |

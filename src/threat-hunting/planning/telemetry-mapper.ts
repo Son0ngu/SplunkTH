@@ -52,6 +52,7 @@ import type {
 import type { Disagreement, Provenance } from "../types/provenance.ts"
 import { derived, live } from "../types/provenance.ts"
 import type { ReconciledEnvironment } from "../reconciliation/types.ts"
+import { isBareFieldIdentifier } from "./spl-text.ts"
 
 /**
  * The coverage floor below which a field is not usable for a GROUP BY.
@@ -183,15 +184,30 @@ export interface TelemetryMapperOptions {
    * requested role that the `absent` branch can be reached and tested at all.
    */
   extraRoles?: Readonly<Record<string, readonly string[]>>
+  /**
+   * Map the estate as it is, beside the named concepts: every live sourcetype
+   * becomes a mapping under its own name, and every mapping carries the fields
+   * that sourcetype was seen to hold, under their own names. A hunt can then
+   * ask about telemetry no concept list anticipated. Off by default.
+   */
+  estateSources?: boolean
 }
+
+/** The most fields one mapping takes from a sourcetype's profile, fullest first. */
+export const MAX_SOURCE_FIELDS = 64
+
+/** Fields the platform adds to every event; they describe the event's text, not what happened. */
+const PLATFORM_FIELDS = /^(date_(hour|mday|minute|month|second|wday|year|zone)|linecount|punct|timeendpos|timestartpos|splunk_server(_group)?|index|eventtype|tag|_.*)$/
 
 export class TelemetryMapper {
   #minCoverage: number
   #extraRoles: Readonly<Record<string, readonly string[]>>
+  #estateSources: boolean
 
   constructor(options: TelemetryMapperOptions = {}) {
     this.#minCoverage = options.minGroupByCoverage ?? MIN_GROUPBY_COVERAGE
     this.#extraRoles = options.extraRoles ?? {}
+    this.#estateSources = options.estateSources ?? false
   }
 
   /**
@@ -252,6 +268,8 @@ export class TelemetryMapper {
       disagreements.push(...outcome.disagreements)
     }
 
+    if (this.#estateSources) this.#addEstateSources(hypothesis, environment, mappings)
+
     // §11/§17: a mapping that is `absent` or `mismatch` cannot be planned
     // against even though it produced a TelemetryMapping, so sufficiency counts
     // only the mappings a query may actually be built on.
@@ -272,6 +290,67 @@ export class TelemetryMapper {
       unmappedConcepts,
       disagreements,
       sufficientForQueryPlanning: usable.length > 0,
+    }
+  }
+
+  /**
+   * The estate's own telemetry, as live observation reported it.
+   *
+   * A named concept reaches only what its vocabulary anticipated. The estate
+   * holds more: every sourcetype that was seen, with the fields its events were
+   * seen to carry. Each concept mapping gains the other fields of its
+   * sourcetype under their own names, and each sourcetype no concept claimed
+   * becomes a mapping named after itself. Nothing here comes from a list of
+   * products: the names are whatever discovery returned.
+   */
+  #addEstateSources(
+    hypothesis: HuntingHypothesis,
+    environment: SplunkEnvironmentProfile,
+    mappings: TelemetryMapping[],
+  ): void {
+    const fieldsOf = (sourcetype: string): Record<string, string> =>
+      Object.fromEntries(
+        environment.fields
+          .filter(
+            (field) =>
+              field.sourcetype === sourcetype &&
+              field.coverage > 0 &&
+              isBareFieldIdentifier(field.name) &&
+              !PLATFORM_FIELDS.test(field.name),
+          )
+          .sort((left, right) => right.coverage - left.coverage || left.name.localeCompare(right.name))
+          .slice(0, MAX_SOURCE_FIELDS)
+          .map((field) => [field.name, field.name]),
+      )
+
+    for (const [position, mapping] of mappings.entries()) {
+      if (mapping.sourcetype === undefined || mapping.verification === "absent") continue
+      // Roles first, so the fields the concept named lead every projection, and
+      // a role keeps its field even where the sourcetype has a field of that name.
+      const own = Object.entries(fieldsOf(mapping.sourcetype)).filter(([name]) => !(name in mapping.fieldMapping))
+      mappings[position] = { ...mapping, fieldMapping: { ...mapping.fieldMapping, ...Object.fromEntries(own) } }
+    }
+
+    const claimed = new Set(mappings.map((mapping) => `${mapping.index}/${mapping.sourcetype ?? ""}`))
+    for (const sourcetype of environment.sourcetypes) {
+      if (claimed.has(`${sourcetype.index}/${sourcetype.name}`)) continue
+      const fieldMapping = fieldsOf(sourcetype.name)
+      // A sourcetype whose fields were not read cannot be grouped or filtered.
+      if (Object.keys(fieldMapping).length === 0) continue
+      claimed.add(`${sourcetype.index}/${sourcetype.name}`)
+      mappings.push({
+        id: `mapping-${hypothesis.id}-${slug(sourcetype.name)}`,
+        hypothesisId: hypothesis.id,
+        observable: `events of ${sourcetype.name}`,
+        concept: sourcetype.name,
+        index: sourcetype.index,
+        sourcetype: sourcetype.name,
+        fieldMapping,
+        confidence: 1,
+        provenance: live(`${environment.indexes.length} indexes; ${sourcetype.name}`, 1, environment.lastVerifiedAt),
+        verification: "verified",
+        reason: `${sourcetype.name} was observed live in ${sourcetype.index} with ${Object.keys(fieldMapping).length} populated field(s)`,
+      })
     }
   }
 

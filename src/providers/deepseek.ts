@@ -330,6 +330,19 @@ export class DeepSeekProvider implements Provider {
     }
 
     if (request.temperature !== undefined) body.temperature = request.temperature
+    if (request.responseFormat !== undefined) {
+      body.response_format =
+        request.responseFormat.kind === "json_object"
+          ? { type: "json_object" }
+          : {
+              type: "json_schema",
+              json_schema: {
+                name: request.responseFormat.name,
+                schema: request.responseFormat.schema,
+                strict: true,
+              },
+            }
+    }
     if (request.stopSequences !== undefined && request.stopSequences.length > 0) {
       body.stop = [...request.stopSequences]
     }
@@ -600,4 +613,33 @@ export function deepSeekOptionsFromEnv(
     options.baseUrl = env.DEEPSEEK_BASE_URL.trim()
   }
   return { options, missing }
+}
+
+/**
+ * Config for any OpenAI-compatible server: `MODEL_*` first, `DEEPSEEK_*` as the
+ * per-variable fallback. A base URL without a key is a local server, which
+ * accepts any key.
+ */
+export function modelOptionsFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): { options: DeepSeekOptions; missing: string[] } {
+  const read = (primary: string, fallback: string): string | undefined => {
+    for (const name of [primary, fallback]) {
+      const value = env[name]?.trim()
+      if (value !== undefined && value !== "") return value
+    }
+    return undefined
+  }
+  const baseUrl = read("MODEL_BASE_URL", "DEEPSEEK_BASE_URL")
+  const model = read("MODEL_NAME", "DEEPSEEK_MODEL")
+  const key = read("MODEL_API_KEY", "DEEPSEEK_API_KEY")
+  const apiKey = key ?? (baseUrl === undefined ? "" : "local")
+  return {
+    options: {
+      apiKey,
+      ...(model === undefined ? {} : { model }),
+      ...(baseUrl === undefined ? {} : { baseUrl }),
+    },
+    missing: apiKey === "" ? ["MODEL_API_KEY"] : [],
+  }
 }

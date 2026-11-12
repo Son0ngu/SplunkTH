@@ -15,6 +15,15 @@ the default; the light theme overrides the same semantic tokens.
 
 Every value comes from `frontend/styles/tokens.css`. Status is conveyed by text
 and shape as well as colour. Body and muted text meet WCAG AA in both themes.
+In the light theme every pair the console renders was computed, not judged by
+eye: text on each surface (with the aurora tint under it) is at least 4.5:1;
+pill text on its tinted fill is at least 4.5:1; the edge of a text field or
+button (`--border-control`), chart bars, the focus ring and graph nodes are at
+least 3:1. A token change is checked the same way before it lands.
+
+The page's CSP is `style-src 'self'`, which discards a `style` attribute. A
+computed size is therefore passed to `h()` as an object
+(`style: { height: "40%" }`) and set property by property, which the CSP allows.
 The grid collapses from twelve columns to two tiles per row below 1120px and to
 one column below 680px, where the rail becomes a drawer with a scrim that closes
 on Escape or an outside tap. The full design rationale and a screen layout are
@@ -32,6 +41,32 @@ in [DESIGN.md](DESIGN.md) section 7.
 | Data plane | discover live indexes/sourcetypes and locate fields |
 | Baseline | run one bounded behavioral profile |
 | Status | current evidence/model/knowledge readiness; no hard-coded claims |
+
+The three Evidence screens follow the Overview's rhythm: four metric cards, then
+an 8 + 4 split. Data plane shows the allowlist and the evidence state at once
+and reads the estate on request: sourcetypes ranked by events with their share,
+the index's extent, and the notes that say what is unknown. Baseline keeps the
+form beside the outliers and puts the offered fields and the executed query
+under them. Each result keeps the command's own lines one click away under
+*Raw command output*. A region that is redrawn in place is a `.contents`
+wrapper, so its tiles stay direct members of the bento grid.
+
+A finished run shows a **Hunt summary** between its status and its trace,
+rendered from `summary` on `GET /api/hunts/:runId`. It is a `.tile-grid`: the
+bento's twelve columns inside the result tile, so the metric cards and the tile
+span classes are used there unchanged. Four metric cards carry the statistics;
+then the verdict beside what was not established, the proposed finding when
+there is one, and the traced searches, measurements, entities, evidence and
+activity peaks as tables. The planner's sentence sits in its own marked block
+(*The planner's words*), apart from the measurements the code read. The
+finding's form posts to `POST /api/hunts/:runId/finding`; once decided, the
+form is replaced by who decided, when, and the note. A decision never changes
+the verdict shown above it. A run without a summary keeps the earlier page.
+
+A run on the Agent hunts screen has an **Export** control (`.txt`, `.json`,
+`.xlsx`). It fetches `GET /api/hunts/:runId/export?format=…` with the token
+header and saves the bytes through an object URL, because a plain link cannot
+send the header.
 
 Overview metrics and its seven-day activity chart are derived from `/api/status`,
 `/api/hunts`, `/api/proposals` and `/api/program`. With no durable artifacts, the
@@ -109,6 +144,67 @@ durable phase.
 The trace is append-only by sequence and filters, client-side, into Planner,
 Permission, Query and Analysis. It shows exact guard-approved SPL and bounded result
 metadata, never chain-of-thought, credentials or raw event bodies.
+
+The run panel is not rebuilt on each poll. The trace (`createTrace` in `ui.js`)
+and the graph live as long as their run is shown and only receive what is new;
+the summary is rebuilt only when what it displays changed. Consequences the UI
+depends on: the trace keeps the reader's scroll position and chosen filter,
+follows the tail only while the reader is at the end (otherwise a `↓ n new`
+button appears), and a half-typed form is not wiped. The log has
+`overscroll-behavior: contain`, so reaching its end does not scroll the page.
+
+The watcher keeps polling while a run waits for a decision (every 2.5 s
+instead of every second), because the decision may come from another tab or
+from a change of approval mode.
+
+### Approval mode
+
+A three-way switch (Manual, Plan, Auto accept) appears in the composer and in
+the run panel of a run that has not ended. One line under it states what the
+pressed mode does. Changing the mode of a run needs an operator ID; the last
+one typed is remembered in this browser only. The mode is shown as a pill next
+to the run's state. The server decides what a mode may accept
+(`approval-mode.ts`); the page only sends the choice. `GET /api/hunts` carries
+`maxApprovalMode`; modes above it are disabled with a title that names
+`SPLUNKTH_MAX_APPROVAL_MODE`.
+
+### Hunt graph
+
+`GET /api/hunts/:runId/graph` returns nodes (`id`, `kind`, `label`, `state`,
+`weight`, `facts`, optional `code`, `sequence`) and edges. The page renders
+them and holds no knowledge of what a query or an entity is: the detail panel
+lists a node's `facts` in order, shows `code` as SPL, and lists its neighbours
+grouped by relation.
+
+| File | Role |
+|---|---|
+| `graph3d-core.js` | Force layout, orbit camera, projection, picking. No DOM; tested from Node |
+| `graph3d.js` | Canvas drawing and pointer, wheel, touch and keyboard input |
+| `hunt-graph.js` | The tile: polling, kind filters, detail panel, Jump to node menu |
+
+Performance rules the implementation keeps: no timer-driven rendering (a frame
+is requested only on change); the layout cools and stops, in wall-clock time
+whatever the frame rate; nothing is drawn off-screen or in a hidden tab; a poll
+that finds the same graph version costs no drawing; the server caps entity
+nodes at 120. The wheel zooms only when the canvas has focus (after a click)
+or with Ctrl held, so passing over the graph never traps page scrolling. Node
+kinds differ by shape as well as colour. Colours come from the `--graph-*`
+tokens in both themes.
+
+The tile has two scopes, chosen by a segmented switch in its head. **This
+hunt** is the graph above. **All hunts** renders `GET /api/graph`, the same
+node and edge shape with one `run` node per hunt, polled three times slower
+because each poll makes the server compare every run. In the hunt scope the
+tile also reads `GET /api/hunts/:runId/graph/related`: when the run ends, and
+at most every ten seconds while it is live. A node's panel lists the other
+hunts that met it; the overview lists related hunts. Both are plain links to
+`#/hunts?run=<id>`, so opening one is a normal navigation. If that request
+fails the hunt's own graph still works.
+
+Both cross-hunt routes read an index in PostgreSQL and answer `503` with the
+reason when it cannot be used. The tile then shows `unavailable` and that
+reason in the **All hunts** scope, and simply leaves the cross-hunt lists out
+in the hunt scope.
 
 Below the trace, the receipt table shows step id, transport state and durable
 start/completion timestamps. An uncertain receipt is an operator checkpoint,

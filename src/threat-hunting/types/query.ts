@@ -39,6 +39,18 @@ export const STAGE_COST: Readonly<Record<SearchStage, number>> = {
 }
 
 /** §12: what to learn, before any SPL exists. */
+/**
+ * What an aggregate measures per group. A closed set: `count` is how many
+ * events, `distinct` is how many different values of one field (breadth),
+ * `timeline` is how many events fall in each time bucket of a sourcetype. The
+ * measure column is named `count` for every shape, so everything downstream of
+ * the search (reducer, standing, ranking) reads one column.
+ */
+export type AggregateShape =
+  | { readonly kind: "count" }
+  | { readonly kind: "distinct"; readonly field: string }
+  | { readonly kind: "timeline"; readonly spanSeconds: number }
+
 export interface QueryIntent {
   id: string
   hypothesisId: string
@@ -83,10 +95,19 @@ export interface QueryIntent {
   window?: SearchWindow
   /** Fields to aggregate or group by. Empty means "count only". */
   groupBy: readonly string[]
+  /** What an aggregate measures per group. Absent means `{ kind: "count" }`. */
+  aggregate?: AggregateShape
   /** Fields the stage needs to read. Drives `fields` selection (§14). */
   requiredFields: readonly string[]
   /** Entities to narrow to, for CANDIDATE and EVIDENCE stages. */
   entities?: readonly { field: string; value: string }[]
+  /**
+   * Values the events must contain anywhere in their text. This is how a value
+   * found in one source is followed into another whose fields are named
+   * differently: `origin` is the field it was first seen in, and values of one
+   * origin are alternatives.
+   */
+  terms?: readonly { readonly origin: string; readonly value: string }[]
   provenance: import("./provenance.ts").Provenance
 }
 

@@ -171,9 +171,12 @@ export class SplOptimizer {
       )
     }
 
-    const spl = dataModelDecision.useDataModel
-      ? this.#tstatsSpl(intent, mapping, dataModelDecision.modelName as string, window)
-      : this.#searchSpl(intent, mapping, window, groupBy, requiredFields)
+    const spl =
+      intent.aggregate?.kind === "timeline"
+        ? timelineSpl(intent, mapping, window, intent.aggregate.spanSeconds)
+        : dataModelDecision.useDataModel
+          ? this.#tstatsSpl(intent, mapping, dataModelDecision.modelName as string, window)
+          : this.#searchSpl(intent, mapping, window, groupBy, requiredFields)
 
     if (groupBy.length > 0) {
       rationale.push(
@@ -224,6 +227,7 @@ export class SplOptimizer {
     // host_name="host-022"`, which no single event can satisfy, so the query
     // silently returned nothing and read as a negative finding.
     for (const clause of entityClauses(intent.entities)) terms.push(clause)
+    for (const clause of termClauses(intent.terms)) terms.push(clause)
 
     terms.push(renderWindow(window))
     const head = `search ${terms.join(" ")}`
@@ -267,6 +271,16 @@ export class SplOptimizer {
     // same rows, the same counts, in the order that makes the distribution
     // legible. It applies to every concept, because every aggregate wants its
     // heaviest group first.
+    //
+    // A `distinct` shape counts different values of one field per group. It
+    // keeps the column name `count`, so the sort and every reader stay as they
+    // are and only the meaning of the number changes.
+    const shape = intent.aggregate ?? { kind: "count" }
+    if (shape.kind === "distinct") {
+      if (groupBy.length === 0) throw new Error("a distinct aggregate needs at least one group-by field")
+      if (groupBy.includes(shape.field)) throw new Error("a distinct aggregate cannot measure a field it groups by")
+      return `${head} | stats dc(${shape.field}) as count${by} | sort - count`
+    }
     return `${head} | stats count${by} | sort - count`
   }
 
@@ -305,6 +319,12 @@ export class SplOptimizer {
     environment: SplunkEnvironmentProfile,
     reconciled?: ReconciledEnvironment,
   ): { useDataModel: boolean; modelName?: string; reason: string } {
+    if (intent.aggregate !== undefined && intent.aggregate.kind !== "count") {
+      return {
+        useDataModel: false,
+        reason: "the tstats path supports only the count shape; raw search used",
+      }
+    }
     if (!this.#allowDataModels) {
       return {
         useDataModel: false,
@@ -439,9 +459,47 @@ export function entityClauses(
   })
 }
 
+/** Quoted literals: values of one origin are alternatives, origins narrow together. */
+export function termClauses(terms: QueryIntent["terms"]): string[] {
+  const byOrigin = new Map<string, string[]>()
+  for (const term of terms ?? []) {
+    const values = byOrigin.get(term.origin) ?? []
+    if (!values.includes(term.value)) values.push(term.value)
+    byOrigin.set(term.origin, values)
+  }
+  return [...byOrigin.values()].map((values) => {
+    const quoted = values.map((value) => `"${escapeSplValue(value)}"`)
+    return quoted.length === 1 ? quoted[0]! : `(${quoted.join(" OR ")})`
+  })
+}
+
 export function escapeSplValue(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
 }
 
 /** Re-exported for the guard, which needs the same eligible-concept rule. */
 export { TSTATS_ELIGIBLE_CONCEPTS }
+
+/**
+ * Events per time bucket of one sourcetype. It reads the index's own summaries
+ * (`tstats` over indexed fields, no data model), so its cost does not grow with
+ * the number of events. Indexed fields are all it can filter on: an entity is a
+ * search-time field, so a timeline narrowed to entities is refused, not guessed.
+ */
+function timelineSpl(
+  intent: QueryIntent,
+  mapping: TelemetryMapping,
+  window: SearchWindow,
+  spanSeconds: number,
+): string {
+  if ((intent.entities ?? []).length > 0 || intent.groupBy.length > 0) {
+    throw new Error("a timeline aggregate covers a whole sourcetype: it takes no entities and no group-by field")
+  }
+  if (!Number.isInteger(spanSeconds) || spanSeconds <= 0) {
+    throw new Error("a timeline aggregate needs a bucket width in whole seconds")
+  }
+  const terms = [`index=${mapping.index}`]
+  if (mapping.sourcetype !== undefined) terms.push(`sourcetype=${mapping.sourcetype}`)
+  terms.push(renderWindow(window))
+  return `| tstats count where ${terms.join(" ")} by _time span=${spanSeconds}s`
+}

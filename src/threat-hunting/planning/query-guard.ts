@@ -155,6 +155,13 @@ export class QueryGuard {
         })
       }
     }
+    if (intent.aggregate?.kind === "distinct" && !isBareFieldIdentifier(intent.aggregate.field)) {
+      reasons.push({
+        code: "invalid-identifier",
+        message: `intent measures "${intent.aggregate.field}", which is not a bare field identifier`,
+        severity: "deny",
+      })
+    }
     for (const field of intent.requiredFields) {
       if (!isBareFieldIdentifier(field)) {
         reasons.push({

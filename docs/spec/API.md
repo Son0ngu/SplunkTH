@@ -1,0 +1,416 @@
+# REST API contract
+
+The routes added by the spec cards. Routes that exist today are documented in
+`docs/USAGE.md` section 5 and keep their behaviour. A card that adds or changes
+a route changes this file in the same task.
+
+- [Common rules](#common-rules)
+- [Identity and audit](#identity-and-audit) (P2)
+- [Model plane](#model-plane) (P1)
+- [ChatOps](#chatops) (CH)
+- [Intelligence](#intelligence) (P3)
+- [Assets](#assets) (P3)
+- [Findings, leaks, watchlist](#findings-leaks-watchlist) (P3)
+- [Cases](#cases) (P4)
+- [Response](#response) (P5)
+
+## Common rules
+
+- Every request carries the page token in `X-SplunkTH-Token`. A missing or wrong
+  token is `401`.
+- With `SPLUNKTH_AUTH=proxy` the request also carries the identity headers set
+  by the authenticating proxy (card P2-02). No identity is `401`.
+- Bodies and responses are JSON. A response is `{ "ok": true, "data": … }` or
+  `{ "ok": false, "error": "<message>" }`.
+- One existing route answers with a file: `GET /api/hunts/:runId/export`
+  (`docs/USAGE.md` section 5). Its errors are JSON as above. The file holds
+  entity values and trace lines (label `C3`), so the card that puts a capability
+  on every route (P2-03) gives it `data.unmask`.
+- Two more existing routes concern a hunt's summary (`docs/USAGE.md`, *The hunt
+  summary*):
+  - `GET /api/hunts/:runId` carries `summary`, the `HuntSummary` of
+    `src/threat-hunting/autonomy/hunt-summary.ts`, once the hunt has written it
+    (absent for a run from before summaries existed), and the decision fields
+    `findingDecision` (`confirmed` or `rejected`), `findingDecidedBy`,
+    `findingDecidedAt` and `findingNote` once an analyst has answered.
+  - `POST /api/hunts/:runId/finding` records the analyst's answer to
+    `summary.finding`. Body: `{ expectedRevision, reviewerId, decision, note? }`
+    with `decision` one of `confirmed`, `rejected`. `200` returns the run.
+    `400`: blank `reviewerId`, another `decision`, a `note` that is not a
+    string. `404`: unknown run. `409`: stale revision (with
+    `currentRevision`), a hunt that has not finished, a hunt that proposed no
+    finding, or a finding already decided (with `decision`, the recorded
+    answer). The answer is recorded once, emits the event `finding.decided`,
+    and never changes the run's `status`. The summary holds entity values
+    (label `C3`); the decision is a reviewer's act, so P2-03 gives the route
+    the capability it gives proposal reviews.
+
+| Status | Meaning | Body |
+|---|---|---|
+| `200` | Done | `{ ok: true, data }` |
+| `202` | Accepted, runs in the background | `{ ok: true, data }` |
+| `400` | A field is missing or malformed | `error` names the field |
+| `401` | No token or no identity | |
+| `403` | The principal lacks the capability | `{ ok: false, error: "forbidden", capability }` |
+| `404` | No such resource | |
+| `409` | `expectedRevision` is stale | `{ ok: false, error, currentRevision }` |
+
+- List routes accept `limit` (default 50, maximum 200) and return newest first.
+- A route that changes a resource with a `revision` requires `expectedRevision`
+  in the body and increments the revision.
+- What a route returns is filtered by the principal. Without `data.read` a
+  principal receives ids, states and counts (label `C1`); with `data.read`,
+  structure and inventory names (`C2`); with `data.unmask`, entity values and
+  raw events (`C3`). Card P2-01 has the table.
+
+## Identity and audit
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/me` | none | The acting principal |
+| `GET /api/audit?after=<seq>&limit=<n>` | `audit.read` | Audit records, oldest first after `seq` |
+| `GET /api/audit/verify` | `audit.read` | Check the hash chain |
+
+```ts
+export interface MeResponse {
+  readonly id: string
+  readonly displayName: string
+  readonly roles: readonly string[]
+  readonly capabilities: readonly string[]
+  readonly authMode: "off" | "proxy"
+  readonly mode: "sealed" | "sovereign" | "lab"
+}
+export interface AuditRecordResponse {
+  readonly seq: number
+  readonly at: string
+  readonly actor: string
+  readonly action: string
+  readonly resource: string
+  readonly outcome: "allow" | "deny" | "ask" | "ok" | "error"
+  readonly detail: unknown
+  readonly hash: string
+}
+export interface AuditVerifyResponse {
+  readonly intact: boolean
+  readonly count: number
+  readonly brokenAtSeq?: number
+  /** The newest record: ship these two to another system to detect later tampering. */
+  readonly headSeq?: number
+  readonly headHash?: string
+}
+```
+
+## Model plane
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/model/status` | none | Mode and configured endpoints, without keys |
+
+```ts
+export interface ModelStatusResponse {
+  readonly mode: "sealed" | "sovereign" | "lab"
+  readonly endpoints: readonly {
+    readonly id: string
+    readonly location: "local" | "remote"
+    readonly model: string
+    readonly host: string
+    readonly ceiling: "C0" | "C1" | "C2" | "C3"
+    readonly tasks: readonly string[]
+  }[]
+  readonly structuredOutput: "off" | "json_object" | "json_schema"
+  readonly plannerDisclosure: "aliases" | "values"
+}
+```
+
+## ChatOps
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `POST /api/chat/link-codes` | `chat.link` | Create a one-time code for the acting principal |
+| `GET /api/chat/links` | `chat.link` | The acting principal's own links |
+| `DELETE /api/chat/links/:linkId` | `chat.link` | Revoke one of the principal's links |
+| `GET /api/chat/status` | `soc.manage` | Channels configured, outbox depth, last poll time |
+
+`POST /api/chat/link-codes` takes an empty body. The code is returned once and
+is valid for ten minutes.
+
+```ts
+export interface LinkCodeResponse {
+  readonly code: string
+  readonly expiresAt: string
+  readonly channels: readonly string[]
+}
+export interface ChatLinkResponse {
+  readonly linkId: string
+  readonly channel: string
+  readonly createdAt: string
+  readonly expiresAt: string
+}
+export interface ChatStatusResponse {
+  readonly channels: readonly { readonly channel: string; readonly lastPollAt?: string; readonly lastError?: string }[]
+  readonly outbox: { readonly queued: number; readonly failed: number }
+}
+```
+
+## Intelligence
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/intel/sources` | `intel.read` | Collectors and their last run |
+| `POST /api/intel/sources/:sourceId/run` | `intel.manage` | Run one collector now; `202` |
+| `GET /api/intel/vulnerabilities?q=&kev=1&minEpss=&limit=` | `intel.read` | Search vulnerabilities |
+| `GET /api/intel/vulnerabilities/:vulnId` | `intel.read` | One vulnerability with affected ranges and paths |
+
+```ts
+export interface IntelSourceResponse {
+  readonly sourceId: string
+  readonly kind: string
+  readonly lastRunAt?: string
+  readonly lastStatus?: "ok" | "error"
+  readonly lastError?: string
+  readonly itemsTotal: number
+}
+export interface VulnerabilitySummary {
+  readonly vulnId: string
+  readonly summary: string
+  readonly publishedAt?: string
+  readonly cvssScore?: number
+  readonly kev: boolean
+  readonly epss?: number
+  readonly exploitPublic: boolean
+  readonly openFindings: number
+}
+export interface VulnerabilityDetail extends VulnerabilitySummary {
+  readonly aliases: readonly string[]
+  readonly cvssVector?: string
+  readonly cwe?: string
+  readonly kevAddedAt?: string
+  readonly affected: readonly {
+    readonly sourceId: string
+    readonly ecosystem?: string
+    readonly package?: string
+    readonly vendor?: string
+    readonly product?: string
+    readonly versions: readonly string[]
+    readonly ranges: readonly { readonly type: string; readonly introduced?: string; readonly fixed?: string; readonly lastAffected?: string }[]
+  }[]
+  readonly paths: readonly { readonly method?: string; readonly pathPattern: string; readonly sourceId: string }[]
+  readonly sources: Readonly<Record<string, { readonly source: string; readonly at: string }>>
+}
+```
+
+## Assets
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/assets?q=&limit=` | `intel.read` | List assets |
+| `GET /api/assets/:assetId` | `intel.read` | One asset with components and exposures |
+| `POST /api/assets/import` | `asset.manage` | Import components for one asset |
+| `POST /api/assets/:assetId` | `asset.manage` | Set owner, criticality, internet-facing |
+| `POST /api/assets/discover` | `asset.manage` | Record sites and requested paths from web logs |
+
+`POST /api/assets/import` body:
+
+```json
+{
+  "assetName": "shop-frontend",
+  "kind": "application",
+  "format": "cyclonedx",
+  "content": "{ \"bomFormat\": \"CycloneDX\", \"components\": [] }"
+}
+```
+
+`format` is `cyclonedx` (a CycloneDX JSON document as a string) or `csv` (header
+`name,version,ecosystem,vendor,product`). The response is
+`{ assetId, componentsAdded, componentsUnchanged, componentsRemoved, findingsCreated }`.
+An import replaces the asset's components from that format: a component absent
+from the new document is removed.
+
+`POST /api/assets/discover` body:
+`{ index, sourcetype, siteField, pathField, lookbackDays }`, with
+`lookbackDays` from 1 to 7. It runs one guarded aggregate search and answers
+`{ sites, exposures, skipped, truncated, spl }`. A search the guard refuses, or
+an evidence plane that does not answer, is `409` with the reason.
+
+```ts
+export interface AssetSummary {
+  readonly assetId: string
+  readonly name: string
+  readonly kind: "host" | "application" | "image" | "service" | "other"
+  readonly owner?: string
+  readonly criticality: "low" | "medium" | "high" | "critical"
+  readonly internetFacing: boolean
+  readonly components: number
+  readonly openFindings: number
+  readonly lastSeenAt: string
+}
+export interface AssetDetail extends AssetSummary {
+  readonly componentList: readonly {
+    readonly componentId: number
+    readonly name: string
+    readonly version: string
+    readonly ecosystem?: string
+    readonly purl?: string
+    readonly source: string
+    readonly confidence: number
+    readonly observedAt: string
+  }[]
+  readonly exposures: readonly { readonly site: string; readonly path: string; readonly requests: number; readonly observedAt: string }[]
+}
+```
+
+## Findings, leaks, watchlist
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/findings?status=&priority=&assetId=&vulnId=&limit=` | `intel.read` | Exposure findings |
+| `GET /api/findings/:findingId` | `intel.read` | One finding with its vulnerability and asset |
+| `POST /api/findings/:findingId/decision` | `finding.triage` | Set the status |
+| `POST /api/findings/:findingId/hunt` | `hunt.start` | Start the exploitation hunt; `202` with `{ runId }`; `409` when the finding is not open or a hunt for it is running |
+| `GET /api/leaks?status=&limit=` | `intel.read` | Leak findings |
+| `POST /api/leaks/:findingId/decision` | `finding.triage` | Set the status |
+| `GET /api/watchlist` | `intel.read` | Watchlist entries |
+| `POST /api/watchlist` | `intel.manage` | Add `{ kind, value }` |
+| `DELETE /api/watchlist/:entryId` | `intel.manage` | Remove an entry |
+
+`POST /api/findings/:findingId/decision` body:
+
+```json
+{
+  "expectedRevision": 1,
+  "status": "risk_accepted",
+  "comment": "Compensating control: path blocked at the WAF.",
+  "reviewAt": "2027-03-01T00:00:00.000Z"
+}
+```
+
+`status` is one of `affected`, `not_affected`, `fixed`, `risk_accepted`.
+`reviewAt` is required for `risk_accepted`. `comment` is required.
+
+```ts
+export interface FindingSummary {
+  readonly findingId: string
+  readonly vulnId: string
+  readonly assetId: string
+  readonly assetName: string
+  readonly strategy: "purl" | "os-package" | "cpe" | "path"
+  readonly status: "under_investigation" | "affected" | "not_affected" | "fixed" | "risk_accepted"
+  readonly priority: "act-now" | "prioritise" | "plan" | "track"
+  readonly confidence: number
+  readonly dueAt?: string
+  readonly revision: number
+  readonly updatedAt: string
+}
+export interface FindingDetail extends FindingSummary {
+  readonly reasons: readonly string[]
+  readonly component?: { readonly name: string; readonly version: string }
+  readonly vulnerability: VulnerabilitySummary
+  readonly huntRunId?: string
+  readonly reviewAt?: string
+  readonly decidedBy?: string
+}
+export interface LeakFindingResponse {
+  readonly findingId: string
+  readonly kind: "credential" | "stealer-log" | "secret" | "leak-site" | "lookalike-domain"
+  readonly subjectHint: string
+  readonly sourceId: string
+  readonly eventName: string
+  readonly leakedAt?: string
+  readonly status: "open" | "triaged" | "resolved" | "false_positive" | "risk_accepted"
+  readonly priority: "act-now" | "prioritise" | "plan" | "track"
+  readonly revision: number
+}
+```
+
+## Cases
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/cases?state=&alertClass=&limit=` | `case.read` | The case queue, highest risk first |
+| `GET /api/cases/:caseId` | `case.read` | One case with alerts, scorecard and triage trace |
+| `POST /api/cases/:caseId/disposition` | `case.dispose` | Record the analyst's decision |
+| `POST /api/cases/:caseId/escalate` | `case.escalate` | Move the case to Tier 2 |
+| `GET /api/alert-classes` | `case.read` | Agreement numbers and autonomy level per class |
+| `POST /api/alert-classes/:alertClass/autonomy` | `soc.manage` | Set the autonomy level |
+
+`POST /api/cases/:caseId/disposition` body:
+
+```json
+{
+  "expectedRevision": 3,
+  "label": "benign-expected",
+  "rationale": "Scheduled vulnerability scan from the approved scanner.",
+  "remember": true
+}
+```
+
+`remember: true` writes the case fingerprint to case memory and requires
+`soc.manage`.
+
+```ts
+export interface CaseSummary {
+  readonly caseId: string
+  readonly state: string
+  readonly alertClass: string
+  readonly primaryEntity: string
+  readonly riskScore: number
+  readonly alerts: number
+  readonly proposedDisposition?: string
+  readonly autonomyLevel: 0 | 1 | 2
+  readonly revision: number
+  readonly openedAt: string
+}
+export interface CaseDetail extends CaseSummary {
+  readonly alertList: readonly { readonly alertId: string; readonly ruleName: string; readonly firedAt: string; readonly severity: string }[]
+  readonly scorecard?: { readonly score: number; readonly features: readonly { readonly name: string; readonly value: number; readonly weight: number; readonly note: string }[] }
+  readonly triageRunId?: string
+  readonly dispositions: readonly { readonly label: string; readonly decidedBy: string; readonly decidedAt: string; readonly rationale: string }[]
+}
+export interface AlertClassResponse {
+  readonly alertClass: string
+  readonly autonomyLevel: 0 | 1 | 2
+  readonly casesTotal: number
+  readonly casesAgreed: number
+  readonly agreement: number
+  readonly missedHigh: number
+  readonly eligibleLevel: 0 | 1 | 2
+}
+```
+
+## Response
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/response/actions` | `case.read` | The action catalog |
+| `GET /api/response/requests?state=&limit=` | `case.read` | Response requests |
+| `POST /api/response/requests` | `response.propose` | Propose an action for a case |
+| `POST /api/response/requests/:requestId/approve` | `response.approve` | Approve; executes when enough approvals exist |
+| `POST /api/response/requests/:requestId/deny` | `response.approve` | Deny |
+
+`POST /api/response/requests` body: `{ caseId, actionId, params, comment }`.
+`POST …/approve` body: `{ expectedRevision, digest, comment }`. The `digest`
+must equal the request's digest, so an approval is bound to the exact action
+and parameters the approver saw. The requester cannot approve their own
+request. A `high` risk action needs two different approvers.
+
+```ts
+export interface ResponseActionDefinition {
+  readonly actionId: string
+  readonly title: string
+  readonly risk: "low" | "medium" | "high"
+  readonly reversible: boolean
+  readonly params: readonly { readonly name: string; readonly kind: "host" | "user" | "address" | "domain" | "hash" | "text"; readonly required: boolean }[]
+  readonly approvalsRequired: 1 | 2
+}
+export interface ResponseRequestResponse {
+  readonly requestId: string
+  readonly caseId?: string
+  readonly actionId: string
+  readonly risk: "low" | "medium" | "high"
+  readonly state: "proposed" | "approved" | "denied" | "executing" | "done" | "failed"
+  readonly digest: string
+  readonly requestedBy: string
+  readonly approvals: readonly { readonly by: string; readonly at: string; readonly comment: string }[]
+  readonly revision: number
+}
+```

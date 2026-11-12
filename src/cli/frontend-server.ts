@@ -57,13 +57,23 @@ import { runBaseline } from "./baseline-run.ts"
 import { runDataAll, runDataCollect } from "./data-collect.ts"
 import { redactSecrets } from "../util/redact.ts"
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version
+import { capMode, parseApprovalMode, parseMaxApprovalMode } from "../threat-hunting/runtime/approval-mode.ts"
+import { buildHuntGraph, versionOf, type HuntGraph } from "../threat-hunting/runtime/hunt-graph.ts"
+import { HUNT_EXPORT_FORMATS, exportHunt, isHuntExportFormat } from "../export/hunt-export.ts"
+import { HuntGraphIndex, indexedRun } from "../threat-hunting/runtime/hunt-graph-index.ts"
+import { openStore, type Store } from "../storage/database.ts"
+import { parseDatabaseUrl } from "../storage/postgres.ts"
 import { HuntJobService } from "../threat-hunting/runtime/job-service.ts"
 import { StaleRunRevisionError } from "../threat-hunting/runtime/run-store.ts"
+import { summaryFromTrace, summaryOf } from "../threat-hunting/runtime/run-summary.ts"
+import { FINDING_DECISIONS, type FindingDecision } from "../threat-hunting/runtime/types.ts"
 import type { ThreatHuntActionBoundary } from "../threat-hunting/runtime/action-executor.ts"
-import type {
-  HuntApprovalDecision,
-  HuntApprovalStatus,
-  HuntRunRecord,
+import {
+  TERMINAL_HUNT_RUN_STATES,
+  type HuntApprovalDecision,
+  type HuntApprovalMode,
+  type HuntApprovalStatus,
+  type HuntRunRecord,
 } from "../threat-hunting/runtime/types.ts"
 import type { ThreatInput } from "../threat-hunting/types/threat.ts"
 import { executionFromOutcome, HuntProgram } from "../threat-hunting/program/hunt-program.ts"
@@ -94,6 +104,8 @@ export interface RunningFrontendServer {
   readonly server: Server
   readonly url: string
   readonly token: string
+  /** `ready`, `off` when no database is configured, or why the database could not be used at start. */
+  readonly crossHunt: string
   close(): Promise<void>
 }
 
@@ -151,11 +163,22 @@ export async function startFrontendServer(
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "")
+  // A value that is not a mode stops the server: a typo must not mean "auto".
+  const maxApprovalMode = parseMaxApprovalMode(env["SPLUNKTH_MAX_APPROVAL_MODE"])
+  const modeRefusal = (mode: HuntApprovalMode): string | undefined =>
+    capMode(mode, maxApprovalMode) === mode
+      ? undefined
+      : `approval mode ${mode} is not allowed here: this deployment allows at most ${maxApprovalMode} (SPLUNKTH_MAX_APPROVAL_MODE)`
+  const databaseUrl = (env["SPLUNKTH_DATABASE_URL"] ?? "").trim()
+  // A URL that cannot be read stops the server: a typo must not mean "no database".
+  if (databaseUrl !== "") parseDatabaseUrl(databaseUrl)
+  let graphStore: Promise<Store> | undefined
   const huntJobs = new HuntJobService({
     rootDirectory: stateRoot,
     workingDirectory: options.projectRoot,
     planIndexes,
     now: clock,
+    maxApprovalMode,
     runner: async ({ run, signal, actionExecutor, write }) => {
       const proposalName = `${safeId(run.threat.id)}.json`
       const reservation = reserveProposalPath(proposalsDir, proposalName)
@@ -166,14 +189,14 @@ export async function startFrontendServer(
           return await runHunt({
             threatPath,
             proposalPath: reservation.path,
-            providerId: "deepseek",
+            providerId: providerOf(run.planner, env) ?? defaultProvider(env),
             env,
             ...(run.noExclusionsJustification === undefined
               ? {}
               : { noExclusionsJustification: run.noExclusionsJustification }),
-            write: (line) => {
+            write: (line, data) => {
               lines.push(line)
-              write(line)
+              write(line, data)
             },
             dependencies: huntDependencies(
               dependencies,
@@ -307,9 +330,9 @@ export async function startFrontendServer(
         sendJson(res, 400, { ok: false, error: "`threat` must be { id, kind, title, text }" })
         return
       }
-      const providerId = providerOf(body["providerId"])
+      const providerId = providerOf(body["providerId"], env)
       if (providerId === undefined) {
-        sendJson(res, 400, { ok: false, error: "`providerId` must be deepseek" })
+        sendJson(res, 400, { ok: false, error: "`providerId` must be deepseek or openai-compatible" })
         return
       }
       const lines = linesCollector()
@@ -475,9 +498,9 @@ export async function startFrontendServer(
         sendJson(res, 400, { ok: false, error: "`threat` must be { id, kind, title, text }" })
         return
       }
-      const providerId = providerOf(body["providerId"])
+      const providerId = providerOf(body["providerId"], env)
       if (providerId === undefined) {
-        sendJson(res, 400, { ok: false, error: "`providerId` must be deepseek" })
+        sendJson(res, 400, { ok: false, error: "`providerId` must be deepseek or openai-compatible" })
         return
       }
       const justification =
@@ -485,6 +508,16 @@ export async function startFrontendServer(
         body["noExclusionsJustification"].trim() !== ""
           ? body["noExclusionsJustification"].trim()
           : undefined
+      const approvalMode = body["approvalMode"] === undefined ? undefined : parseApprovalMode(body["approvalMode"])
+      if (body["approvalMode"] !== undefined && approvalMode === undefined) {
+        sendJson(res, 400, { ok: false, error: "`approvalMode` must be manual, plan or auto" })
+        return
+      }
+      const submitRefusal = approvalMode === undefined ? undefined : modeRefusal(approvalMode)
+      if (submitRefusal !== undefined) {
+        sendJson(res, 403, { ok: false, error: submitRefusal })
+        return
+      }
       const run = huntJobs.submit({
         threat,
         startedBy:
@@ -493,6 +526,7 @@ export async function startFrontendServer(
             : "local-soc",
         planner: providerId,
         ...(justification === undefined ? {} : { noExclusionsJustification: justification }),
+        ...(approvalMode === undefined ? {} : { approvalMode }),
       })
       sendJson(res, 202, {
         ok: true,
@@ -502,7 +536,11 @@ export async function startFrontendServer(
     }
 
     if (method === "GET" && path === "/api/hunts") {
-      sendJson(res, 200, { ok: true, data: huntJobs.runs.list().map((run) => publicRun(run, false)) })
+      sendJson(res, 200, {
+        ok: true,
+        data: huntJobs.runs.list().map((run) => publicRun(run, false)),
+        maxApprovalMode,
+      })
       return
     }
 
@@ -555,6 +593,180 @@ export async function startFrontendServer(
           text: requiredString(body["text"], "text"),
         })
         sendJson(res, 200, { ok: true, data: publicRun(run) })
+      } catch (error) {
+        if (error instanceof StaleRunRevisionError) {
+          sendJson(res, 409, { ok: false, error: error.message, currentRevision: error.actual })
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    const huntMode = /^\/api\/hunts\/([^/]+)\/mode$/.exec(path)
+    if (method === "POST" && huntMode !== null) {
+      const body = await readJson(req)
+      const mode = parseApprovalMode(body["mode"])
+      if (mode === undefined) {
+        sendJson(res, 400, { ok: false, error: "`mode` must be manual, plan or auto" })
+        return
+      }
+      const refusal = modeRefusal(mode)
+      if (refusal !== undefined) {
+        sendJson(res, 403, { ok: false, error: refusal })
+        return
+      }
+      const operatorId = requiredString(body["operatorId"], "operatorId")
+      const runId = decodeURIComponent(huntMode[1] ?? "")
+      const current = huntJobs.runs.get(runId)
+      if (current === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      if (TERMINAL_HUNT_RUN_STATES.has(current.state)) {
+        sendJson(res, 409, {
+          ok: false,
+          error: `the hunt is finished (${current.state}); its approval mode can no longer change`,
+        })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        data: publicRun(huntJobs.setApprovalMode({ runId, mode, operatorId })),
+      })
+      return
+    }
+
+    if (method === "GET" && path === "/api/graph") {
+      const index = await crossHuntIndex(res)
+      if (index === undefined) return
+      const graph = await index.overview()
+      sendJson(res, 200, {
+        ok: true,
+        data:
+          url.searchParams.get("version") === graph.version
+            ? { runId: graph.runId, version: graph.version, unchanged: true }
+            : graph,
+      })
+      return
+    }
+
+    const huntRelated = /^\/api\/hunts\/([^/]+)\/graph\/related$/.exec(path)
+    if (method === "GET" && huntRelated !== null) {
+      const runId = decodeURIComponent(huntRelated[1] ?? "")
+      if (huntJobs.runs.get(runId) === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      const index = await crossHuntIndex(res)
+      if (index === undefined) return
+      sendJson(res, 200, { ok: true, data: await index.related(runId) })
+      return
+    }
+
+    const huntGraph = /^\/api\/hunts\/([^/]+)\/graph$/.exec(path)
+    if (method === "GET" && huntGraph !== null) {
+      const runId = decodeURIComponent(huntGraph[1] ?? "")
+      const run = huntJobs.runs.get(runId)
+      if (run === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      const events = huntJobs.events.list(runId)
+      const version = versionOf(run, events)
+      // A poller that already holds this version gets a few bytes back, and the
+      // graph is not rebuilt.
+      if (url.searchParams.get("version") === version) {
+        sendJson(res, 200, { ok: true, data: { runId, version, unchanged: true } })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        data: buildHuntGraph(run, events, huntJobs.approvals.forRun(runId)),
+      })
+      return
+    }
+
+    const huntExport = /^\/api\/hunts\/([^/]+)\/export$/.exec(path)
+    if (method === "GET" && huntExport !== null) {
+      const runId = decodeURIComponent(huntExport[1] ?? "")
+      const format = url.searchParams.get("format") ?? ""
+      if (!isHuntExportFormat(format)) {
+        sendJson(res, 400, { ok: false, error: `\`format\` must be one of: ${HUNT_EXPORT_FORMATS.join(", ")}` })
+        return
+      }
+      const run = huntJobs.runs.get(runId)
+      if (run === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      const events = huntJobs.events.list(runId)
+      const file = exportHunt(
+        { run, events, graph: buildHuntGraph(run, events, huntJobs.approvals.forRun(runId)), exportedAt: clock().toISOString() },
+        format,
+      )
+      res.writeHead(200, {
+        "Content-Type": file.contentType,
+        "Content-Disposition": `attachment; filename="${file.filename}"`,
+        "Cache-Control": "no-store",
+        "Content-Length": file.body.length,
+      })
+      res.end(file.body)
+      return
+    }
+
+    const huntFinding = /^\/api\/hunts\/([^/]+)\/finding$/.exec(path)
+    if (method === "POST" && huntFinding !== null) {
+      const body = await readJson(req)
+      const runId = decodeURIComponent(huntFinding[1] ?? "")
+      const expectedRevision = requiredNumber(body["expectedRevision"], "expectedRevision")
+      const reviewerId = requiredString(body["reviewerId"], "reviewerId")
+      const decision = body["decision"]
+      if (typeof decision !== "string" || !(FINDING_DECISIONS as readonly string[]).includes(decision)) {
+        throw new RequestBodyError(`\`decision\` must be one of: ${FINDING_DECISIONS.join(", ")}`)
+      }
+      const note = body["note"]
+      if (note !== undefined && typeof note !== "string") throw new RequestBodyError("`note` must be a string")
+      const run = huntJobs.runs.get(runId)
+      if (run === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      // Decided once. The recorded answer is returned so a second reviewer sees whose it is.
+      if (run.findingDecision !== undefined) {
+        sendJson(res, 409, {
+          ok: false,
+          error: "the finding has already been decided",
+          decision: {
+            findingDecision: run.findingDecision,
+            findingDecidedBy: run.findingDecidedBy ?? "",
+            findingDecidedAt: run.findingDecidedAt ?? "",
+            ...(run.findingNote === undefined ? {} : { findingNote: run.findingNote }),
+          },
+        })
+        return
+      }
+      if (run.revision !== expectedRevision) {
+        sendJson(res, 409, { ok: false, error: "stale hunt run revision", currentRevision: run.revision })
+        return
+      }
+      if (run.completedAt === undefined) {
+        sendJson(res, 409, { ok: false, error: "the hunt has not finished" })
+        return
+      }
+      if (summaryOf(huntJobs.events.list(runId))?.finding === undefined) {
+        sendJson(res, 409, { ok: false, error: "the hunt proposed no finding" })
+        return
+      }
+      try {
+        const recorded = huntJobs.recordFindingDecision({
+          runId,
+          expectedRevision,
+          reviewerId,
+          decision: decision as FindingDecision,
+          ...(note === undefined ? {} : { note }),
+        })
+        sendJson(res, 200, { ok: true, data: publicRun(recorded) })
       } catch (error) {
         if (error instanceof StaleRunRevisionError) {
           sendJson(res, 409, { ok: false, error: error.message, currentRevision: error.actual })
@@ -663,10 +875,14 @@ export async function startFrontendServer(
         sendJson(res, 404, { ok: false, error: "no such hunt run" })
         return
       }
+      // A run from before summaries existed gets one read back from its trace.
+      const summary = summaryOf(huntJobs.events.list(runId)) ?? summaryFromTrace(artifact.lines ?? [])
       sendJson(res, 200, {
         ok: true,
         data: {
           ...publicRun(artifact),
+          // What the hunt did and found; absent only while a run has no verdict.
+          ...(summary === undefined ? {} : { summary: summary as unknown as Json }),
           executionReceipts:
             huntJobs.checkpoints.get(runId)?.executionReceipts ?? [],
           pendingApproval:
@@ -693,16 +909,65 @@ export async function startFrontendServer(
   const port = typeof address === "object" && address !== null ? address.port : (options.port ?? DEFAULT_PORT)
   const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
   huntJobs.recover()
+  const crossHunt =
+    databaseUrl === ""
+      ? "off"
+      : await syncedGraphIndex().then(
+          () => "ready",
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        )
   return {
     server,
     token,
     url: `http://${urlHost}:${port}/`,
+    crossHunt,
     close: async () => {
       await new Promise<void>((resolveClose, rejectClose) => {
         server.close((error) => (error === undefined ? resolveClose() : rejectClose(error)))
       })
       await huntJobs.close()
+      await (await graphStore?.catch(() => undefined))?.close()
     },
+  }
+
+  function graphOf(runId: string): HuntGraph | undefined {
+    const run = huntJobs.runs.get(runId)
+    return run === undefined
+      ? undefined
+      : buildHuntGraph(run, huntJobs.events.list(runId), huntJobs.approvals.forRun(runId))
+  }
+
+  /**
+   * The cross-hunt index, in line with the runs on disk. The database is opened
+   * on first use and again after a failure, so one that is down never stops a
+   * hunt and is picked up when it returns.
+   */
+  // shortcut: every sync lists every run record from disk; fine for hundreds of
+  // hunts on a click, upgrade to indexing on run transitions when it is polled.
+  async function syncedGraphIndex(): Promise<HuntGraphIndex> {
+    if (databaseUrl === "") throw new Error("no database is configured: set SPLUNKTH_DATABASE_URL")
+    const opening = (graphStore ??= openStore(databaseUrl))
+    try {
+      const index = new HuntGraphIndex(await opening)
+      await index.sync(huntJobs.runs.list(Number.MAX_SAFE_INTEGER).map(indexedRun), graphOf)
+      return index
+    } catch (error) {
+      if (graphStore === opening && (await opening.then(() => false, () => true))) graphStore = undefined
+      throw error
+    }
+  }
+
+  /** Answers 503 itself and returns nothing when the cross-hunt index cannot be used. */
+  async function crossHuntIndex(res: ServerResponse): Promise<HuntGraphIndex | undefined> {
+    try {
+      return await syncedGraphIndex()
+    } catch (error) {
+      sendJson(res, 503, {
+        ok: false,
+        error: `the cross-hunt graph is unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      })
+      return undefined
+    }
   }
 
   async function serializeProgramMutation<T>(run: () => Promise<T>): Promise<T> {
@@ -819,6 +1084,7 @@ function publicRun(run: HuntRunRecord, includeLines = true): Json {
   const { programExecution, lines, ...summary } = run
   return {
     ...summary,
+    approvalMode: run.approvalMode ?? "manual",
     ...(includeLines && lines !== undefined ? { lines } : {}),
     programEligible: programExecution !== undefined,
   }
@@ -835,9 +1101,20 @@ function parseThreat(value: unknown): ThreatInput | undefined {
   }
 }
 
-function providerOf(value: unknown): "deepseek" | undefined {
-  if (value === undefined) return "deepseek"
-  return value === "deepseek" ? value : undefined
+type ProviderId = "deepseek" | "openai-compatible"
+
+/** A deployment that configured `MODEL_*` means that server unless a request says otherwise. */
+function defaultProvider(env: Readonly<Record<string, string | undefined>>): ProviderId {
+  const set = (name: string): boolean => (env[name] ?? "").trim() !== ""
+  return set("MODEL_BASE_URL") || set("MODEL_API_KEY") ? "openai-compatible" : "deepseek"
+}
+
+function providerOf(
+  value: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): ProviderId | undefined {
+  if (value === undefined) return defaultProvider(env)
+  return value === "deepseek" || value === "openai-compatible" ? value : undefined
 }
 
 function requiredString(value: unknown, field: string): string {

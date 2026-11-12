@@ -106,6 +106,13 @@ flowchart TD
 | Entity standing | `analysis/result-reducer.ts` | `ratioToMedian`, `shareOfTotal`, `distinctValues`, `isLargest` per entity |
 | Drill-down | `candidateEntityIds` on an aggregate | One entity profiled by another dimension |
 | History sweep | `windowEndOffsetSeconds` | Slices older than the newest 7 days |
+| Time profile | `autonomy/hunt-controller.ts`, shape `timeline` | `evidence.activityPeaks`: the days far above the median day, and the offset that reaches each |
+| Estate sources | `planning/telemetry-mapper.ts` (`estateSources`) | Every live sourcetype and its populated fields, under their own names |
+| Value pivot | `QueryIntent.terms`, `RUN_EVIDENCE_SEARCH.concepts` | An entity's value followed into a source whose fields are named differently |
+| Linkage | `analysis/observations.ts`, controller | A value found in a second source is a measured link; stage claims rest on it |
+| Finding | `CONCLUDE_HUNT.entityId`, `measurementIds`; `autonomy/hunt-summary.ts` | A conclusion names one entity and cites searches; code reads the numbers; a person decides on a proposal |
+| Summary | `autonomy/hunt-summary.ts`, trace line `summary` | Searches, events, sources, period, peaks, measurements, entities, evidence, open questions |
+| Source scope | `planning/threat-interpreter.ts`, `analysis/observations.ts` | An address on the wrong side of the brief's "external"/"internal" does not carry the hypothesis |
 | Window facts | planner state `environment` | `searchWindowMaxSeconds`, `estateSpanSeconds` |
 | Verdict reason | planner state `evidence` | Why the analyzer said what it said |
 

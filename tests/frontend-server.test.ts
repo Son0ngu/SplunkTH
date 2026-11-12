@@ -15,11 +15,15 @@ import { join, resolve } from "node:path"
 
 import { startFrontendServer, type RunningFrontendServer } from "../src/cli/frontend-server.ts"
 import { FakeHuntPlanner, canonicalHuntScript } from "./support/scripted-planner.ts"
+import type { HuntPlanner } from "../src/threat-hunting/autonomy/planner.ts"
 import { HypothesisBuilder } from "../src/threat-hunting/planning/hypothesis-builder.ts"
 import { ThreatInterpreter } from "../src/threat-hunting/planning/threat-interpreter.ts"
 import { FakeKnowledgeProvider } from "./support/fake-knowledge-provider.ts"
 import type { KnowledgeProvider } from "../src/threat-hunting/knowledge/knowledge-provider.ts"
 import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
+import { NEEDS_DATABASE, withTestSchema } from "./support/test-database.ts"
+import { unzip } from "./support/unzip.ts"
+import { appendSummary, summaryWithFinding } from "./support/hunt-summary-fixture.ts"
 import type { ThreatInput } from "../src/threat-hunting/types/threat.ts"
 
 const TOKEN = "test-token-0123456789abcdef"
@@ -58,28 +62,49 @@ function knowledgeWithoutDetections(): KnowledgeProvider {
   }
 }
 
-async function withServer<T>(run: (server: RunningFrontendServer) => Promise<T>): Promise<T> {
+/** A fresh script for each hunt, so two hunts on one server both investigate. */
+function plannerPerHunt(): HuntPlanner {
+  let current = planner()
+  return {
+    plannerId: current.plannerId,
+    nextAction(state, signal) {
+      if (state.recentActions.length === 0) current = planner()
+      return current.nextAction(state, signal)
+    },
+  }
+}
+
+async function withServer<T>(
+  run: (server: RunningFrontendServer, stateRoot: string) => Promise<T>,
+  huntPlanner: HuntPlanner = planner(),
+  env: Readonly<Record<string, string>> = {},
+): Promise<T> {
   const directory = mkdtempSync(join(tmpdir(), "splunkth-ui-test-"))
   const server = await startFrontendServer({
     projectRoot: resolve("."),
     port: 0,
     token: TOKEN,
-    env: {},
+    env,
     proposalsDir: join(directory, "proposals"),
     programStore: join(directory, "program.json"),
     clock: NOW,
     dependencies: {
       splunk: new FakeSplunkProvider(),
       knowledge: knowledgeWithoutDetections(),
-      planner: planner(),
+      planner: huntPlanner,
       now: NOW,
     },
   })
   try {
-    return await run(server)
+    return await run(server, directory)
   } finally {
     await server.close()
   }
+}
+
+/** A server whose cross-hunt index lives in a fresh schema of the test database. */
+function withDatabaseServer<T>(run: (server: RunningFrontendServer) => Promise<T>): Promise<T> {
+  return withTestSchema((url) => withServer(run, plannerPerHunt(), { SPLUNKTH_DATABASE_URL: url }))
 }
 
 async function call(
@@ -520,6 +545,534 @@ describe("frontend server — hunting program", () => {
   })
 })
 
+/** Waits for a hunt to settle WITHOUT deciding anything on its behalf. */
+async function waitWithoutDeciding(base: string, runId: string): Promise<Record<string, unknown>> {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    const response = await call(base, `/api/hunts/${encodeURIComponent(runId)}`)
+    assert.equal(response.status, 200)
+    const artifact = response.json.data as Record<string, unknown>
+    if (["completed", "failed", "cancelled", "denied", "awaiting-proposal-review"].includes(String(artifact.state))) {
+      return artifact
+    }
+    assert.equal(artifact.pendingApproval, undefined, `run ${runId} stopped for a decision in state ${String(artifact.state)}`)
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 10))
+  }
+  assert.fail(`hunt ${runId} did not settle`)
+}
+
+describe("frontend server — approval modes", () => {
+  const body = { threat: THREAT, providerId: "deepseek", noExclusionsJustification: HUMAN_REASON }
+
+  test("a deployment's ceiling refuses a higher mode and is told to the console", async () => {
+    await withServer(
+      async (server) => {
+        const refused = await call(server.url, "/api/hunts", { method: "POST", body: { ...body, approvalMode: "auto" } })
+        assert.equal(refused.status, 403, refused.text)
+        assert.match(String(refused.json.error), /allows at most plan \(SPLUNKTH_MAX_APPROVAL_MODE\)/)
+
+        const accepted = await call(server.url, "/api/hunts", { method: "POST", body: { ...body, approvalMode: "plan" } })
+        assert.equal(accepted.status, 202, accepted.text)
+        const runId = String((accepted.json.data as Record<string, unknown>).runId)
+        const switched = await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/mode`, {
+          method: "POST",
+          body: { mode: "auto", operatorId: "alice" },
+        })
+        assert.equal(switched.status, 403, switched.text)
+        assert.equal((await call(server.url, "/api/hunts")).json.maxApprovalMode, "plan")
+      },
+      planner(),
+      { SPLUNKTH_MAX_APPROVAL_MODE: "plan" },
+    )
+  })
+
+  test("a ceiling that is not a mode stops the server from starting", async () => {
+    await assert.rejects(
+      withServer(async () => undefined, planner(), { SPLUNKTH_MAX_APPROVAL_MODE: "yes" }),
+      /SPLUNKTH_MAX_APPROVAL_MODE must be manual, plan or auto/,
+    )
+  })
+
+  test("a hunt started without a mode is manual", async () => {
+    await withServer(async (server) => {
+      const accepted = await call(server.url, "/api/hunts", { method: "POST", body })
+      assert.equal(accepted.status, 202)
+      const run = accepted.json.data as Record<string, unknown>
+      assert.equal(run.approvalMode, "manual")
+      assert.equal(run.state, "awaiting-plan-approval")
+    })
+  })
+
+  test("a hunt started in auto mode finishes without a human decision, and every decision is on record", async () => {
+    await withServer(async (server) => {
+      const accepted = await call(server.url, "/api/hunts", { method: "POST", body: { ...body, approvalMode: "auto", operatorId: "alice" } })
+      assert.equal(accepted.status, 202, accepted.text)
+      const run = accepted.json.data as Record<string, unknown>
+      assert.equal(run.approvalMode, "auto")
+      assert.notEqual(run.state, "awaiting-plan-approval")
+      const settled = await waitWithoutDeciding(server.url, String(run.runId))
+      assert.ok(["completed", "awaiting-proposal-review"].includes(String(settled.state)), String(settled.status))
+      const approvals = await call(server.url, "/api/approvals")
+      const own = (approvals.json.data as Array<Record<string, unknown>>).filter((approval) => approval.runId === run.runId)
+      assert.ok(own.some((approval) => approval.kind === "hunt-plan"))
+      assert.ok(own.some((approval) => approval.kind === "evidence-search"), "the evidence search still left an approval record")
+      for (const approval of own) {
+        const decision = approval.decision as Record<string, unknown>
+        assert.equal(approval.status, "approved")
+        assert.equal(decision.automatic, true)
+        assert.equal(decision.operatorId, "auto:alice")
+      }
+    })
+  })
+
+  test("plan mode stops once, at the plan", async () => {
+    await withServer(async (server) => {
+      const accepted = await call(server.url, "/api/hunts", { method: "POST", body: { ...body, approvalMode: "plan" } })
+      const run = accepted.json.data as Record<string, unknown>
+      assert.equal(run.state, "awaiting-plan-approval")
+      const detail = await call(server.url, `/api/hunts/${encodeURIComponent(String(run.runId))}`)
+      const waiting = detail.json.data as Record<string, unknown>
+      const plan = waiting.pendingApproval as Record<string, unknown>
+      const decided = await call(server.url, `/api/approvals/${encodeURIComponent(String(plan.approvalId))}/decision`, {
+        method: "POST",
+        body: { expectedRevision: waiting.revision, decision: "allow-once", operatorId: "alice", comment: "Plan reviewed.", idempotencyKey: "plan-mode-plan" },
+      })
+      assert.equal(decided.status, 200, decided.text)
+      const settled = await waitWithoutDeciding(server.url, String(run.runId))
+      assert.ok(["completed", "awaiting-proposal-review"].includes(String(settled.state)))
+    })
+  })
+
+  test("refuses an unknown approval mode", async () => {
+    await withServer(async (server) => {
+      const refused = await call(server.url, "/api/hunts", { method: "POST", body: { ...body, approvalMode: "yolo" } })
+      assert.equal(refused.status, 400)
+      assert.match(String(refused.json.error), /approvalMode/)
+    })
+  })
+
+  test("switching a waiting hunt to auto releases it", async () => {
+    await withServer(async (server) => {
+      const accepted = await call(server.url, "/api/hunts", { method: "POST", body })
+      const run = accepted.json.data as Record<string, unknown>
+      assert.equal(run.state, "awaiting-plan-approval")
+      const changed = await call(server.url, `/api/hunts/${encodeURIComponent(String(run.runId))}/mode`, {
+        method: "POST",
+        body: { mode: "auto", operatorId: "soc-lead" },
+      })
+      assert.equal(changed.status, 200, changed.text)
+      assert.equal((changed.json.data as Record<string, unknown>).approvalMode, "auto")
+      const settled = await waitWithoutDeciding(server.url, String(run.runId))
+      assert.ok(["completed", "awaiting-proposal-review"].includes(String(settled.state)))
+      const events = await call(server.url, `/api/hunts/${encodeURIComponent(String(run.runId))}/events`)
+      const change = (events.json.data as Array<{ type: string; payload: Record<string, unknown> }>).find((event) => event.type === "approval-mode.changed")
+      assert.deepEqual(change?.payload, { from: "manual", to: "auto", operatorId: "soc-lead" })
+    })
+  })
+
+  test("refuses a mode change that is malformed, anonymous, for an unknown hunt, or for a finished one", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, body)
+      const path = `/api/hunts/${encodeURIComponent(String(artifact.runId))}/mode`
+      const unknownMode = await call(server.url, path, { method: "POST", body: { mode: "fast", operatorId: "alice" } })
+      assert.equal(unknownMode.status, 400)
+      assert.match(String(unknownMode.json.error), /mode/)
+      const anonymous = await call(server.url, path, { method: "POST", body: { mode: "auto" } })
+      assert.equal(anonymous.status, 400)
+      assert.match(String(anonymous.json.error), /operatorId/)
+      const missing = await call(server.url, "/api/hunts/no-such-run/mode", { method: "POST", body: { mode: "auto", operatorId: "alice" } })
+      assert.equal(missing.status, 404)
+      if (["completed", "failed", "cancelled", "denied"].includes(String(artifact.state))) {
+        const finished = await call(server.url, path, { method: "POST", body: { mode: "auto", operatorId: "alice" } })
+        assert.equal(finished.status, 409)
+      }
+    })
+  })
+})
+
+describe("frontend server — hunt graph", () => {
+  const body = { threat: THREAT, providerId: "deepseek", noExclusionsJustification: HUMAN_REASON }
+
+  test("serves the graph of a hunt: queries, the telemetry they searched, entities and findings", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, body)
+      const response = await call(server.url, `/api/hunts/${encodeURIComponent(String(artifact.runId))}/graph`)
+      assert.equal(response.status, 200, response.text)
+      const graph = response.json.data as {
+        runId: string
+        version: string
+        live: boolean
+        nodes: Array<{ id: string; kind: string; label: string; state: string; code?: string; facts: Array<{ name: string; value: string }> }>
+        edges: Array<{ from: string; to: string; kind: string }>
+      }
+      assert.equal(graph.runId, artifact.runId)
+      assert.equal(graph.live, false)
+      const kinds = new Set(graph.nodes.map((node) => node.kind))
+      for (const kind of ["run", "hypothesis", "query", "telemetry", "entity", "analysis"]) {
+        assert.ok(kinds.has(kind), `the graph has no ${kind} node; kinds: ${[...kinds].join(", ")}`)
+      }
+      const queries = graph.nodes.filter((node) => node.kind === "query")
+      for (const query of queries) {
+        assert.equal(typeof query.code, "string", `${query.label} carries its guarded SPL`)
+        assert.ok(graph.edges.some((edge) => edge.from === query.id && edge.kind === "searches"), `${query.label} is linked to telemetry`)
+      }
+      const aggregate = queries.find((query) => query.facts.some((fact) => fact.name === "Entities surfaced"))
+      assert.notEqual(aggregate, undefined, "an aggregate reports how many entities it surfaced")
+      assert.ok(graph.edges.some((edge) => edge.from === aggregate!.id && edge.kind === "surfaced"))
+      assert.ok(graph.edges.some((edge) => edge.kind === "drills"), "an evidence search is linked from the entity it drilled into")
+      for (const edge of graph.edges) {
+        assert.ok(graph.nodes.some((node) => node.id === edge.from) && graph.nodes.some((node) => node.id === edge.to))
+      }
+    })
+  })
+
+  test("answers unchanged when the caller already has this version", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, body)
+      const path = `/api/hunts/${encodeURIComponent(String(artifact.runId))}/graph`
+      const first = await call(server.url, path)
+      const version = String((first.json.data as Record<string, unknown>).version)
+      const again = await call(server.url, `${path}?version=${encodeURIComponent(version)}`)
+      assert.equal(again.status, 200)
+      assert.deepEqual(again.json.data, { runId: artifact.runId, version, unchanged: true })
+      const stale = await call(server.url, `${path}?version=0:0`)
+      assert.ok(Array.isArray((stale.json.data as Record<string, unknown>).nodes))
+    })
+  })
+
+  test("the graph of a hunt that has not started is its run node", async () => {
+    await withServer(async (server) => {
+      const accepted = await call(server.url, "/api/hunts", { method: "POST", body })
+      const run = accepted.json.data as Record<string, unknown>
+      const response = await call(server.url, `/api/hunts/${encodeURIComponent(String(run.runId))}/graph`)
+      const graph = response.json.data as { live: boolean; nodes: Array<{ id: string }> }
+      assert.equal(graph.live, true)
+      assert.deepEqual(graph.nodes.map((node) => node.id), ["run"])
+    })
+  })
+
+  test("is behind the token and answers 404 for an unknown hunt", async () => {
+    await withServer(async (server) => {
+      assert.equal((await call(server.url, "/api/hunts/no-such-run/graph")).status, 404)
+      assert.equal((await call(server.url, "/api/hunts/no-such-run/graph", { token: null })).status, 401)
+    })
+  })
+
+  test("relates two hunts through the telemetry and entities both met", { skip: NEEDS_DATABASE }, async () => {
+    await withDatabaseServer(async (server) => {
+      const first = String((await startHunt(server.url, body)).artifact.runId)
+      const second = String((await startHunt(server.url, body)).artifact.runId)
+      const response = await call(server.url, `/api/hunts/${encodeURIComponent(second)}/graph/related`)
+      assert.equal(response.status, 200, response.text)
+      const related = response.json.data as {
+        runId: string
+        nodes: Record<string, Array<{ runId: string; how: string }>>
+        runs: Array<{ runId: string; distance: number; shared: number }>
+      }
+      assert.equal(related.runId, second)
+      assert.deepEqual(related.runs.map((run) => [run.runId, run.distance]), [[first, 1]])
+      assert.ok((related.runs[0]?.shared ?? 0) >= 2, "the hunts share telemetry and at least one entity")
+      const kinds = new Set(Object.keys(related.nodes).map((id) => id.split(":")[0]))
+      assert.ok(kinds.has("tel") && kinds.has("ent"), [...kinds].join(", "))
+      for (const meetings of Object.values(related.nodes)) {
+        assert.deepEqual(meetings.map((meeting) => meeting.runId), [first])
+      }
+    })
+  })
+
+  test("serves all hunts as one graph, with the same unchanged answer", { skip: NEEDS_DATABASE }, async () => {
+    await withDatabaseServer(async (server) => {
+      assert.equal(server.crossHunt, "ready")
+      const first = String((await startHunt(server.url, body)).artifact.runId)
+      const second = String((await startHunt(server.url, body)).artifact.runId)
+      const response = await call(server.url, "/api/graph")
+      assert.equal(response.status, 200, response.text)
+      const graph = response.json.data as {
+        runId: string
+        version: string
+        nodes: Array<{ id: string; kind: string }>
+        edges: Array<{ from: string; to: string }>
+      }
+      assert.equal(graph.runId, "*")
+      assert.deepEqual(
+        graph.nodes.filter((node) => node.kind === "run").map((node) => node.id).sort(),
+        [`run:${first}`, `run:${second}`].sort(),
+      )
+      const shared = graph.nodes.filter((node) => node.kind !== "run")
+      assert.ok(shared.length > 0)
+      for (const node of shared) {
+        assert.equal(graph.edges.filter((edge) => edge.to === node.id).length, 2, `${node.id} is linked from both hunts`)
+      }
+      const again = await call(server.url, `/api/graph?version=${encodeURIComponent(graph.version)}`)
+      assert.deepEqual(again.json.data, { runId: "*", version: graph.version, unchanged: true })
+    })
+  })
+
+  test("answers 503 for the cross-hunt graph without a database, and hunts still run", async () => {
+    await withServer(async (server) => {
+      assert.equal(server.crossHunt, "off")
+      const runId = String((await startHunt(server.url, body)).artifact.runId)
+      assert.equal((await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/graph`)).status, 200)
+      for (const path of ["/api/graph", `/api/hunts/${encodeURIComponent(runId)}/graph/related`]) {
+        const response = await call(server.url, path)
+        assert.equal(response.status, 503, response.text)
+        assert.match(String(response.json.error), /cross-hunt graph is unavailable: no database is configured: set SPLUNKTH_DATABASE_URL/)
+      }
+    })
+  })
+
+  test("starts when the database cannot be reached, and says why without the password", async () => {
+    await withServer(
+      async (server) => {
+        assert.match(server.crossHunt, /database connection was lost/)
+        const response = await call(server.url, "/api/graph")
+        assert.equal(response.status, 503, response.text)
+        assert.ok(!response.text.includes("s3cret-pw") && !server.crossHunt.includes("s3cret-pw"))
+      },
+      planner(),
+      { SPLUNKTH_DATABASE_URL: "postgres://nobody:s3cret-pw@127.0.0.1:1/none" },
+    )
+  })
+
+  test("a database URL that cannot be read stops the server", async () => {
+    await assert.rejects(
+      withServer(async () => undefined, planner(), { SPLUNKTH_DATABASE_URL: "postgres://soc:pw@db.internal/x?sslmode=require" }),
+      /sslmode must be disable or verify-full/,
+    )
+  })
+
+  test("the cross-hunt routes are behind the token and answer 404 for an unknown hunt", async () => {
+    await withServer(async (server) => {
+      assert.equal((await call(server.url, "/api/hunts/no-such-run/graph/related")).status, 404)
+      assert.equal((await call(server.url, "/api/hunts/no-such-run/graph/related", { token: null })).status, 401)
+      assert.equal((await call(server.url, "/api/graph", { token: null })).status, 401)
+    })
+  })
+})
+
+describe("frontend server — hunt export", () => {
+  const body = { threat: THREAT, providerId: "deepseek", noExclusionsJustification: HUMAN_REASON }
+  const fetchExport = (base: string, runId: string, format: string, token: string | null = TOKEN): Promise<Response> =>
+    fetch(`${base.replace(/\/+$/, "")}/api/hunts/${encodeURIComponent(runId)}/export?format=${format}`, {
+      headers: token === null ? {} : { "X-SplunkTH-Token": token },
+    })
+
+  test("exports a hunt as a readable report, a structured record and a workbook", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+
+      const txt = await fetchExport(server.url, runId, "txt")
+      assert.equal(txt.status, 200)
+      assert.equal(txt.headers.get("content-type"), "text/plain; charset=utf-8")
+      assert.equal(txt.headers.get("content-disposition"), `attachment; filename="splunkth-hunt-${runId}.txt"`)
+      assert.equal(txt.headers.get("cache-control"), "no-store")
+      const report = await txt.text()
+      assert.match(report, /^SplunkTH hunt export\n\nSummary\n=======\nRun ID: /)
+      assert.ok(report.includes(`Threat ID: ${THREAT.id}`) && report.includes(`Brief: ${THREAT.text}`))
+      assert.match(report, /\nExported: 2026-09-01T00:00:00\.000Z\n/)
+      for (const section of ["Findings", "Queries", "Entities", "Trace"]) assert.ok(report.includes(`\n${section}\n${"=".repeat(section.length)}\n`))
+      assert.match(report, /\n {4}SPL: (search|\|) /, "every query carries its guarded SPL")
+
+      const json = await fetchExport(server.url, runId, "json")
+      assert.equal(json.status, 200)
+      assert.equal(json.headers.get("content-type"), "application/json; charset=utf-8")
+      assert.equal(json.headers.get("content-disposition"), `attachment; filename="splunkth-hunt-${runId}.json"`)
+      const record = (await json.json()) as {
+        format: string; version: number; exportedAt: string; entitiesLeftOut: number
+        run: Record<string, unknown>
+        trace: Array<{ sequence: number; at: string; type: string; line: string }>
+        queries: Array<Record<string, string>>; findings: Array<Record<string, string>>; entities: Array<Record<string, string>>
+      }
+      assert.equal(record.format, "splunkth-hunt-export")
+      assert.equal(record.version, 1)
+      assert.equal(record.run.runId, runId)
+      assert.deepEqual(record.run.threat, THREAT)
+      assert.equal(record.run.state, artifact.state)
+      assert.equal(record.run.status, artifact.status)
+      assert.equal(record.entitiesLeftOut, 0)
+      const events = await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/events`)
+      assert.equal(record.trace.length, (events.json.data as unknown[]).length)
+      assert.deepEqual(record.trace.map((line) => line.sequence), record.trace.map((_, index) => index + 1))
+      assert.ok(record.queries.length > 0 && record.findings.length > 0 && record.entities.length > 0)
+      for (const query of record.queries) {
+        assert.equal(typeof query.spl, "string")
+        assert.ok(query.Guard !== undefined && query.Status !== undefined && query.Window !== undefined, JSON.stringify(query))
+      }
+
+      const xlsx = await fetchExport(server.url, runId, "xlsx")
+      assert.equal(xlsx.status, 200)
+      assert.equal(xlsx.headers.get("content-type"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+      assert.equal(xlsx.headers.get("content-disposition"), `attachment; filename="splunkth-hunt-${runId}.xlsx"`)
+      const files = unzip(Buffer.from(await xlsx.arrayBuffer()))
+      const workbook = files.get("xl/workbook.xml") ?? ""
+      assert.deepEqual([...workbook.matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1]), ["Summary", "Trace", "Queries", "Findings", "Entities"])
+      const rowsOf = (sheet: number): number => (files.get(`xl/worksheets/sheet${sheet}.xml`)?.match(/<row /g) ?? []).length
+      assert.equal(rowsOf(2), record.trace.length + 1)
+      assert.equal(rowsOf(3), record.queries.length + 1)
+      assert.equal(rowsOf(4), record.findings.length + 1)
+      assert.equal(rowsOf(5), record.entities.length + 1)
+      assert.ok((files.get("xl/worksheets/sheet1.xml") ?? "").includes(runId))
+      assert.ok((files.get("xl/worksheets/sheet3.xml") ?? "").includes(">SPL<"))
+    })
+  })
+
+  test("the export is behind the token, refuses an unknown format and answers 404 for an unknown hunt", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+      assert.equal((await fetchExport(server.url, runId, "json", null)).status, 401)
+      assert.equal((await fetchExport(server.url, runId, "json", "wrong-token-0123456789abcdef")).status, 401)
+      const unknownFormat = await fetchExport(server.url, runId, "csv")
+      assert.equal(unknownFormat.status, 400)
+      assert.match(String(((await unknownFormat.json()) as { error: string }).error), /`format` must be one of: txt, json, xlsx/)
+      assert.equal((await fetchExport(server.url, runId, "")).status, 400)
+      assert.equal((await fetchExport(server.url, "no-such-run", "txt")).status, 404)
+    })
+  })
+})
+
+describe("frontend server — hunt summary and the proposed finding", () => {
+  const body = { threat: THREAT, providerId: "deepseek", noExclusionsJustification: HUMAN_REASON }
+  const AT = NOW().toISOString()
+  const decide = (base: string, runId: string, payload: Record<string, unknown>, token?: string | null) =>
+    call(base, `/api/hunts/${encodeURIComponent(runId)}/finding`, { method: "POST", body: payload, ...(token === undefined ? {} : { token }) })
+  const runOf = async (base: string, runId: string): Promise<Record<string, any>> =>
+    (await call(base, `/api/hunts/${encodeURIComponent(runId)}`)).json.data as Record<string, any>
+
+  test("a finished hunt exposes the summary it wrote: statistics, what was traced, what is open", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, body)
+      const run = await runOf(server.url, String(artifact.runId))
+      const summary = run.summary as Record<string, any>
+      assert.notEqual(summary, undefined, "the hunt wrote no summary")
+      assert.equal(typeof summary.verdict.status, "string")
+      assert.ok(String(run.status).startsWith(summary.verdict.status), `${run.status} / ${summary.verdict.status}`)
+      assert.ok(summary.statistics.plannerTurns > 0)
+      assert.equal(summary.statistics.searches.aggregate + summary.statistics.searches.evidence, summary.traced.searches.length)
+      assert.ok(Array.isArray(summary.traced.entities) && Array.isArray(summary.traced.evidence) && Array.isArray(summary.open))
+      // The list of runs stays light: the summary is on the run itself.
+      const listed = (await call(server.url, "/api/hunts")).json.data as Record<string, unknown>[]
+      assert.equal(listed[0]?.["summary"], undefined)
+    })
+  })
+
+  test("records the analyst's answer beside the proposal, once, without changing the verdict", async () => {
+    await withServer(async (server, stateRoot) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+
+      const none = await decide(server.url, runId, { expectedRevision: artifact.revision, reviewerId: "analyst-1", decision: "confirmed" })
+      assert.equal(none.status, 409)
+      assert.match(String(none.json.error), /proposed no finding/)
+
+      appendSummary(stateRoot, runId, summaryWithFinding(), AT)
+      const before = await runOf(server.url, runId)
+      assert.equal(before.summary.finding.entityId, "src_ip:203.0.113.7")
+      assert.equal(before.summary.finding.carriedByEvidence, false)
+      assert.equal(before.findingDecision, undefined)
+
+      const decided = await decide(server.url, runId, { expectedRevision: before.revision, reviewerId: " analyst-1 ", decision: "confirmed", note: "matches the login logs" })
+      assert.equal(decided.status, 200, decided.text)
+      const after = await runOf(server.url, runId)
+      assert.equal(after.findingDecision, "confirmed")
+      assert.equal(after.findingDecidedBy, "analyst-1")
+      assert.equal(after.findingDecidedAt, AT)
+      assert.equal(after.findingNote, "matches the login logs")
+      assert.equal(after.status, before.status)
+      assert.equal(after.state, before.state)
+      assert.equal(after.revision, before.revision + 1)
+
+      const events = (await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/events`)).json.data as Record<string, any>[]
+      const event = events.filter((entry) => entry.type === "finding.decided")
+      assert.equal(event.length, 1)
+      assert.deepEqual(event[0]?.payload, { reviewerId: "analyst-1", decision: "confirmed", entityId: "src_ip:203.0.113.7", note: "matches the login logs" })
+
+      const again = await decide(server.url, runId, { expectedRevision: after.revision, reviewerId: "analyst-2", decision: "rejected" })
+      assert.equal(again.status, 409)
+      assert.match(String(again.json.error), /already been decided/)
+      assert.deepEqual(again.json.decision, { findingDecision: "confirmed", findingDecidedBy: "analyst-1", findingDecidedAt: AT, findingNote: "matches the login logs" })
+      assert.equal((await runOf(server.url, runId)).findingDecidedBy, "analyst-1")
+    })
+  })
+
+  test("a rejection is recorded the same way, and a note is optional", async () => {
+    await withServer(async (server, stateRoot) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+      appendSummary(stateRoot, runId, summaryWithFinding(), AT)
+      const decided = await decide(server.url, runId, { expectedRevision: artifact.revision, reviewerId: "analyst-1", decision: "rejected" })
+      assert.equal(decided.status, 200, decided.text)
+      const data = decided.json.data as Record<string, unknown>
+      assert.equal(data["findingDecision"], "rejected")
+      assert.equal("findingNote" in data, false)
+    })
+  })
+
+  test("refuses a decision that is anonymous, malformed, stale, early, unauthenticated or for an unknown hunt", async () => {
+    await withServer(async (server, stateRoot) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+      appendSummary(stateRoot, runId, summaryWithFinding(), AT)
+      const valid = { expectedRevision: artifact.revision, reviewerId: "analyst-1", decision: "confirmed" }
+
+      assert.equal((await decide(server.url, runId, valid, null)).status, 401)
+      assert.equal((await decide(server.url, "no-such-run", valid)).status, 404)
+      const anonymous = await decide(server.url, runId, { ...valid, reviewerId: "  " })
+      assert.equal(anonymous.status, 400)
+      assert.match(String(anonymous.json.error), /`reviewerId` is required/)
+      const unknown = await decide(server.url, runId, { ...valid, decision: "maybe" })
+      assert.equal(unknown.status, 400)
+      assert.match(String(unknown.json.error), /`decision` must be one of: confirmed, rejected/)
+      assert.equal((await decide(server.url, runId, { ...valid, note: 7 })).status, 400)
+      assert.equal((await decide(server.url, runId, { reviewerId: "analyst-1", decision: "confirmed" })).status, 400)
+      const stale = await decide(server.url, runId, { ...valid, expectedRevision: Number(artifact.revision) + 5 })
+      assert.equal(stale.status, 409)
+      assert.equal(stale.json.currentRevision, artifact.revision)
+      assert.equal((await runOf(server.url, runId)).findingDecision, undefined, "a refused decision records nothing")
+
+      // A hunt still waiting at its plan has not finished, whatever is on its trace.
+      const waiting = (await call(server.url, "/api/hunts", { method: "POST", body })).json.data as Record<string, unknown>
+      appendSummary(stateRoot, String(waiting.runId), summaryWithFinding(), AT)
+      const early = await decide(server.url, String(waiting.runId), { ...valid, expectedRevision: waiting.revision })
+      assert.equal(early.status, 409)
+      assert.match(String(early.json.error), /has not finished/)
+    })
+  })
+
+  test("the export carries the summary, the finding with its measurements, and the decision", async () => {
+    await withServer(async (server, stateRoot) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+      appendSummary(stateRoot, runId, summaryWithFinding(), AT)
+      assert.equal((await decide(server.url, runId, { expectedRevision: artifact.revision, reviewerId: "analyst-1", decision: "confirmed", note: "seen" })).status, 200)
+      const fetchExport = (format: string): Promise<Response> =>
+        fetch(`${server.url.replace(/\/+$/, "")}/api/hunts/${encodeURIComponent(runId)}/export?format=${format}`, { headers: { "X-SplunkTH-Token": TOKEN } })
+
+      const report = await (await fetchExport("txt")).text()
+      assert.ok(report.includes("\nEvents counted: 24498\n") && report.includes("\nRaw events read: 10\n") && report.includes("\nPlanner turns: 7\n"))
+      assert.ok(report.includes("\nNot established 1: the brief claims volume"))
+      assert.ok(report.includes("\nFinding\n=======\nEntity: src_ip:203.0.113.7\n"))
+      assert.ok(report.includes("\nKind: the planner's judgement of the measurements; a person decides\n"))
+      assert.ok(report.includes("\nAnalyst decision: confirmed\nDecided by: analyst-1\n"))
+      assert.ok(report.includes('\nMeasurements\n============\n- s2: 412 in count by src_ip within uri_path="/login" on web/web:access'))
+
+      const record = (await (await fetchExport("json")).json()) as Record<string, any>
+      assert.deepEqual(record.summary, summaryWithFinding())
+      assert.deepEqual(record.findingDecision, { decision: "confirmed", decidedBy: "analyst-1", decidedAt: AT, note: "seen" })
+
+      const files = unzip(Buffer.from(await (await fetchExport("xlsx")).arrayBuffer()))
+      const sheets = [...(files.get("xl/workbook.xml") ?? "").matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1])
+      assert.deepEqual(sheets, ["Summary", "Finding", "Measurements", "Trace", "Queries", "Findings", "Entities"])
+      const finding = files.get("xl/worksheets/sheet2.xml") ?? ""
+      assert.ok(finding.includes("src_ip:203.0.113.7") && finding.includes("analyst-1") && finding.includes("One source sent every login request"))
+      const measurements = files.get("xl/worksheets/sheet3.xml") ?? ""
+      assert.equal((measurements.match(/<row /g) ?? []).length, 3)
+      assert.ok(measurements.includes(">s2<") && measurements.includes(">Ratio to median<"))
+      assert.ok(!/<f>/.test(finding + measurements), "no cell is a formula")
+    })
+  })
+})
+
 describe("frontend client contract", () => {
   test("keeps domain-level ok:false responses readable", () => {
     const source = readFileSync(resolve("frontend/js/api.js"), "utf8")
@@ -540,6 +1093,15 @@ describe("frontend client contract", () => {
     assert.match(source, /analysis/)
     assert.match(source, /durable execution receipt/)
     assert.match(source, /Automatic replay is blocked/)
+  })
+
+  test("shows the hunt's own summary before the trace and sends the analyst's answer to the finding route", () => {
+    const source = readFileSync(resolve("frontend/js/views.js"), "utf8")
+    assert.match(source, /shown\.summary,\s*shown\.hunt,\s*h\("div", \{ class: "tile-label trace-title" \}/)
+    assert.match(source, /run\.summary === undefined \? null : huntSummary\(run/)
+    assert.match(source, /\/api\/hunts\/\$\{encodeURIComponent\(run\.runId\)\}\/finding/)
+    assert.match(source, /It does not change the hunt's verdict/)
+    assert.match(source, /The planner's words/)
   })
 
   test("never stringifies absent optional panels as null", () => {

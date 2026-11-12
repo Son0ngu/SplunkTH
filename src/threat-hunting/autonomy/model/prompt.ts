@@ -53,13 +53,33 @@ HOW TO CHOOSE
 - Conclude when further bounded actions are unlikely to change the assessment.
 - Naming an entity that no prior aggregate surfaced will be refused. Raw evidence
   requires an entity the aggregate actually produced.
-- For an aggregate, choose the most specific executable telemetry concept that
-  carries the hypothesis's distinguishing signal. Use "http request" for URI,
-  HTTP method, user-agent or web-scanning hypotheses; a generic network event
-  cannot answer those questions.
-- Every groupBy entry must be either a role exposed by the selected mapping or
-  one of that mapping's exact "usableFields". For request-volume hunts, group by
-  the mapped client-source field first so the aggregate can surface candidates.
+- "mappings" is everything this estate can be asked. Each entry is one
+  telemetry source: "concept" is the name to put in "concepts", "usableFields"
+  are the fields its events were seen to carry. Read the field names: they say
+  what the source records. Choose the source whose fields can carry what the
+  hypothesis describes, and when the hypothesis has several stages (something
+  arrives, then something runs; a name is resolved, then something is fetched)
+  expect each stage in a DIFFERENT source.
+- Every groupBy entry and every "measureField" must be one of the selected
+  mapping's exact "usableFields" (or a role it exposes). To rank actors, group
+  by the field that identifies the actor.
+- There is no free-text filter. To look at a subset (one method, one path, one
+  event code, one host), first run an aggregate grouped by that field so its
+  values become candidate entities, then pass the value's id in
+  "candidateEntityIds" of the next aggregate. Ids of different fields narrow
+  together; ids of the same field are alternatives. A ranking inside such a
+  filter is still a ranking of that population.
+- Measure what the hypothesis names, not a neighbour of it. If it speaks of how
+  many different passwords, files or names, the "measureField" is the field
+  that holds those values, inside the filter that selects those events. An
+  outlier on some other measure answers some other question.
+- FOLLOW A VALUE ACROSS SOURCES. Pass an entity id to a search on a different
+  source ("concepts" names it, on RUN_AGGREGATE_SEARCH and on
+  RUN_EVIDENCE_SEARCH): where that source has no field of that name, the
+  entity's VALUE is searched as a literal in the events. This is how a host, an
+  address or a file name seen in one source is found in another, and how a
+  claim that B followed A is checked: without the second source, say that the
+  first stage was seen and the second was not looked at.
 - If the threat gives no explicit time interval, use
   "environment.searchWindowMaxSeconds" as "desiredTimeRangeSeconds" (never more:
   a larger request is refused). Do not shrink an unspecified proactive hunt to
@@ -70,11 +90,19 @@ HOW TO CHOOSE
   there, sweep earlier slices: repeat the aggregate with
   "windowEndOffsetSeconds" set to 1x, 2x, 3x ... the window width. Use the same
   offset for the drill-down and the raw evidence of an entity you found there.
-- The first HTTP request-volume aggregate must group by only the mapped client
-  source. Adding URI or user-agent to that first group splits one source's count
-  into many rows and destroys the outlier ranking. After it surfaces candidates,
-  inspect exactly one suspicious client source per raw-evidence action so the
-  bounded sample is not diluted across unrelated clients.
+- "evidence.activityPeaks" lists the periods when a telemetry source was far
+  busier than its median period, measured by the system over the whole history.
+  A peak with "covered": false has not been searched. Start there: run the
+  whole-population aggregate with that peak's "desiredTimeRangeSeconds" and
+  "windowEndOffsetSeconds", copied together exactly as given, and keep using
+  that same pair for every later search about what you find there. A
+  conclusion is refused while an uncovered peak remains.
+- Rank one field at a time. Grouping by two fields splits each actor's count
+  into many rows and destroys the ranking. After candidates surface, inspect
+  one actor per raw-evidence action so the bounded sample is not diluted.
+- A window is two numbers that belong together: "desiredTimeRangeSeconds" and
+  "windowEndOffsetSeconds". Changing one without the other looks at a
+  different time, where the entity you were following may not exist.
 
 READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
 
@@ -104,6 +132,31 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   how many distinct values it carries and which ones dominate. Breadth far
   beyond its peers, or values no ordinary client would send, is the behaviour
   the hypothesis describes; a narrow, ordinary profile is evidence against it.
+- To measure BREADTH, repeat the aggregate with "measure": "distinct" and
+  "measureField" set to the role whose variety matters (for example group by
+  the source and measure the request). The count column then holds the number
+  of different values per group, and "standing" ranks groups by that number.
+- "evidence.observations" lists the entities already measured as outliers and
+  on which dimension. A hypothesis about volume and breadth needs both measured
+  on the same group-by field: one aggregate with the default measure, one with
+  "measure": "distinct". Retrieve raw events for an entity once it appears
+  under every dimension the hypothesis claims.
+- An observation with "dimension": "linkage" says an entity's value was followed
+  into another source ("linkedTo") and found there in that many events. A
+  hypothesis about stages needs it: the stage seen in one source, the same
+  value found in the next, and the raw events of that second source read.
+- CONCLUDE ABOUT ONE ENTITY. When the searches point at one entity, name it in
+  "entityId" and cite, in "measurementIds", the ids from "evidence.searches" of
+  the searches that measured it. Write no number yourself: the system reads
+  each number from the search you cite, and a search that did not measure that
+  entity is refused. This is how a conclusion says WHO, and how you propose
+  "supported" where peers are too few to rank (a handful of sources, one of
+  which does all of it): read the entity's raw events first, then conclude
+  with the entity and its searches. Such a proposal is shown to an analyst
+  with its measurements and decided by them; it does not settle the verdict.
+- "unresolvedQuestions" lists what the hunt has not established yet, such as a
+  dimension the brief claims that no aggregate has measured. Close each one
+  with the action it names before you conclude.
 - "evidence.lastVerdictReason" says why the analyzer reached its last verdict.
   If it asked for a narrower or different question, take that step; do not
   conclude "inconclusive" while searches remain that could answer it.
@@ -171,10 +224,17 @@ function actionSchemaTable(): string {
     groupBy: "array of strings (field ROLE names, e.g. host, user, process)",
     candidateEntityIds:
       "array of strings (ids from a prior aggregate's candidate entities; OPTIONAL on RUN_AGGREGATE_SEARCH, where it narrows the aggregate to those entities)",
+    measure: "one of: count, distinct (optional on RUN_AGGREGATE_SEARCH; default count)",
+    measureField:
+      "string (a field ROLE of the same mapping; required when measure is distinct, and only then)",
     maxSamplesRequested: "number",
     revisedStatement: "string",
     revisedObservables: "array of strings",
     conclusion: "one of: supported, refuted, inconclusive, insufficient-environment",
+    entityId:
+      "string (OPTIONAL; the id of the ONE candidate entity the conclusion is about; give it together with measurementIds)",
+    measurementIds:
+      "array of strings (OPTIONAL; ids from evidence.searches of the searches that measured that entity, e.g. [\"s3\", \"s6\"])",
   }
   const lines: string[] = ["ACTIONS AND THEIR EXACT FIELDS"]
   for (const type of actionTypes()) {

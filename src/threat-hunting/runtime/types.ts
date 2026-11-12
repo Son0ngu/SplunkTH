@@ -26,6 +26,18 @@ export const TERMINAL_HUNT_RUN_STATES: ReadonlySet<HuntRunState> = new Set([
   "failed",
 ])
 
+/**
+ * How much of a hunt a person approves in advance. A closed set:
+ *
+ * - `manual`: a person decides the plan and every raw-evidence search.
+ * - `plan`: a person decides the plan; evidence searches inside it are accepted.
+ * - `auto`: the plan and the evidence searches inside it are accepted.
+ *
+ * In every mode a scope expansion, an unusual query and a detection proposal
+ * wait for a person. `approval-mode.ts` holds the rule.
+ */
+export type HuntApprovalMode = "manual" | "plan" | "auto"
+
 export interface HuntRunLease {
   readonly owner: string
   readonly acquiredAt: string
@@ -41,6 +53,10 @@ export interface HuntRunRecord {
   readonly startedBy: string
   readonly planner: string
   readonly noExclusionsJustification?: string
+  /** Absent means `manual`. */
+  readonly approvalMode?: HuntApprovalMode
+  /** Who chose the mode: the person answerable for what it accepts. */
+  readonly approvalModeSetBy?: string
   readonly state: HuntRunState
   readonly status: string
   readonly startedAt: string
@@ -53,6 +69,14 @@ export interface HuntRunRecord {
   readonly programRecordedAt?: string
   readonly programRecordedBy?: string
   readonly programDisposition?: string
+  /**
+   * The analyst's answer to the finding the planner proposed (`HuntSummary.finding`).
+   * It is recorded beside the proposal and never changes the hunt's verdict.
+   */
+  readonly findingDecision?: FindingDecision
+  readonly findingDecidedBy?: string
+  readonly findingDecidedAt?: string
+  readonly findingNote?: string
   readonly pendingApprovalId?: string
   readonly checkpointRevision?: number
   readonly lastEventSequence: number
@@ -60,6 +84,10 @@ export interface HuntRunRecord {
   /** Compatibility/debug projection. New UI reads EventStore instead. */
   readonly lines?: readonly string[]
 }
+
+/** What an analyst may answer to a proposed finding. A closed set. */
+export const FINDING_DECISIONS = ["confirmed", "rejected"] as const
+export type FindingDecision = (typeof FINDING_DECISIONS)[number]
 
 export type HuntEventType =
   | "run.created"
@@ -70,6 +98,7 @@ export type HuntEventType =
   | "permission.decided"
   | "approval.requested"
   | "approval.decided"
+  | "approval-mode.changed"
   | "query.guarded"
   | "query.started"
   | "query.completed"
@@ -77,9 +106,18 @@ export type HuntEventType =
   | "analysis.updated"
   | "soc.context-added"
   | "program.recorded"
+  | "finding.decided"
+  | "run.summarized"
   | "run.concluded"
   | "run.failed"
   | "run.cancelled"
+
+/**
+ * Structured facts a trace line carries besides its text. The line stays the
+ * human-readable record; the data lets a view (the hunt graph) read the same
+ * step without parsing prose. `trace-facts.ts` builds the three shapes in use.
+ */
+export type HuntTraceData = Readonly<Record<string, JsonValue>>
 
 export interface HuntEvent {
   readonly version: 1
@@ -123,6 +161,8 @@ export interface HuntApprovalDecision {
   readonly comment: string
   readonly decidedAt: string
   readonly idempotencyKey: string
+  /** Present when the approval mode decided, on behalf of whoever set it. */
+  readonly automatic?: true
 }
 
 export interface HuntApprovalRequest {
