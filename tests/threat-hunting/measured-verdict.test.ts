@@ -90,7 +90,7 @@ describe("aggregate shape — distinct", () => {
     await outcome
     assert.equal(splunk.seen.some((entry) => entry.includes("dc(")), false)
     const record = controller.plannerLedger.all().find((entry) => entry.chosenAction?.type === "RUN_AGGREGATE_SEARCH")
-    assert.match(record?.execution.detail ?? "", /measureField is not exposed by the http request mapping: nope/)
+    assert.match(record?.execution.detail ?? "", /measured field\(s\) are not exposed by the http request mapping: nope/)
   })
 
   it("the validator requires a measure field for distinct and refuses one without it", () => {

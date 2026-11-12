@@ -122,10 +122,16 @@ export function fieldSchema(field: string, actionType: string, state: PlannerHun
         items: { enum: state.evidence.candidateEntities.map((entity) => entity.id) },
         minItems: 1,
       }
+    case "excludeEntityIds":
+      return { type: "array", items: enumOrString(state.evidence.candidateEntities.map((entity) => entity.id)), minItems: 1 }
+    case "questionIds":
+      return { type: "array", items: enumOrString(state.evidence.questions.map((question) => question.id)), minItems: 1 }
     case "measure":
-      return { enum: ["count", "distinct"] }
+      return { enum: ["count", "distinct", "profile", "max-length", "describe"] }
     case "measureField":
       return usableFieldSchema(state)
+    case "measureFields":
+      return { type: "array", items: usableFieldSchema(state), minItems: 1 }
     case "maxSamplesRequested":
       return { type: "integer", minimum: 1, maximum: 10_000 }
     case "conclusion":
@@ -189,7 +195,8 @@ export function actionJsonSchema(state: PlannerHuntState): JsonValue {
       const properties: Record<string, JsonValue> = {}
       for (const name of allowedFieldsFor(type)) {
         // An optional entity filter with nothing to name is left out, not emptied.
-        if (name === "candidateEntityIds" && noEntities && type === "RUN_AGGREGATE_SEARCH") continue
+        if ((name === "candidateEntityIds" || name === "excludeEntityIds") && noEntities && type === "RUN_AGGREGATE_SEARCH") continue
+        if (name === "questionIds" && state.evidence.questions.length === 0) continue
         // Likewise a conclusion cannot name an entity before any was measured.
         if ((name === "entityId" || name === "measurementIds") && (noEntities || state.evidence.searches.length === 0)) continue
         properties[name] = fieldSchema(name, type, state)

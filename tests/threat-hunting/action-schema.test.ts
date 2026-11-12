@@ -279,7 +279,7 @@ describe("structured output wiring", () => {
     const aggregate = describeAction("RUN_AGGREGATE_SEARCH", at(1))
     assert.match(aggregate, /desiredTimeRangeSeconds\* \(60 to 604800\)/)
     assert.match(aggregate, /groupBy\* \(array, each one of: src_ip \| dest_ip \| uri_path \| method \| user_agent \| site\)/)
-    assert.match(aggregate, /measure \(one of: count \| distinct\)/)
+    assert.match(aggregate, /measure \(one of: count \| distinct \| profile \| max-length \| describe\)/)
     // Every field the decoder allows is named, and nothing else.
     for (const type of actionTypes()) {
       const named = describeAction(type, at(2)).replace(/\([^)]*\)/g, "").split(": ")[1]!.split(", ").map((name) => name.replace("*", "").trim())

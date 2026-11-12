@@ -19,6 +19,7 @@ reviews stay in their JSON files under `.splunkth/`.
 | Migration | Tables | Card |
 |---|---|---|
 | [`hunt_graph`](#hunt_graph) | `graph_runs`, `graph_nodes`, `graph_links` | implemented (id 1) |
+| [`console_auth`](#console_auth) | `console_users`, `console_sessions` | implemented (id 2) |
 | [`audit_log`](#audit_log) | `audit_log` | P2-05 |
 | [`run_grants`](#run_grants) | `run_grants` | P2-04 |
 | [`kb_chunks`](#kb_chunks) | `kb_chunks` | P1-04 |
@@ -68,6 +69,42 @@ CREATE INDEX graph_links_by_node ON graph_links(node_id, run_id);
 
 Entity values in `graph_nodes` carry the data label of the events they came
 from; the routes that read them need the capability `data.unmask` (card P2-03).
+
+## console_auth
+
+Local console identities and revocable browser sessions. Passwords are stored
+only as versioned `scrypt` digests with independent random salts. Session and
+CSRF values are returned to the browser only once; their SHA-256 hashes are
+stored here. Five failed sign-in attempts lock an account for fifteen minutes.
+
+```sql
+CREATE TABLE console_users (
+  user_id          TEXT PRIMARY KEY,
+  username         TEXT NOT NULL UNIQUE,
+  display_name     TEXT NOT NULL,
+  password_digest  TEXT NOT NULL,
+  roles            TEXT NOT NULL,
+  state            TEXT NOT NULL CHECK (state IN ('active', 'disabled')),
+  failed_attempts  INTEGER NOT NULL DEFAULT 0,
+  locked_until     TEXT,
+  last_login_at    TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE console_sessions (
+  token_hash    TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES console_users(user_id) ON DELETE CASCADE,
+  csrf_hash     TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  last_seen_at  TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  revoked_at    TEXT
+);
+
+CREATE INDEX console_sessions_user ON console_sessions(user_id, expires_at);
+CREATE INDEX console_sessions_expiry ON console_sessions(expires_at) WHERE revoked_at IS NULL;
+```
 
 ## audit_log
 

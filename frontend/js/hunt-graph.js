@@ -9,7 +9,9 @@
 
 import { get } from "./api.js"
 import { createGraph3d } from "./graph3d.js"
-import { h, pill, replaceContent } from "./ui.js"
+import { searchGraphNodes } from "./graph-node-search.js"
+import { DEFAULT_MERGED_ENTITY_LIMIT, mergeHuntGraphs } from "./hunt-graph-merge.js"
+import { h, makeCollapsible, pill, replaceContent } from "./ui.js"
 
 const KINDS = [
   ["hypothesis", "Hypotheses"],
@@ -40,8 +42,12 @@ const POLL_MS = 1_500
 const POLL_HIDDEN_MS = 5_000
 /** The cross-hunt answers change only when a hunt does; while one is live they are re-read this often. */
 const RELATED_MS = 10_000
+const MAX_SELECTED_HUNTS = 6
+const NODE_SEARCH_RESULTS = 30
+const ENTITY_LIMITS = [40, 80, DEFAULT_MERGED_ENTITY_LIMIT, 240, 480]
 const SCOPES = [
   ["run", "This hunt", "Hunt graph · live relations between queries"],
+  ["selected", "Selected", "Selected hunts · compare their evidence paths and shared nodes"],
   ["all", "All hunts", "All hunts · the telemetry, entities and hypotheses they share"],
 ]
 
@@ -50,28 +56,93 @@ const MET = { drilled: "drilled into there", outlier: "an outlier there", seen: 
 
 const runHref = (id) => `#/hunts?run=${encodeURIComponent(id)}`
 const outcome = (run) => run.verdict ?? run.state
+let graphSearchSequence = 0
 
-export function createHuntGraph() {
+export function createHuntGraph({ runs = [] } = {}) {
   let runId
   let graph
   let scope = "run"
+  let availableRuns = [...runs]
+  const selectedRunIds = new Set()
+  const selectedGraphs = new Map()
   let related
   let relatedAt = 0
   let pollGeneration = 0
+  let mergedEntityLimit = DEFAULT_MERGED_ENTITY_LIMIT
+  let jumpMatches = []
+  let activeJumpIndex = -1
   const hidden = new Set()
 
   const title = h("div", { class: "tile-label" }, SCOPES[0][2])
   const scopeButtons = SCOPES.map(([id, label]) =>
     h("button", { type: "button", class: "segment", "aria-pressed": String(id === scope), dataset: { scope: id }, onClick: () => setScope(id) }, label),
   )
+  const selectedScopeButton = scopeButtons.find((button) => button.dataset.scope === "selected")
+
+  const pickerSummary = h("summary", {}, "Choose hunts")
+  const pickerList = h("div", { class: "graph-hunt-options" })
+  const pickerNotice = h("p", { class: "small muted graph-hunt-notice" }, `Choose up to ${MAX_SELECTED_HUNTS} hunts.`)
+  const pickerApply = h("button", { type: "button", class: "btn-primary", onClick: () => applySelection() }, "Compare selection")
+  const picker = h(
+    "details",
+    { class: "graph-hunt-picker" },
+    pickerSummary,
+    h(
+      "div",
+      { class: "graph-hunt-menu" },
+      h("div", { class: "tile-label" }, "Combine hunt graphs"),
+      h("p", { class: "small muted" }, "Telemetry, entities and hypotheses are shared. Queries and findings stay attached to their own run."),
+      pickerNotice,
+      pickerList,
+      h("div", { class: "graph-hunt-menu-actions" }, pickerApply),
+    ),
+  )
 
   const status = h("span", { class: "pill pill--neutral" }, "no run")
   const counts = h("span", { class: "small muted" }, "")
   const panel = h("aside", { class: "graph-panel", "aria-live": "polite" })
   const empty = h("div", { class: "graph-empty" })
-  const jump = h("select", { class: "graph-jump", "aria-label": "Jump to node", onChange: () => {
-    if (jump.value !== "") engine.select(jump.value, { focus: true })
-  } })
+  const searchResultsId = `graph-node-results-${++graphSearchSequence}`
+  const jumpResults = h("div", { class: "graph-node-results", id: searchResultsId, role: "listbox", hidden: true })
+  const jumpInput = h("input", {
+    class: "graph-jump",
+    type: "search",
+    placeholder: "Search nodes…",
+    autocomplete: "off",
+    spellcheck: "false",
+    role: "combobox",
+    "aria-label": "Search and jump to a graph node",
+    "aria-autocomplete": "list",
+    "aria-controls": searchResultsId,
+    "aria-expanded": "false",
+    onInput: () => renderJumpResults(),
+    onFocus: () => renderJumpResults(),
+    onKeyDown: (event) => handleJumpKey(event),
+    onBlur: () => window.setTimeout(() => {
+      if (!jumpSearch.contains(document.activeElement)) closeJumpResults()
+    }, 0),
+  })
+  const jumpSearch = h("div", { class: "graph-node-search" }, jumpInput, jumpResults)
+  const entityLimitSelect = h(
+    "select",
+    {
+      class: "graph-limit-select",
+      "aria-label": "Maximum entities in the selected-hunt graph",
+      title: "Higher limits show more loaded entities but require more graphics processing.",
+      onChange: () => {
+        mergedEntityLimit = entityLimitSelect.value === "all" ? Number.POSITIVE_INFINITY : Number(entityLimitSelect.value)
+        if (scope === "selected" && graph !== undefined) applySelectedGraphs()
+      },
+    },
+    ENTITY_LIMITS.map((limit) => h("option", { value: String(limit), selected: limit === DEFAULT_MERGED_ENTITY_LIMIT }, limit === DEFAULT_MERGED_ENTITY_LIMIT ? `${limit} · default` : String(limit))),
+    h("option", { value: "all" }, "All loaded · heavy"),
+  )
+  const entityLimitControl = h(
+    "label",
+    { class: "graph-limit-control", hidden: true, title: "Maximum entity nodes drawn when several hunts are combined." },
+    h("span", {}, "Entities"),
+    entityLimitSelect,
+  )
 
   const engine = createGraph3d({ onSelect: (node) => renderPanel(node) })
 
@@ -92,6 +163,11 @@ export function createHuntGraph() {
     const wanted = rotateButton.getAttribute("aria-pressed") !== "true"
     rotateButton.setAttribute("aria-pressed", String(engine.setAutoRotate(wanted)))
   } }, "Rotate")
+  const fullscreenButton = h(
+    "button",
+    { type: "button", class: "icon-btn graph-fullscreen", "aria-label": "Enter graph fullscreen", title: "Enter graph fullscreen", onClick: () => void toggleFullscreen() },
+    fullscreenIcon(false),
+  )
 
   const node = h(
     "section",
@@ -100,7 +176,7 @@ export function createHuntGraph() {
       "div",
       { class: "tile-head" },
       h("div", {}, title, counts),
-      h("div", { class: "graph-head-actions" }, h("div", { class: "segmented", role: "group", "aria-label": "Graph scope" }, scopeButtons), status),
+      h("div", { class: "graph-head-actions" }, h("div", { class: "segmented", role: "group", "aria-label": "Graph scope" }, scopeButtons), picker, status),
     ),
     h(
       "div",
@@ -109,12 +185,14 @@ export function createHuntGraph() {
       h(
         "div",
         { class: "graph-actions" },
-        jump,
+        entityLimitControl,
+        jumpSearch,
         labelsButton,
         rotateButton,
         h("button", { type: "button", class: "icon-btn", "aria-label": "Zoom out", onClick: () => engine.zoomBy(1.25) }, "−"),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Zoom in", onClick: () => engine.zoomBy(0.8) }, "+"),
         h("button", { type: "button", onClick: () => engine.fit() }, "Fit"),
+        fullscreenButton,
       ),
     ),
     h(
@@ -130,14 +208,104 @@ export function createHuntGraph() {
       panel,
     ),
   )
+  makeCollapsible(node, { label: "hunt graph" })
+  node.addEventListener("fullscreenchange", updateFullscreenButton)
   renderPanel(undefined)
   renderEmpty()
+  renderPicker()
+
+  function renderPicker() {
+    const known = new Set(availableRuns.map((run) => run.runId))
+    for (const id of [...selectedRunIds]) if (!known.has(id)) selectedRunIds.delete(id)
+    replaceContent(
+      pickerList,
+      availableRuns.length === 0
+        ? h("p", { class: "small muted" }, "No durable hunts are available.")
+        : availableRuns.map((run) => {
+            const id = String(run.runId)
+            const checked = selectedRunIds.has(id)
+            return h(
+              "label",
+              { class: "graph-hunt-option" },
+              h("input", {
+                type: "checkbox",
+                value: id,
+                checked,
+                onChange: (event) => {
+                  if (event.currentTarget.checked && selectedRunIds.size >= MAX_SELECTED_HUNTS) {
+                    event.currentTarget.checked = false
+                    pickerNotice.textContent = `A comparison is limited to ${MAX_SELECTED_HUNTS} hunts so the 3D layout stays responsive.`
+                  } else if (event.currentTarget.checked) {
+                    selectedRunIds.add(id)
+                  } else {
+                    selectedRunIds.delete(id)
+                  }
+                  updatePickerLabel()
+                },
+              }),
+              h(
+                "span",
+                {},
+                h("strong", {}, run.threat?.title ?? run.threat?.id ?? id),
+                h("small", {}, `${new Date(run.startedAt).toLocaleString()} · ${outcome(run)}`),
+              ),
+            )
+          }),
+    )
+    updatePickerLabel()
+  }
+
+  function updatePickerLabel() {
+    const count = selectedRunIds.size
+    const atLimit = count >= MAX_SELECTED_HUNTS
+    for (const input of pickerList.querySelectorAll("input[type=checkbox]")) input.disabled = atLimit && !input.checked
+    pickerSummary.textContent = count === 0 ? "Choose hunts" : `${count} selected`
+    if (selectedScopeButton !== undefined) selectedScopeButton.textContent = count === 0 ? "Selected" : `Selected · ${count}`
+    pickerApply.disabled = count === 0
+    if (!atLimit) pickerNotice.textContent = `Choose up to ${MAX_SELECTED_HUNTS} hunts.`
+  }
+
+  function applySelection() {
+    if (selectedRunIds.size === 0) return
+    picker.removeAttribute("open")
+    if (scope === "selected") start()
+    else setScope("selected")
+  }
+
+  function isFullscreen() {
+    return document.fullscreenElement === node || node.classList.contains("graph-tile--fullscreen")
+  }
+
+  async function toggleFullscreen() {
+    if (document.fullscreenElement === node) {
+      await document.exitFullscreen()
+    } else if (document.fullscreenElement !== null) {
+      return
+    } else if (typeof node.requestFullscreen === "function") {
+      try {
+        await node.requestFullscreen()
+      } catch {
+        node.classList.toggle("graph-tile--fullscreen")
+      }
+    } else {
+      node.classList.toggle("graph-tile--fullscreen")
+    }
+    updateFullscreenButton()
+  }
+
+  function updateFullscreenButton() {
+    const active = isFullscreen()
+    fullscreenButton.setAttribute("aria-label", active ? "Exit graph fullscreen" : "Enter graph fullscreen")
+    fullscreenButton.title = active ? "Exit graph fullscreen" : "Enter graph fullscreen"
+    replaceContent(fullscreenButton, fullscreenIcon(active))
+  }
 
   function toggleKind(kind, chip) {
     if (hidden.has(kind)) hidden.delete(kind)
     else hidden.add(kind)
     chip.setAttribute("aria-pressed", String(!hidden.has(kind)))
     engine.setHiddenKinds(hidden)
+    if (!jumpResults.hidden) renderJumpResults()
   }
 
   function renderEmpty() {
@@ -147,6 +315,8 @@ export function createHuntGraph() {
     const [heading, text] =
       scope === "all"
         ? ["No hunt yet", "Every hunt appears here with the telemetry, entities and hypotheses it met, so what two hunts share is one node between them."]
+        : scope === "selected"
+          ? ["Choose hunts to compare", "Select two or more durable hunts to see their shared telemetry, entities and hypotheses without mixing their queries or findings."]
         : runId === undefined
           ? ["No run selected", "Start a hunt or open one from the run history."]
           : ["No query yet", "The graph grows as the agent searches: each guarded query, the telemetry it reads, the entities it surfaces and what the next query drills into."]
@@ -169,23 +339,101 @@ export function createHuntGraph() {
     )
   }
 
-  function renderJump() {
-    const selected = engine.selectedId ?? ""
+  function closeJumpResults() {
+    jumpResults.hidden = true
+    jumpInput.setAttribute("aria-expanded", "false")
+    jumpInput.removeAttribute("aria-activedescendant")
+    jumpMatches = []
+    activeJumpIndex = -1
+  }
+
+  function setActiveJump(index) {
+    const options = [...jumpResults.querySelectorAll("[role=option]")]
+    if (options.length === 0) {
+      activeJumpIndex = -1
+      jumpInput.removeAttribute("aria-activedescendant")
+      return
+    }
+    activeJumpIndex = Math.max(0, Math.min(index, options.length - 1))
+    options.forEach((option, optionIndex) => option.setAttribute("aria-selected", String(optionIndex === activeJumpIndex)))
+    const active = options[activeJumpIndex]
+    jumpInput.setAttribute("aria-activedescendant", active.id)
+    active.scrollIntoView({ block: "nearest" })
+  }
+
+  function selectJumpNode(entry) {
+    jumpInput.value = entry.label
+    closeJumpResults()
+    engine.select(entry.id, { focus: true })
+  }
+
+  function renderJumpResults() {
+    const query = jumpInput.value.trim()
+    if (query === "") {
+      closeJumpResults()
+      return
+    }
+    const matches = searchGraphNodes(graph?.nodes ?? [], query, { hiddenKinds: hidden, maxResults: NODE_SEARCH_RESULTS + 1 })
+    const truncated = matches.length > NODE_SEARCH_RESULTS
+    jumpMatches = matches.slice(0, NODE_SEARCH_RESULTS)
+    activeJumpIndex = -1
     replaceContent(
-      jump,
-      h("option", { value: "" }, "Jump to node…"),
-      [["run", "Hunt"], ...KINDS].map(([kind, label]) => {
-        const members = (graph?.nodes ?? []).filter((entry) => entry.kind === kind)
-        return members.length === 0
-          ? null
-          : h("optgroup", { label }, members.map((entry) => h("option", { value: entry.id }, entry.label)))
-      }),
+      jumpResults,
+      jumpMatches.length === 0
+        ? h("div", { class: "graph-node-search-empty", role: "status" }, "No matching node")
+        : jumpMatches.map((entry, index) =>
+            h(
+              "button",
+              {
+                type: "button",
+                class: "graph-node-result",
+                id: `${searchResultsId}-option-${index}`,
+                role: "option",
+                "aria-selected": "false",
+                onMouseDown: (event) => event.preventDefault(),
+                onMouseEnter: () => setActiveJump(index),
+                onClick: () => selectJumpNode(entry),
+              },
+              h("span", { class: `swatch swatch--${entry.kind}`, "aria-hidden": "true" }),
+              h("span", { class: "graph-node-result-copy" }, h("strong", {}, entry.label), h("small", {}, `${KIND_NAME[entry.kind] ?? entry.kind} · ${entry.state}`)),
+            ),
+          ),
+      truncated ? h("div", { class: "graph-node-search-more" }, `First ${NODE_SEARCH_RESULTS} matches · type more characters to narrow`) : null,
     )
-    jump.value = selected
+    jumpResults.hidden = false
+    jumpInput.setAttribute("aria-expanded", "true")
+  }
+
+  function handleJumpKey(event) {
+    if (event.key === "Escape") {
+      closeJumpResults()
+      return
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") return
+    if (jumpResults.hidden) renderJumpResults()
+    if (jumpMatches.length === 0) return
+    event.preventDefault()
+    if (event.key === "Enter") {
+      selectJumpNode(jumpMatches[activeJumpIndex < 0 ? 0 : activeJumpIndex])
+      return
+    }
+    const step = event.key === "ArrowDown" ? 1 : -1
+    const start = activeJumpIndex < 0 ? (step > 0 ? -1 : jumpMatches.length) : activeJumpIndex
+    setActiveJump(start + step)
+  }
+
+  function renderJump() {
+    if (document.activeElement === jumpInput || jumpSearch.contains(document.activeElement)) {
+      if (jumpInput.value.trim() !== "") renderJumpResults()
+      return
+    }
+    const selected = (graph?.nodes ?? []).find((entry) => entry.id === engine.selectedId)
+    jumpInput.value = selected?.label ?? ""
+    closeJumpResults()
   }
 
   function renderPanel(selected) {
-    jump.value = selected?.id ?? ""
+    if (document.activeElement !== jumpInput) jumpInput.value = selected?.label ?? ""
     if (selected === undefined) {
       const nodes = graph?.nodes ?? []
       replaceContent(
@@ -209,7 +457,9 @@ export function createHuntGraph() {
           : null,
         scope === "all"
           ? h("p", { class: "small muted" }, "A node between two hunts is something both met. Entities appear when two hunts met them, or one drilled into them or found them an outlier.")
-          : h("p", { class: "small muted" }, "Orange entities were drilled into by an evidence search; amber ones are outliers of their field. A query's ring shows its state."),
+          : scope === "selected"
+            ? h("p", { class: "small muted" }, "Shared telemetry, entities and hypotheses appear once. Every query and finding remains attached to the hunt that produced it.")
+            : h("p", { class: "small muted" }, "Orange entities were drilled into by an evidence search; amber ones are outliers of their field. Purple triangles are findings; their ring shows stance."),
         scope === "run" && (related?.runs.length ?? 0) > 0
           ? h(
               "div",
@@ -226,7 +476,7 @@ export function createHuntGraph() {
       return
     }
     const elsewhere = scope === "run" ? (related?.nodes[selected.id] ?? []) : []
-    const openRun = scope === "all" && selected.kind === "run" ? selected.id.replace(/^run:/, "") : undefined
+    const openRun = scope !== "run" && selected.kind === "run" ? selected.id.replace(/^run:/, "") : undefined
     const related_ = relations(selected.id)
     replaceContent(
       panel,
@@ -327,9 +577,12 @@ export function createHuntGraph() {
 
   function setScope(next) {
     if (next === scope) return
+    if (next === "selected" && selectedRunIds.size === 0 && runId !== undefined) selectedRunIds.add(runId)
     scope = next
     for (const button of scopeButtons) button.setAttribute("aria-pressed", String(button.dataset.scope === scope))
     title.textContent = SCOPES.find(([id]) => id === scope)?.[2] ?? ""
+    entityLimitControl.hidden = scope !== "selected"
+    updatePickerLabel()
     start()
   }
 
@@ -347,15 +600,58 @@ export function createHuntGraph() {
     renderJump()
     renderEmpty()
     renderPanel(undefined)
-    if (scope === "run" && runId === undefined) return
+    if ((scope === "run" && runId === undefined) || (scope === "selected" && selectedRunIds.size === 0)) return
     // The tile may not be in the document yet; start once it is.
     window.setTimeout(() => {
-      if (node.isConnected && generation === pollGeneration) void poll(generation, graphPath())
+      if (!node.isConnected || generation !== pollGeneration) return
+      if (scope === "selected") void pollSelected(generation)
+      else void poll(generation, graphPath())
     }, 0)
   }
 
   function graphPath() {
     return scope === "all" ? "/api/graph" : `/api/hunts/${encodeURIComponent(runId)}/graph`
+  }
+
+  function applySelectedGraphs() {
+    const entries = availableRuns
+      .filter((run) => selectedRunIds.has(String(run.runId)))
+      .map((run) => {
+        const id = String(run.runId)
+        return { runId: id, title: run.threat?.title ?? run.threat?.id ?? id, graph: selectedGraphs.get(id) }
+      })
+      .filter((entry) => entry.graph !== undefined)
+    const combined = mergeHuntGraphs(entries, { entityLimit: mergedEntityLimit })
+    apply(combined)
+    return combined
+  }
+
+  async function pollSelected(generation) {
+    while (node.isConnected && generation === pollGeneration) {
+      let live = true
+      try {
+        const entries = availableRuns.filter((run) => selectedRunIds.has(String(run.runId)))
+        await Promise.all(
+          entries.map(async (run) => {
+            const id = String(run.runId)
+            const known = selectedGraphs.get(id)
+            const version = known === undefined ? "" : `?version=${encodeURIComponent(known.version)}`
+            const payload = await get(`/api/hunts/${encodeURIComponent(id)}/graph${version}`)
+            if (payload.data?.unchanged !== true) selectedGraphs.set(id, payload.data)
+          }),
+        )
+        if (!node.isConnected || generation !== pollGeneration) return
+        const combined = applySelectedGraphs()
+        live = combined.live
+      } catch (error) {
+        if (!node.isConnected || generation !== pollGeneration) return
+        status.textContent = "unavailable"
+        status.className = "pill pill--open"
+        counts.textContent = error.message
+      }
+      if (!live) return
+      await new Promise((resolve) => window.setTimeout(resolve, document.hidden ? POLL_HIDDEN_MS : POLL_MS))
+    }
   }
 
   async function poll(generation, path) {
@@ -389,13 +685,31 @@ export function createHuntGraph() {
     show(id) {
       if (id === runId) return
       runId = id
+      if (selectedRunIds.size === 0) selectedRunIds.add(id)
+      renderPicker()
       if (scope === "run") start()
+    },
+    setRuns(entries) {
+      availableRuns = [...entries]
+      renderPicker()
     },
     /** Fetches now instead of waiting for the next poll: a finished run stops polling. */
     refresh() {
-      if (runId === undefined || graph?.live !== false) return
+      if ((scope === "run" && runId === undefined) || graph?.live !== false) return
       pollGeneration += 1
-      void poll(pollGeneration, graphPath())
+      if (scope === "selected") void pollSelected(pollGeneration)
+      else void poll(pollGeneration, graphPath())
     },
   }
+}
+
+function fullscreenIcon(inward) {
+  return h(
+    "span",
+    { class: `graph-fullscreen-icon${inward ? " graph-fullscreen-icon--inward" : ""}`, "aria-hidden": "true" },
+    h("span", {}, inward ? "↘" : "↖"),
+    h("span", {}, inward ? "↙" : "↗"),
+    h("span", {}, inward ? "↗" : "↙"),
+    h("span", {}, inward ? "↖" : "↘"),
+  )
 }

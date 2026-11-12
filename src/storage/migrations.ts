@@ -37,4 +37,36 @@ CREATE TABLE graph_links (
 CREATE INDEX graph_links_by_node ON graph_links(node_id, run_id);
 `,
   },
+  {
+    id: 2,
+    name: "console_auth",
+    sql: `
+CREATE TABLE console_users (
+  user_id          TEXT PRIMARY KEY,
+  username         TEXT NOT NULL UNIQUE,
+  display_name     TEXT NOT NULL,
+  password_digest  TEXT NOT NULL,
+  roles            TEXT NOT NULL,
+  state            TEXT NOT NULL CHECK (state IN ('active', 'disabled')),
+  failed_attempts  INTEGER NOT NULL DEFAULT 0,
+  locked_until     TEXT,
+  last_login_at    TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE console_sessions (
+  token_hash    TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES console_users(user_id) ON DELETE CASCADE,
+  csrf_hash     TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  last_seen_at  TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  revoked_at    TEXT
+);
+
+CREATE INDEX console_sessions_user ON console_sessions(user_id, expires_at);
+CREATE INDEX console_sessions_expiry ON console_sessions(expires_at) WHERE revoked_at IS NULL;
+`,
+  },
 ]

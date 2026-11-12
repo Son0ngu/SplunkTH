@@ -1,0 +1,16 @@
+{
+  "id": "hunt-web-upload-execution",
+  "threat": {
+    "id": "hunt-web-upload-execution",
+    "kind": "threat-intelligence",
+    "title": "Executable upload followed by process execution on a web server",
+    "text": "Threat context:\nHypothesis: A compromised web application may be used to upload an executable\npayload which is subsequently launched on its host.\n\nSearch for unusual HTTP POST uploads, executable-looking filenames, uncommon\ncontent types and requests to newly created resources. Correlate suspicious\nuploads with Windows or Sysmon process-creation telemetry.\n\nIdentify the receiving server, uploaded artifact, process image, parent process,\ncommand line and available hashes. Do not classify an upload as executed unless\nendpoint telemetry supports the correlation."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "3791.exe",
+      "AAE3F5A29935E6ABCC2C2754D12A9AF0"
+    ]
+  }
+}

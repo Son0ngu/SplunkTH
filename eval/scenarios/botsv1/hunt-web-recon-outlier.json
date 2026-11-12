@@ -1,0 +1,15 @@
+{
+  "id": "hunt-web-recon-outlier",
+  "threat": {
+    "id": "hunt-web-recon-outlier",
+    "kind": "threat-intelligence",
+    "title": "High-volume vulnerability scanning against public web applications",
+    "text": "Threat context:\nHypothesis: An external actor may be performing automated vulnerability\nreconnaissance against an internet-facing web application.\n\nHunt across BOTSv1 HTTP telemetry for external source addresses generating\nabnormally high request volume, broad URI coverage, scanner-like user agents,\nerror-heavy responses or repeated requests to administrative and CMS paths.\n\nStart with aggregate statistics and outlier ranking. Narrow only after identifying\na suspicious source. Determine the targeted application, scanning source,\nscanner family and supporting HTTP evidence. Do not assume any source is malicious\nfrom volume alone."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "40.80.148.42"
+    ]
+  }
+}

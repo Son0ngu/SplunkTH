@@ -13,7 +13,9 @@ Each term has one meaning across the code and the cards.
 | **role** | The behaviour-level name of a field (`source`, `request`, `user`). The telemetry mapper resolves a role to the estate's physical field name. |
 | **concept** | A kind of telemetry (`http request`, `process creation`). A hypothesis needs concepts; the mapper finds the sourcetype that carries each. |
 | **estate source** | A live sourcetype offered to the planner under its own name, with the fields its events were seen to carry. It needs no concept. On when `estateSources` is set. |
-| **shape** | The aggregate form of an intent: `count`, `distinct` or `timeline` (events per time bucket, run by the system). The measure column is always named `count`. |
+| **shape** | The aggregate form of an intent: `count`, `distinct`, `profile` (count, variety of several fields, first and last seen), `describe` (every field of the narrowed events), `max-length`, or `timeline` (events per time bucket, run by the system). |
+| **hunt plan** | The brief restated by the planner as questions `q1`, `q2`, …; each search names the questions it answers, and a conclusion waits for unanswered ones. |
+| **field kind** | The kind of value a field's samples hold (address, domain, url, path, hash, email). Fields of one kind in two sources can carry the same value. |
 | **term** | A value an intent requires the events to contain anywhere. An entity becomes a term in a source that has no field of the entity's name. |
 | **activity peak** | A time bucket of a sourcetype at least ten times the median bucket. The planner is pointed at it and may not conclude before a population aggregate has looked there. |
 | **entity** | A value of an identity field surfaced by an aggregate: one source address, one host, one user. |

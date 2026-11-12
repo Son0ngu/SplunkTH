@@ -29,7 +29,12 @@ process.stdout.write(
 process.stdout.write(
   `cross-hunt graph: ${running.crossHunt === "off" ? "off — set SPLUNKTH_DATABASE_URL" : running.crossHunt === "ready" ? "ready (PostgreSQL)" : `unavailable — ${running.crossHunt}; retried when the graph is opened`}\n`,
 )
-process.stdout.write("The page carries the per-run token; the API refuses requests without it.\n")
+process.stdout.write(
+  process.env["SPLUNKTH_AUTH"]?.trim() === "local"
+    ? "console auth: local users, revocable sessions and role policy enabled.\n"
+    : "console auth: single-operator development mode; set SPLUNKTH_AUTH=local for sign-in.\n",
+)
+process.stdout.write("The page also carries a per-run request token; the API refuses requests without it.\n")
 
 const shutdown = async (): Promise<void> => {
   await running.close()

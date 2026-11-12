@@ -197,7 +197,7 @@ export interface TelemetryMapperOptions {
 export const MAX_SOURCE_FIELDS = 64
 
 /** Fields the platform adds to every event; they describe the event's text, not what happened. */
-const PLATFORM_FIELDS = /^(date_(hour|mday|minute|month|second|wday|year|zone)|linecount|punct|timeendpos|timestartpos|splunk_server(_group)?|index|eventtype|tag|_.*)$/
+export const PLATFORM_FIELDS = /^(date_(hour|mday|minute|month|second|wday|year|zone)|linecount|punct|timeendpos|timestartpos|splunk_server(_group)?|index|eventtype|tag|_.*)$/
 
 export class TelemetryMapper {
   #minCoverage: number

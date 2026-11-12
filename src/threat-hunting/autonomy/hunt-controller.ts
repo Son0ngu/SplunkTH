@@ -141,7 +141,11 @@ import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
 import {
   MIN_POPULATION,
   activityPeaks,
+  describedFields,
   observationsFrom,
+  populationFilter,
+  profileMeasures,
+  profileObservations,
   type ActivityBucket,
 } from "../analysis/observations.ts"
 import type {
@@ -167,7 +171,8 @@ import { derived } from "../types/provenance.ts"
 
 import { ThreatInterpreter } from "../planning/threat-interpreter.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
-import { TelemetryMapper } from "../planning/telemetry-mapper.ts"
+import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
+import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
 import { QueryPlanner } from "../planning/query-planner.ts"
 import { SplOptimizer } from "../planning/spl-optimizer.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
@@ -207,6 +212,12 @@ export interface HuntControllerOptions {
    * carry, beside the named concepts (`TelemetryMapperOptions.estateSources`).
    */
   estateSources?: boolean
+  /**
+   * Run with a hunt plan: the planner first restates the brief as questions
+   * (`REFINE_HYPOTHESIS.revisedObservables`), every search names the question
+   * it answers, and a conclusion waits for questions no search has answered.
+   */
+  questionPlan?: boolean
   /** Overridable so tests pin short windows. */
   defaultLookbackSeconds?: number
   /** §29: how long a planner call may take before it is a timeout. */
@@ -346,6 +357,21 @@ export class HuntController {
   #openQuestions: readonly string[] = []
   /** The finding the planner proposed about one entity, when it named one. */
   #finding: HuntFinding | undefined
+  readonly #questionPlan: boolean
+  /** The hunt plan's questions, in the planner's words; `q<n>` is entry n-1. */
+  #questions: readonly string[] = []
+  /** Which questions each search was run to answer, by query record id. */
+  readonly #answers = new Map<string, readonly string[]>()
+  /** Entities some search has already ranked without. */
+  readonly #excluded = new Set<string>()
+  /** The brief's words, against which sources are ranked for showing. */
+  #briefWords: ReadonlySet<string> = new Set()
+  /** Sources the hunt has opened by naming or searching them. */
+  readonly #openedSources = new Set<string>()
+  /** Per source, the fewest events a window held when an unnarrowed search of it ran out of time. */
+  readonly #tooLarge = new Map<string, number>()
+  /** What describe aggregates returned, in order. */
+  readonly #profiles: PlannerHuntState["evidence"]["profiles"][number][] = []
   /**
    * The conclusion the planner proposed and validation accepted, kept for the
    * final settle. `HypothesisStatus` cannot carry `insufficient-environment`,
@@ -385,6 +411,7 @@ export class HuntController {
     this.#queryBudget = options.queryBudget
     this.#budget = new BudgetLedger(options.huntBudget ?? DEFAULT_HUNT_BUDGET)
     this.mapper = new TelemetryMapper({ estateSources: options.estateSources ?? false })
+    this.#questionPlan = options.questionPlan ?? false
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
     this.#now = options.now ?? (() => new Date())
@@ -428,6 +455,13 @@ export class HuntController {
     this.#activity.clear()
     this.#openQuestions = []
     this.#finding = undefined
+    this.#questions = []
+    this.#answers.clear()
+    this.#excluded.clear()
+    this.#profiles.length = 0
+    this.#tooLarge.clear()
+    this.#openedSources.clear()
+    this.#briefWords = words(`${input.title} ${input.text}`)
     this.#fieldProfiles.clear()
     const huntId = `hunt-${input.id}`
     this.#currentHuntId = huntId
@@ -643,8 +677,9 @@ export class HuntController {
         evidenceAvailability: profiled.availability,
         openLeads:
           allowed.includes("RUN_AGGREGATE_SEARCH") && this.#budget.remaining().aggregateSearchesRemaining > 0
-            ? this.#openLeads()
+            ? [...this.#openLeads(), ...this.#unansweredQuestions()]
             : [],
+        ...(this.#questionPlan ? { plan: { questionIds: this.#questions.map((_, index) => `q${index + 1}`) } } : {}),
         ...(shape.action.type === "CONCLUDE_HUNT" && shape.action.entityId !== undefined
           ? this.#measuredEntity(candidateEntities.get(shape.action.entityId))
           : {}),
@@ -940,6 +975,8 @@ export class HuntController {
         ratioToMedian: lead.ratioToMedian,
         covered: lead.covered,
       })),
+      questions: this.#planQuestions(),
+      profiles: this.#profiles,
       open: this.#openQuestions,
     })
     return {
@@ -1094,6 +1131,10 @@ export class HuntController {
         ? { expectedObservables: action.revisedObservables }
         : {}),
     }
+    // The observables the planner states are the hunt plan's questions.
+    if (this.#questionPlan && (action.revisedObservables ?? []).length > 0) {
+      this.#questions = action.revisedObservables!.slice(0, MAX_PLAN_QUESTIONS)
+    }
     return {
       summary: `refine ${target.id}`,
       outcomeLine: `statement revised (revision ${chain.length + 1})`,
@@ -1181,6 +1222,7 @@ export class HuntController {
       reprofiled.availability,
     )
     context.resolve({ ...context, profile: reprofiled.profile, reconciled })
+    for (const concept of action.concepts) this.#openedSources.add(concept)
     await this.#profileActivity(target, action.concepts, { ...context, profile: reprofiled.profile, reconciled })
     const populated = reprofiled.profile.fields.filter((field) => field.coverage > 0).length
     const peaks = this.#activityLeads()
@@ -1294,13 +1336,24 @@ export class HuntController {
     // language and translated exactly as a group-by entry is.
     let aggregate: AggregateShape | undefined =
       timeline === undefined ? undefined : { kind: "timeline", spanSeconds: timeline.spanSeconds }
-    if (action.type === "RUN_AGGREGATE_SEARCH" && action.measure === "distinct") {
-      const named = action.measureField ?? ""
-      const field = mapping.fieldMapping[named] ?? (Object.values(mapping.fieldMapping).includes(named) ? named : undefined)
-      if (field === undefined) {
-        return refused(fingerprint, target.id, `measureField is not exposed by the ${mapping.concept} mapping: ${named}`)
+    if (action.type === "RUN_AGGREGATE_SEARCH" && action.measure !== undefined && action.measure !== "count") {
+      // A measured field is named in the concept's language and translated
+      // exactly as a group-by entry is.
+      const physical = (named: string): string | undefined =>
+        mapping.fieldMapping[named] ?? (Object.values(mapping.fieldMapping).includes(named) ? named : undefined)
+      const named = action.measure === "profile" ? (action.measureFields ?? []) : action.measure === "describe" ? [] : [action.measureField ?? ""]
+      const fields = named.map(physical)
+      const unknown = named.filter((_, index) => fields[index] === undefined)
+      if (unknown.length > 0) {
+        return refused(fingerprint, target.id, `measured field(s) are not exposed by the ${mapping.concept} mapping: ${unknown.join(", ")}`)
       }
-      aggregate = { kind: "distinct", field }
+      const resolved = fields as string[]
+      aggregate =
+        action.measure === "profile"
+          ? { kind: "profile", fields: resolved }
+          : action.measure === "describe"
+            ? { kind: "describe" }
+            : { kind: action.measure, field: resolved[0]! }
     }
 
     // §11/§18 (TH6C): the REQUEST is clamped, never trusted. What the planner
@@ -1335,6 +1388,7 @@ export class HuntController {
       // the sourcetype's last event would overlap the next slice.
       (timeline === undefined ? this.#mappingWindow(mapping, context.profile, timeRangeSeconds) : undefined)
 
+    this.#openedSources.add(mapping.concept)
     // An entity narrows by its own field where this telemetry carries that
     // field. Elsewhere its VALUE is followed as a literal the events must
     // contain: the same address, name or file is spelled the same in every
@@ -1344,6 +1398,14 @@ export class HuntController {
     const followed = entities
       .filter((entity) => !ownFields.has(entity.field))
       .map((entity) => ({ origin: entity.field, value: entity.value }))
+    // Left out: only where this telemetry carries the entity's field.
+    const excluded =
+      action.type === "RUN_AGGREGATE_SEARCH"
+        ? (action.excludeEntityIds ?? [])
+            .map((id) => context.candidateEntities.get(id))
+            .filter((entity): entity is CandidateEntity => entity !== undefined && ownFields.has(entity.field))
+        : []
+    for (const entity of excluded) this.#excluded.add(entity.id)
 
     const intent: QueryIntent = {
       id: `intent-${timeline !== undefined ? "time" : stage === "AGGREGATION" ? "agg" : "ev"}-${this.queryLedger.all().length}`,
@@ -1373,15 +1435,33 @@ export class HuntController {
         action.type === "RUN_AGGREGATE_SEARCH"
           ? [
               ...action.groupBy.map((group) => mapping.fieldMapping[group] ?? group),
-              ...(aggregate?.kind === "distinct" ? [aggregate.field] : []),
+              ...(aggregate?.kind === "distinct" || aggregate?.kind === "max-length" ? [aggregate.field] : []),
+              ...(aggregate?.kind === "profile" ? aggregate.fields : []),
             ]
           : [...new Set(Object.values(mapping.fieldMapping))].slice(0, MAX_EVIDENCE_FIELDS),
       ...(ownEntities.length > 0 ? { entities: ownEntities } : {}),
       ...(followed.length > 0 ? { terms: followed } : {}),
+      ...(excluded.length > 0 ? { exclude: excluded.map((entity) => ({ field: entity.field, value: entity.value })) } : {}),
       provenance: derived(`planner:${target.id}`, mapping.confidence),
     }
 
-    const candidate = this.optimizer.optimize(intent, mapping, context.profile, context.reconciled)
+    // The builder refuses a shape it cannot render (a field both grouped by
+    // and measured, a describe with a group-by). That is a planner action that
+    // cannot be asked, so it is refused like one, and the search is given back.
+    let candidate: SPLCandidate
+    try {
+      candidate = this.optimizer.optimize(intent, mapping, context.profile, context.reconciled)
+    } catch (error) {
+      if (timeline === undefined) this.#budget.refundSearch(stage === "AGGREGATION" ? "aggregate" : "evidence")
+      const detail = `this search cannot be built: ${error instanceof Error ? error.message : String(error)}`
+      return {
+        summary: action.objective,
+        outcomeLine: detail,
+        execution: execution("refused", detail),
+        fingerprint,
+        hypothesisId: target.id,
+      }
+    }
     const decision: GuardDecision = this.guard.evaluate(
       candidate,
       intent,
@@ -1413,6 +1493,30 @@ export class HuntController {
         summary: action.objective,
         outcomeLine: detail,
         execution: execution("refused", detail, [earlier.id]),
+        fingerprint,
+        hypothesisId: target.id,
+      }
+    }
+
+    // A SEARCH KNOWN NOT TO FINISH IS NOT TRIED AGAIN. When an unnarrowed
+    // search of this source ran out of time, the time profile says how many
+    // events its window held; a window holding about as many or more is
+    // refused at once, with the width that does fit, instead of waiting out
+    // the same limit a second time.
+    const unnarrowed = ownEntities.length === 0 && followed.length === 0
+    const sourceKey = `${mapping.index}/${mapping.sourcetype ?? ""}`
+    const tooMany = this.#tooLarge.get(sourceKey)
+    const holds = this.#eventsIn(sourceKey, candidate.window)
+    if (timeline === undefined && unnarrowed && tooMany !== undefined && holds !== undefined && holds >= tooMany * TOO_LARGE_MARGIN) {
+      this.#budget.refundSearch(stage === "AGGREGATION" ? "aggregate" : "evidence")
+      const period = this.#activity.get(sourceKey)?.spanSeconds ?? 86_400
+      const detail =
+        `this window holds about ${holds} event(s) of ${mapping.concept}, and a search over ${tooMany} did not finish in time. ` +
+        `Search one period at a time ("desiredTimeRangeSeconds": ${period}, with the "windowEndOffsetSeconds" of the period you want), or narrow to an entity.`
+      return {
+        summary: action.objective,
+        outcomeLine: detail,
+        execution: execution("refused", detail),
         fingerprint,
         hypothesisId: target.id,
       }
@@ -1565,6 +1669,48 @@ export class HuntController {
         }
       }
 
+      if (intent.aggregate?.kind === "describe" && "rows" in result) {
+        const ownFieldNames = new Set(Object.values(mapping.fieldMapping))
+        const fields = describedFields(result.rows)
+          .filter((entry) => !PLATFORM_FIELDS.test(entry.field))
+          .sort((left, right) => right.events - left.events || left.field.localeCompare(right.field))
+          .slice(0, MAX_DESCRIBED_FIELDS)
+        this.#profiles.push({
+          of: populationFilter(intent),
+          source: `${mapping.index}/${mapping.sourcetype ?? ""}`,
+          fields: fields.map((entry) => ({
+            field: entry.field,
+            distinct: entry.distinct,
+            top: entry.top.map((value) => `${value.value.slice(0, MAX_SHOWN_VALUE)} (${value.count})`),
+          })),
+        })
+        // Each leading value can now be narrowed to or left out.
+        let added = 0
+        for (const entry of fields) {
+          if (!ownFieldNames.has(entry.field)) continue
+          for (const value of entry.top.slice(0, 3)) {
+            const id = `${entry.field}:${value.value}`
+            if (added >= MAX_DESCRIBED_ENTITIES || value.value === "" || value.value.length > MAX_SHOWN_VALUE || context.candidateEntities.has(id)) continue
+            context.candidateEntities.set(id, { id, field: entry.field, value: value.value, count: value.count })
+            added += 1
+          }
+        }
+        const events = fields.reduce((most, entry) => Math.max(most, entry.events), 0)
+        this.queryLedger.complete?.(recordId, {
+          executionStatus: decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok",
+          ...(decision.rewrittenSpl !== undefined ? { executedSPL: decision.rewrittenSpl } : {}),
+          resultSummary: { totalEvents: events, returnedRows: result.rows.length, elapsedMs: Date.now() - started },
+        })
+        if (action.questionIds !== undefined) this.#answers.set(recordId, action.questionIds)
+        return {
+          summary: action.objective,
+          outcomeLine: `${fields.length} field(s) described over ${events} event(s); ${added} leading value(s) became candidate entities`,
+          execution: execution("ok", `described ${fields.length} field(s) of ${events} event(s)`, [recordId]),
+          fingerprint,
+          hypothesisId: target.id,
+        }
+      }
+
       const context_ = {
         queryId: candidate.id,
         hypothesisId: target.id,
@@ -1579,6 +1725,7 @@ export class HuntController {
           : this.reducer.reduceEvidence(result, this.#queryBudget, context_)
 
       this.#lastReductionWarnings = reduced.warnings.map((warning) => warning.message)
+      if (timeline === undefined && action.questionIds !== undefined) this.#answers.set(recordId, action.questionIds)
 
       // A value followed into this telemetry and found there is a measured
       // link between the two sources; followed and not found, the link was
@@ -1622,15 +1769,22 @@ export class HuntController {
         this.surfaced.push({ queryId: recordId, entities: reduced.entities })
         // The same shape `observationsFrom` reads: one field, ranked among its peers.
         if (intent.groupBy.length === 1 && !(intent.entities ?? []).some((entity) => entity.field === intent.groupBy[0])) {
-          this.#measuredDimensions.add(intent.aggregate?.kind === "distinct" ? "breadth" : "volume")
+          const kind = intent.aggregate?.kind
+          this.#measuredDimensions.add(kind === "distinct" ? "breadth" : kind === "max-length" ? "length" : "volume")
+          if (kind === "profile") this.#measuredDimensions.add("breadth")
         }
-        for (const observation of observationsFrom(reduced, intent)) {
-          // One observation per entity and dimension: the strongest reading.
+        const rows = "rows" in result ? result.rows : []
+        for (const observation of [...observationsFrom(reduced, intent), ...profileObservations(rows, intent, reduced.queryId)]) {
+          // One observation per entity, dimension and population: the strongest
+          // reading. The same entity ranked inside another filter, or on the
+          // variety of another field, is another fact.
           const index = this.#observations.findIndex(
             (known) =>
               known.dimension === observation.dimension &&
               known.field === observation.field &&
-              known.value === observation.value,
+              known.value === observation.value &&
+              known.within === observation.within &&
+              known.measuredField === observation.measuredField,
           )
           if (index < 0) this.#observations.push(observation)
           else if (observation.ratioToMedian > (this.#observations[index]?.ratioToMedian ?? 0)) {
@@ -1652,6 +1806,13 @@ export class HuntController {
               // planner would then rank by position in an array.
               ...(entity.standing !== undefined ? { standing: entity.standing } : {}),
             })
+          }
+        }
+        // A profile's other columns travel with the entity they belong to.
+        if (intent.aggregate?.kind === "profile") {
+          for (const row of rows.slice(0, MAX_PROFILED_ENTITIES)) {
+            const known = context.candidateEntities.get(`${intent.groupBy[0]}:${String(row[intent.groupBy[0] ?? ""] ?? "")}`)
+            if (known !== undefined) known.measures = { ...known.measures, ...profileMeasures(row, intent) }
           }
         }
         return {
@@ -1728,6 +1889,10 @@ export class HuntController {
         executionStatus: "error",
         failure: { category: "provider-error", recoverable: true, message },
       })
+      // Out of time on an unnarrowed search: remember how much that window held.
+      if (timeline === undefined && unnarrowed && holds !== undefined && /did not complete|time[d]? ?out/i.test(message)) {
+        this.#tooLarge.set(sourceKey, Math.min(holds, tooMany ?? Infinity))
+      }
       // §2 (TH6C): a FAILED search is not an ABSENT environment. The failure is
       // recorded and nothing is fabricated from it — no empty evidence entry,
       // and no `refuted` verdict from a query that never returned.
@@ -1904,12 +2069,16 @@ export class HuntController {
           windowEndOffsetSeconds: lead.offsetSeconds,
           covered: lead.covered,
         })),
+        profiles: this.#profiles.slice(-MAX_SHOWN_PROFILES),
+        questions: this.#planQuestions(),
         searches: this.#searches(),
         lastReductionWarnings: this.#lastReductionWarnings,
       },
       unresolvedQuestions: [
         ...input.mappingResult.unmappedConcepts.map((concept) => `${concept.concept}: ${concept.reason}`),
         ...this.#openLeads(),
+        ...this.#unansweredQuestions(),
+        ...this.#dominanceHints(input.candidateEntities),
         // A claim about how much or how varied is open until it is measured
         // against the population; the analyzer supports nothing on it before.
         ...input.hypotheses.flatMap((hypothesis) =>
@@ -2004,8 +2173,52 @@ export class HuntController {
     return isRefusal(resolved) ? undefined : resolved
   }
 
+  /** The plan's questions with the searches that answered each, by search id. */
+  #planQuestions(): PlannerHuntState["evidence"]["questions"] {
+    const ids = searchIds(this.queryLedger.all())
+    return this.#questions.map((text, index) => {
+      const id = `q${index + 1}`
+      const searches = this.queryLedger
+        .all()
+        .filter((record) => (record.executionStatus === "ok" || record.executionStatus === "rewritten") && (this.#answers.get(record.id) ?? []).includes(id))
+        .map((record) => ids.get(record.id))
+        .filter((search): search is string => search !== undefined)
+      return { id, text, searches }
+    })
+  }
+
+  #unansweredQuestions(): string[] {
+    return this.#planQuestions()
+      .filter((question) => question.searches.length === 0)
+      .map((question) => `question ${question.id} has no search yet: ${question.text}`)
+  }
+
+  /**
+   * One entity holding most of a ranking is one answer and hides the others.
+   * Until some search has ranked without it, the planner is told so.
+   */
+  #dominanceHints(entities: readonly CandidateEntity[]): string[] {
+    return entities
+      .filter((entity) => entity.standing?.isLargest === true && entity.standing.shareOfTotal >= DOMINANT_SHARE && !this.#excluded.has(entity.id))
+      .slice(0, 2)
+      .map(
+        (entity) =>
+          `${entity.id} holds ${Math.round(entity.standing!.shareOfTotal * 100)}% of its ranking and can hide every other actor: ` +
+          `rank again with "excludeEntityIds": ["${entity.id}"] before settling on an entity`,
+      )
+  }
+
   #proposedFinding(): HuntFinding | undefined {
     return this.#finding
+  }
+
+  /** How many events of a source a window holds, by its time profile; unknown without one. */
+  #eventsIn(sourceKey: string, window: SearchWindow): number | undefined {
+    const profile = this.#activity.get(sourceKey)
+    if (profile === undefined || profile.buckets.length === 0) return undefined
+    const from = Date.parse(window.earliest)
+    const to = Date.parse(window.latest)
+    return profile.buckets.reduce((sum, bucket) => (bucket.startMs >= from && bucket.startMs < to ? sum + bucket.count : sum), 0)
   }
 
   /** The planner's searches, under the ids a conclusion cites. */
@@ -2216,14 +2429,37 @@ export class HuntController {
     result: TelemetryMappingResult,
     reconciled: ReconciledEnvironment,
   ): readonly PlannerConceptMapping[] {
+    // WHICH SOURCES ARE SHOWN IN FULL. An estate may hold hundreds of
+    // sourcetypes; a prompt cannot hold every field list. A source is shown
+    // with its fields when a named concept claimed it, when the hunt has
+    // opened or searched it, or when it ranks among the few whose own names
+    // share the most words with the brief. The rest are listed by name with a
+    // count of what is hidden, and are opened by naming them.
+    const shown = new Set(this.#openedSources)
+    const estate = result.mappings.filter((mapping) => mapping.concept === mapping.sourcetype)
+    const ranked = estate
+      .map((mapping) => ({ concept: mapping.concept, score: sourceRelevance(this.#briefWords, { name: mapping.concept, fields: Object.values(mapping.fieldMapping) }) }))
+      .sort((left, right) => right.score - left.score || left.concept.localeCompare(right.concept))
+    for (const entry of ranked.slice(0, MAX_SHOWN_SOURCES)) shown.add(entry.concept)
+    const samples = new Map(reconciled.profile.fields.map((field) => [`${field.sourcetype}\u0000${field.name}`, field.sampleValues]))
+
     return result.mappings.map((mapping) => {
       const firstField = Object.values(mapping.fieldMapping)[0]
       const record = reconciled.fields.find((field) => field.name === firstField)
+      const fields = [...new Set(Object.values(mapping.fieldMapping))]
+      const hidden = mapping.concept === mapping.sourcetype && !shown.has(mapping.concept)
+      const kinds: Record<string, string[]> = {}
+      for (const field of hidden ? [] : fields) {
+        const kind = fieldKind(samples.get(`${mapping.sourcetype ?? ""}\u0000${field}`) ?? [])
+        if (kind !== undefined && kind !== "number" && kind !== "time") (kinds[kind] ??= []).push(field)
+      }
       return {
         concept: mapping.concept,
         index: mapping.index,
         ...(mapping.sourcetype !== undefined ? { sourcetype: mapping.sourcetype } : {}),
-        usableFields: Object.values(mapping.fieldMapping),
+        ...(Object.keys(kinds).length === 0 ? {} : { kinds }),
+        ...(hidden ? { fieldsHidden: fields.length } : {}),
+        usableFields: hidden ? [] : Object.values(mapping.fieldMapping),
         verification: mapping.verification,
         executable: record?.executionAllowed ?? mapping.verification !== "absent",
         notes: [
@@ -2865,6 +3101,8 @@ interface CandidateEntity {
   count: number
   /** §19: the entity's standing in its own field's distribution, when computed. */
   standing?: ObservedEntity["standing"]
+  /** Its other numbers from a profile aggregate. */
+  measures?: Readonly<Record<string, number | string>>
 }
 
 interface Facts {
@@ -2934,6 +3172,24 @@ interface ApplyContext {
  */
 /** Raw events an evidence search projects: the concept's roles first, then the fullest fields. */
 const MAX_EVIDENCE_FIELDS = 24
+/** How many of the estate's own sources are shown with their fields before any is opened. */
+const MAX_SHOWN_SOURCES = 6
+/** A window holding this share of a size that ran out of time is not tried. */
+const TOO_LARGE_MARGIN = 0.8
+
+/** The planner sees the newest few describe results; older ones stay in the summary. */
+const MAX_SHOWN_PROFILES = 3
+const MAX_DESCRIBED_FIELDS = 30
+const MAX_DESCRIBED_ENTITIES = 30
+const MAX_PROFILED_ENTITIES = 25
+/** A value longer than this is shown cut, and is not offered as an entity. */
+const MAX_SHOWN_VALUE = 120
+
+/** A hunt plan holds at most this many questions; a brief that asks for more is two hunts. */
+const MAX_PLAN_QUESTIONS = 8
+/** An entity with at least this share of a ranking dominates it. */
+const DOMINANT_SHARE = 0.5
+
 /** The planner is pointed at the heaviest few periods of a sourcetype, not at every one. */
 const MAX_ACTIVITY_LEADS = 3
 

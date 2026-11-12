@@ -101,6 +101,10 @@ export interface HuntSummary {
     covered?: { earliest: string; latest: string }
   }
   traced: {
+    /** The hunt plan: each question the brief was restated as, and the searches that answered it. */
+    questions?: readonly { id: string; text: string; searches: readonly string[] }[]
+    /** What describe aggregates returned: per field, how many values and which lead. */
+    profiles?: readonly { of: string; source: string; fields: readonly { field: string; distinct: number; top: readonly string[] }[] }[]
     /** Periods far busier than the median period, and whether a population search looked there. */
     peaks: readonly { source: string; start: string; count: number; ratioToMedian: number; covered: boolean }[]
     searches: readonly HuntSearchSummary[]
@@ -145,7 +149,16 @@ export function searchQuestion(record: QueryRecord): string {
   const scope = within === "" ? "" : ` within ${within}`
   if (record.stage !== "AGGREGATION") return `raw events${scope}`
   const by = intent.groupBy.length === 0 ? "" : ` by ${intent.groupBy.join(", ")}`
-  const measure = intent.aggregate?.kind === "distinct" ? `distinct ${intent.aggregate.field}` : "count"
+  const shape = intent.aggregate
+  if (shape?.kind === "describe") return `every field${scope}`
+  const measure =
+    shape?.kind === "distinct"
+      ? `distinct ${shape.field}`
+      : shape?.kind === "max-length"
+        ? `longest ${shape.field}`
+        : shape?.kind === "profile"
+          ? `count, distinct ${shape.fields.join(", distinct ")}, first and last seen`
+          : "count"
   return `${measure}${by}${scope}`
 }
 
@@ -223,6 +236,8 @@ export function buildHuntSummary(input: {
   observations: readonly MeasuredObservation[]
   evidence: readonly EvidenceLedgerEntry[]
   peaks: HuntSummary["traced"]["peaks"]
+  questions?: NonNullable<HuntSummary["traced"]["questions"]>
+  profiles?: NonNullable<HuntSummary["traced"]["profiles"]>
   open: readonly string[]
 }): HuntSummary {
   const ids = searchIds(input.records)
@@ -271,6 +286,8 @@ export function buildHuntSummary(input: {
       ...(instants.length === 0 ? {} : { covered: { earliest: instants[0]!, latest: instants.at(-1)! } }),
     },
     traced: {
+      ...(input.questions === undefined || input.questions.length === 0 ? {} : { questions: input.questions }),
+      ...(input.profiles === undefined || input.profiles.length === 0 ? {} : { profiles: input.profiles }),
       peaks: input.peaks,
       searches: planned.map((record) => searchSummary(record, ids.get(record.id)!)),
       observations: input.observations.map((observation) => ({
@@ -307,6 +324,9 @@ export function summaryLines(summary: HuntSummary): string[] {
       `${s.covered === undefined ? "" : `; between ${s.covered.earliest} and ${s.covered.latest}`}`,
     `planner: ${s.plannerTurns} turn(s), ${s.refusedActions} refused, ${s.plannerFailures} call(s) without an answer`,
   ]
+  for (const question of summary.traced.questions ?? []) {
+    lines.push(`question ${question.id}: ${question.text} — ${question.searches.length === 0 ? "no search answered it" : `answered by ${question.searches.join(", ")}`}`)
+  }
   for (const peak of summary.traced.peaks) {
     lines.push(`peak: ${peak.source} on ${peak.start.slice(0, 10)}, ${peak.ratioToMedian} times the median period${peak.covered ? "" : " (not searched)"}`)
   }
@@ -316,7 +336,7 @@ export function summaryLines(summary: HuntSummary): string[] {
   for (const observation of strongest) {
     lines.push(
       observation.linkedTo === undefined
-        ? `measured: ${observation.entityId} ${observation.dimension}${observation.measuredField === undefined ? "" : ` (distinct ${observation.measuredField})`} ${observation.ratioToMedian} times the median across ${observation.population} entities${observation.within === undefined ? "" : ` within ${observation.within}`}`
+        ? `measured: ${observation.entityId} ${observation.dimension}${observation.measuredField === undefined ? "" : ` (${observation.dimension === "length" ? "longest" : "distinct"} ${observation.measuredField})`} ${observation.ratioToMedian} times the median across ${observation.population} entities${observation.within === undefined ? "" : ` within ${observation.within}`}`
         : `measured: ${observation.entityId} also present in ${observation.linkedTo} (${observation.events} event(s))`,
     )
   }

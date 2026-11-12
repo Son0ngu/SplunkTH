@@ -228,6 +228,7 @@ export class SplOptimizer {
     // silently returned nothing and read as a negative finding.
     for (const clause of entityClauses(intent.entities)) terms.push(clause)
     for (const clause of termClauses(intent.terms)) terms.push(clause)
+    for (const clause of entityClauses(intent.exclude)) terms.push(`NOT ${clause}`)
 
     terms.push(renderWindow(window))
     const head = `search ${terms.join(" ")}`
@@ -276,6 +277,21 @@ export class SplOptimizer {
     // keeps the column name `count`, so the sort and every reader stay as they
     // are and only the meaning of the number changes.
     const shape = intent.aggregate ?? { kind: "count" }
+    if (shape.kind === "describe") {
+      if (groupBy.length > 0) throw new Error("a describe aggregate summarises every field and takes no group-by field")
+      return `${head} | fieldsummary maxvals=${DESCRIBE_TOP_VALUES} | fields field count distinct_count values`
+    }
+    if (shape.kind === "profile") {
+      if (groupBy.length === 0) throw new Error("a profile aggregate needs a group-by field")
+      if (shape.fields.some((field) => groupBy.includes(field))) throw new Error("a profile aggregate cannot measure a field it groups by")
+      // Plain column names: a field's own name may hold characters an alias cannot.
+      const variety = shape.fields.map((field, index) => `dc(${field}) as dc_${index + 1}`).join(" ")
+      return `${head} | stats count ${variety} min(_time) as first_seen max(_time) as last_seen${by} | sort - count`
+    }
+    if (shape.kind === "max-length") {
+      if (groupBy.length === 0) throw new Error("a max-length aggregate needs a group-by field")
+      return `${head} | eval measured_length=len('${shape.field}') | stats max(measured_length) as count${by} | sort - count`
+    }
     if (shape.kind === "distinct") {
       if (groupBy.length === 0) throw new Error("a distinct aggregate needs at least one group-by field")
       if (groupBy.includes(shape.field)) throw new Error("a distinct aggregate cannot measure a field it groups by")
@@ -458,6 +474,9 @@ export function entityClauses(
     return terms.length === 1 ? terms[0]! : `(${terms.join(" OR ")})`
   })
 }
+
+/** How many leading values of each field a describe aggregate returns. */
+export const DESCRIBE_TOP_VALUES = 5
 
 /** Quoted literals: values of one origin are alternatives, origins narrow together. */
 export function termClauses(terms: QueryIntent["terms"]): string[] {

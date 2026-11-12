@@ -155,12 +155,17 @@ export class QueryGuard {
         })
       }
     }
-    if (intent.aggregate?.kind === "distinct" && !isBareFieldIdentifier(intent.aggregate.field)) {
-      reasons.push({
-        code: "invalid-identifier",
-        message: `intent measures "${intent.aggregate.field}", which is not a bare field identifier`,
-        severity: "deny",
-      })
+    const shape = intent.aggregate
+    const measured =
+      shape === undefined ? [] : shape.kind === "profile" ? shape.fields : shape.kind === "distinct" || shape.kind === "max-length" ? [shape.field] : []
+    for (const field of measured) {
+      if (!isBareFieldIdentifier(field)) {
+        reasons.push({
+          code: "invalid-identifier",
+          message: `intent measures "${field}", which is not a bare field identifier`,
+          severity: "deny",
+        })
+      }
     }
     for (const field of intent.requiredFields) {
       if (!isBareFieldIdentifier(field)) {
@@ -171,7 +176,7 @@ export class QueryGuard {
         })
       }
     }
-    for (const entity of intent.entities ?? []) {
+    for (const entity of [...(intent.entities ?? []), ...(intent.exclude ?? [])]) {
       if (!isBareFieldIdentifier(entity.field)) {
         reasons.push({
           code: "invalid-identifier",
@@ -610,7 +615,7 @@ function inferRowRequest(spl: string): number | undefined {
  */
 function rawEventRequest(spl: string, intent: QueryIntent): number | undefined {
   const explicit = intent.stage === "EVIDENCE" || intent.stage === "VALIDATION"
-  const looksRaw = !/\|\s*stats\b|\|\s*tstats\b|\|\s*timechart\b|\|\s*top\b/i.test(spl)
+  const looksRaw = !/\|\s*stats\b|\|\s*tstats\b|\|\s*timechart\b|\|\s*top\b|\|\s*fieldsummary\b/i.test(spl)
   if (!explicit && !looksRaw) return undefined
 
   const head = inferRowRequest(spl)

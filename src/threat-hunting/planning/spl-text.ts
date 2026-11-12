@@ -126,7 +126,10 @@ export function bareTerm(term: string): string {
  * containing whitespace, `|`, `=`, quotes or backticks is a different query.
  */
 export function isBareFieldIdentifier(value: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value)
+  // `{}` marks a multivalue or nested field as the platform names it
+  // (`part_filename{}`, `answers{}.name`). A pair of braces with nothing
+  // between them ends no term and starts no command.
+  return /^[A-Za-z_][A-Za-z0-9_.-]*(\{\}[A-Za-z0-9_.-]*)*$/.test(value)
 }
 
 /**

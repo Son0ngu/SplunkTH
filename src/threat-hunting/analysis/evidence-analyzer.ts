@@ -575,7 +575,7 @@ export class EvidenceAnalyzer {
           const links = own.filter((observation) => observation.dimension === "linkage")
           return `linkage: the value is also present in ${links.map((link) => `${link.linkedTo} (${link.measure} event(s))`).join(", ")}`
         }
-        const of = best?.measuredField === undefined ? "" : ` (distinct ${best.measuredField})`
+        const of = best?.measuredField === undefined ? "" : ` (${dimension === "length" ? "longest" : "distinct"} ${best.measuredField})`
         const within = best?.within === undefined ? "" : ` within ${best.within}`
         return `${dimension}${of} ${best?.ratioToMedian} times the median across ${best?.population} entities${within}`
       })

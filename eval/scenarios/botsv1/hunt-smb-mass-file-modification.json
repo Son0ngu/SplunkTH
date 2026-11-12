@@ -1,0 +1,16 @@
+{
+  "id": "hunt-smb-mass-file-modification",
+  "threat": {
+    "id": "hunt-smb-mass-file-modification",
+    "kind": "threat-intelligence",
+    "title": "Workstation performing ransomware-like file modifications over SMB",
+    "text": "Threat context:\nHypothesis: A workstation may be rapidly modifying large numbers of documents on\na remote file server.\n\nProfile SMB file-write activity by source workstation, destination server, file\nextension and distinct target path. Identify outliers with a high distinct-file\ncount over a short period, especially when several file types or local profile\nfiles are also modified.\n\nCorrelate the outlier with Windows share-access and file-change events. Report\nmeasured blast radius separately for local and remote files. Do not equate\nordinary SMB access with encryption."
+  },
+  "expect": {
+    "verdict": "supported",
+    "findingAnyOf": [
+      "192.168.250.100",
+      "we8105desk"
+    ]
+  }
+}

@@ -186,9 +186,15 @@ describe("hunt graph — from structured events", () => {
     assert.ok(hasEdge(graph, "query:query-a-0", "query:query-b-1", "next"))
     assert.ok(hasEdge(graph, "query:query-b-1", "ana:ev-0", "assessed"))
     const finding = node(graph, "ana:ev-0")
-    assert.equal(finding.label, "supporting 75%")
+    assert.equal(finding.label, "The source requested administrati…")
     assert.equal(finding.state, "supporting")
+    assert.equal(fact(finding, "Finding"), "The source requested administrative paths.")
     assert.equal(fact(finding, "Rests on"), "#2 evidence")
+    assert.equal(
+      graph.edges.some((edge) => edge.kind === "assessed" && (edge.from.startsWith("ent:") || edge.to.startsWith("ent:"))),
+      false,
+      "findings may rest on a query, hypothesis or run, never on an entity",
+    )
   })
 
   it("carries the guarded SPL and the numbers of a query", () => {
@@ -391,7 +397,8 @@ describe("hunt graph — events without structured data", () => {
   it("does not guess which query a finding rests on", () => {
     assert.ok(hasEdge(graph, "run", "ana:ev-0", "assessed"))
     const finding = node(graph, "ana:ev-0")
-    assert.equal(finding.label, "neutral 40%")
+    assert.equal(finding.label, "Matching events carry no distingu…")
+    assert.equal(fact(finding, "Finding"), "Matching events carry no distinguishing property.")
     assert.equal(fact(finding, "Rests on"), undefined)
   })
 

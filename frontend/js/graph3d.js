@@ -27,7 +27,7 @@ import {
   zoom,
 } from "./graph3d-core.js"
 
-const BASE_RADIUS = { run: 13, hypothesis: 10.5, query: 9.5, telemetry: 10.5, entity: 6, analysis: 8 }
+const BASE_RADIUS = { run: 13, hypothesis: 10.5, query: 9.5, telemetry: 10.5, entity: 6, analysis: 9.5 }
 const LABEL_RANK = { run: 0, hypothesis: 1, query: 2, telemetry: 3, analysis: 4, entity: 5 }
 const MAX_LABELS = 46
 const PULSE_MS = 1600
@@ -383,12 +383,15 @@ export function createGraph3d({ onSelect = () => {} } = {}) {
 
   function fillOf(node) {
     if (node.kind === "entity") return palette[node.state === "drilled" ? "drilled" : node.state === "outlier" ? "outlier" : "entity"]
-    if (node.kind === "analysis") return palette[STATE_COLOR[node.state] ?? "analysis"]
+    // A finding keeps its semantic purple even when its stance is neutral.
+    // State belongs on the ring; using the neutral grey as the fill made a
+    // triangular finding look like an entity in a dense cluster.
+    if (node.kind === "analysis") return palette.analysis
     return palette[node.kind] ?? palette.entity
   }
 
   function ringOf(node) {
-    if (node.kind === "query" || node.kind === "run") return palette[STATE_COLOR[node.state] ?? "info"]
+    if (node.kind === "query" || node.kind === "run" || node.kind === "analysis") return palette[STATE_COLOR[node.state] ?? "info"]
     return undefined
   }
 

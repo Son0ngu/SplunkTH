@@ -46,6 +46,7 @@ import {
 import type { ThreatHuntActionBoundary } from "../threat-hunting/runtime/action-executor.ts"
 import { analysisTraceData, queryTraceData, resultTraceData } from "../threat-hunting/runtime/trace-facts.ts"
 import { summaryLines } from "../threat-hunting/autonomy/hunt-summary.ts"
+import { CachedSplunkProvider, ProviderCache } from "../threat-hunting/splunk/cached-provider.ts"
 import type { JsonValue } from "../types/json.ts"
 import type { HuntTraceData } from "../threat-hunting/runtime/types.ts"
 import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
@@ -205,6 +206,7 @@ export function readThreatInput(text: string, source = "threat file"): ThreatInp
  * it was measured over.
  */
 const DEFAULT_DISCOVERY_LOOKBACK_SECONDS = 60 * 60
+const PROVIDER_CACHES = new Map<string, ProviderCache>()
 
 export interface EvidencePlane {
   readonly splunk: SplunkProvider
@@ -278,6 +280,8 @@ export function evidencePlane(env: Readonly<Record<string, string | undefined>>)
     transport,
     discoveryIndexes,
     discoveryLookbackSeconds: DEFAULT_DISCOVERY_LOOKBACK_SECONDS,
+    // Eight more windows of history, so a sourcetype that went quiet is still found.
+    discoveryHistoryWindows: 8,
     // A Windows estate splits one raw sourcetype into 150+ fields; the default
     // 100-field cap can cut the lowercase `new_process_name` (the basename) and
     // leave only `New_Process_Name` (the full path), which a rule's actor never
@@ -285,8 +289,16 @@ export function evidencePlane(env: Readonly<Record<string, string | undefined>>)
     maxProfiledFields: 200,
     ...(estateWindow === undefined ? {} : { estateWindow }),
   })
+  // One memory per endpoint for the life of the process: the hunts of a
+  // console, or the runs of an evaluation, stop repeating each other's
+  // discovery and searches.
+  let cache = PROVIDER_CACHES.get(endpoint)
+  if (cache === undefined) {
+    cache = new ProviderCache()
+    PROVIDER_CACHES.set(endpoint, cache)
+  }
   return {
-    splunk,
+    splunk: new CachedSplunkProvider(splunk, cache),
     label: "live Splunk MCP",
     ping: (signal?: AbortSignal) => transport.ping(signal),
   }
@@ -521,7 +533,9 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     // Every search still passes the guard and the SOC approval gate.
     huntBudget: {
       ...DEFAULT_PLANNER_BUDGET,
-      maxPlannerTurns: 24,
+      maxPlannerTurns: 30,
+      // Opening a source the brief's wording did not point at costs one of these.
+      maxTelemetryVerifications: 6,
       maxAggregateSearches: 10,
       maxEvidenceSearches: 4,
       maxTotalQueries: 12,
@@ -536,6 +550,10 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     },
     // The estate decides what can be asked: every live sourcetype and field.
     estateSources: true,
+    // The brief is restated as questions first, and every search answers one.
+    // That is a protocol with the model planner; an injected planner follows
+    // whatever script its caller wrote.
+    questionPlan: options.dependencies?.planner === undefined,
     // 30s was too tight for a live reasoning model behind a proxy.
     plannerTimeoutMs: 90_000,
     now,
