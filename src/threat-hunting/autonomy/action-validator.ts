@@ -353,6 +353,36 @@ export function validateAction(raw: unknown): ValidationResult {
           message: "`candidateEntityIds`, when present, must be an array of strings.",
         })
       }
+      const measure = raw["measure"]
+      if (measure !== undefined && measure !== "count" && measure !== "distinct") {
+        violations.push({
+          code: "wrong-field-type",
+          field: "measure",
+          message: "`measure`, when present, must be \"count\" or \"distinct\".",
+        })
+      }
+      const measureField = raw["measureField"]
+      if (measure === "distinct") {
+        if (typeof measureField !== "string" || measureField.trim() === "") {
+          violations.push({
+            code: "missing-field",
+            field: "measureField",
+            message: "`measure: \"distinct\"` requires `measureField`: the field whose different values are counted.",
+          })
+        } else if (!isBareFieldIdentifier(measureField)) {
+          violations.push({
+            code: "invalid-identifier",
+            field: "measureField",
+            message: `measureField "${measureField}" is not a bare field identifier.`,
+          })
+        }
+      } else if (measureField !== undefined) {
+        violations.push({
+          code: "wrong-field-type",
+          field: "measureField",
+          message: "`measureField` is only meaningful with `measure: \"distinct\"`.",
+        })
+      }
       break
     }
 
@@ -368,6 +398,16 @@ export function validateAction(raw: unknown): ValidationResult {
             "RUN_EVIDENCE_SEARCH requires `candidateEntityIds`. Raw evidence is retrieved for entities a prior " +
             "aggregate surfaced (§19) — with none named, there is nothing to narrow to.",
         })
+      }
+      if (raw["concepts"] !== undefined) {
+        const concepts = asStringArray(raw["concepts"])
+        if (concepts === undefined || concepts.length === 0) {
+          violations.push({
+            code: "wrong-field-type",
+            field: "concepts",
+            message: "`concepts`, when present on RUN_EVIDENCE_SEARCH, must be a non-empty array of strings.",
+          })
+        }
       }
       validateTimeRange(raw["desiredTimeRangeSeconds"], violations)
       validateWindowOffset(raw["windowEndOffsetSeconds"], violations)
@@ -423,6 +463,27 @@ export function validateAction(raw: unknown): ValidationResult {
           field: "conclusion",
           message: `CONCLUDE_HUNT requires one of: ${CONCLUSIONS.join(", ")}.`,
         })
+      }
+      // The entity and the searches that measured it are named together.
+      const entityId = raw["entityId"]
+      const measurementIds = raw["measurementIds"]
+      if (entityId !== undefined || measurementIds !== undefined) {
+        const cited = asStringArray(measurementIds)
+        if (typeof entityId !== "string" || entityId.trim() === "") {
+          violations.push({
+            code: "wrong-field-type",
+            field: "entityId",
+            message: "`entityId`, when a conclusion names one, is the id of one candidate entity, with `measurementIds`.",
+          })
+        }
+        if (cited === undefined || cited.length === 0 || cited.some((id) => !/^s[1-9]\d*$/.test(id))) {
+          violations.push({
+            code: "wrong-field-type",
+            field: "measurementIds",
+            message:
+              "`measurementIds`, when a conclusion names an entity, is a non-empty array of search ids from `evidence.searches` (s1, s2, …).",
+          })
+        }
       }
       break
     }
@@ -545,6 +606,20 @@ export interface StateValidationContext {
   /** §21: whether any supporting evidence exists at all. */
   hasSupportingEvidence: boolean
   evidenceAvailability: "available" | "partial" | "unavailable"
+  /**
+   * Periods the hunt was pointed at and has not searched, while a search can
+   * still be run. No conclusion is taken before they are looked at. The
+   * controller passes none once the search budget is spent, so a hunt can
+   * always stop.
+   */
+  openLeads?: readonly string[]
+  /**
+   * For each candidate entity, the ids of the searches that measured it. A
+   * conclusion that names an entity may cite only these.
+   */
+  entityMeasurements?: Readonly<Record<string, readonly string[]>>
+  /** The entities whose raw events were retrieved, so a person can read what they did. */
+  entitiesRead?: readonly string[]
 }
 
 /**
@@ -604,8 +679,35 @@ export function validateAgainstState(
   // §21/§34.H: a conclusion must be justified by the analyzer's verdict and the
   // availability of the plane the claim rests on. The planner's view is recorded
   // either way — as a rejected conclusion, if it disagrees.
+  // A conclusion about one entity cites searches that measured THAT entity.
+  // The numbers are then read from those searches, never from the planner.
+  let proposesFinding = false
+  if (action.type === "CONCLUDE_HUNT" && action.entityId !== undefined) {
+    const measured = context.entityMeasurements?.[action.entityId]
+    if (!context.candidateEntityIds.includes(action.entityId) || measured === undefined) {
+      violations.push({
+        code: "unknown-entity",
+        field: "entityId",
+        message: `\`${action.entityId}\` is not an entity any search of this hunt measured. Name one from \`evidence.candidateEntities\`.`,
+      })
+    } else {
+      const foreign = (action.measurementIds ?? []).filter((id) => !measured.includes(id))
+      if (foreign.length > 0) {
+        violations.push({
+          code: "conclusion-not-justified",
+          field: "measurementIds",
+          message:
+            `search(es) ${foreign.join(", ")} did not measure \`${action.entityId}\`. The searches that did: ` +
+            `${measured.join(", ") || "(none)"}. Cite only those; the numbers are read from them.`,
+        })
+      } else {
+        proposesFinding = (context.entitiesRead ?? []).includes(action.entityId)
+      }
+    }
+  }
+
   if (action.type === "CONCLUDE_HUNT") {
-    const rejection = checkConclusion(action.conclusion, context)
+    const rejection = checkConclusion(action.conclusion, context, proposesFinding)
     if (rejection !== undefined) {
       violations.push({
         code: "conclusion-not-justified",
@@ -645,7 +747,15 @@ export function validateAgainstState(
 function checkConclusion(
   conclusion: HuntConclusion,
   context: StateValidationContext,
+  proposesFinding = false,
 ): string | undefined {
+  const lead = context.openLeads?.[0]
+  if (lead !== undefined) {
+    return (
+      `cannot conclude \`${conclusion}\` yet — ${lead}. A conclusion reached without looking where the activity ` +
+      `is says nothing about it. Run that search first.`
+    )
+  }
   if (conclusion === "inconclusive" || conclusion === "insufficient-environment") {
     return undefined
   }
@@ -661,11 +771,19 @@ function checkConclusion(
   }
 
   if (conclusion === "supported") {
+    // A PROPOSED FINDING IS NOT A VERDICT. Naming one entity whose raw events
+    // were read, with the searches that measured it, is recorded as the
+    // planner's proposal for a person to decide; the hunt's status stays what
+    // the evidence rules carry. So it is accepted here where an unsupported
+    // `supported` is refused, and only a `refuted` analyzer still blocks it.
+    if (proposesFinding && context.analyzerVerdict !== "refuted") return undefined
     // §34.H: supported with no supporting evidence is the headline attack.
     if (!context.hasSupportingEvidence) {
       return (
         "cannot conclude `supported` — no evidence-ledger entry has a `supporting` stance. A conclusion the " +
-        "evidence does not carry is refused (§21); the analyzer's verdict decides, not the planner's confidence."
+        "evidence does not carry is refused (§21); the analyzer's verdict decides, not the planner's confidence. " +
+        "If the measurements point at one entity whose raw events you have read, name it with `entityId` and " +
+        "`measurementIds`: that is recorded as a proposed finding for a person to decide."
       )
     }
     if (context.analyzerVerdict === "refuted") {

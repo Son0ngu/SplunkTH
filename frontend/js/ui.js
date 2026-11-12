@@ -7,6 +7,8 @@ export function h(tag, attrs = {}, ...children) {
     if (key === "class") node.className = value
     else if (key === "text") node.textContent = value
     else if (key === "dataset") Object.assign(node.dataset, value)
+    // The page's CSP (style-src 'self') discards a style attribute; properties set one by one are allowed.
+    else if (key === "style") for (const [property, set] of Object.entries(value)) node.style.setProperty(property, set)
     else if (key.startsWith("on") && typeof value === "function") {
       node.addEventListener(key.slice(2).toLowerCase(), value)
     } else node.setAttribute(key, value === true ? "" : String(value))
@@ -100,7 +102,7 @@ export function table(headers, rows, options = {}) {
       ? h("tr", {}, h("td", { colspan: headers.length, class: "muted" }, options.empty ?? "Nothing to show."))
       : rows.map((row) => h("tr", {}, row.map((cell) => h("td", {}, cell)))),
   )
-  return h("div", { class: "table-wrap" }, h("table", {}, head, body))
+  return h("div", { class: options.scroll === true ? "table-wrap table-wrap--scroll" : "table-wrap" }, h("table", {}, head, body))
 }
 
 export function codeBlock(text, label) {
@@ -124,18 +126,95 @@ const TRACE_GROUPS = {
   Analysis: /\s(analysis|verdict|record|detection)\s/,
 }
 
-/** The trace log with category chips. Filtering is local: no refetch. */
-export function traceBlock(lines) {
-  const log = logBlock(lines)
+/** How close to the end counts as "reading the latest lines", in pixels. */
+const TAIL_SLACK = 28
+
+/**
+ * The live trace: a scrolling log with category chips.
+ *
+ * One instance lives for as long as its run is on screen, and `update` only
+ * appends. That is the whole fix for the log that could not be scrolled: it
+ * used to be rebuilt on every poll, which threw the reader back to the top and
+ * reset the chosen filter once a second. Now the reader's place is kept; the
+ * log follows new lines only while the reader is already at the end, and
+ * otherwise offers a button to jump there.
+ */
+export function createTrace() {
+  let all = []
+  let filter = "All"
+  let unseen = 0
+  const log = h("div", { class: "log trace-log", role: "log", tabindex: "0", "aria-label": "Hunt trace" })
+  const jump = h("button", { type: "button", class: "trace-jump", hidden: true, onClick: () => toEnd() })
   const chips = Object.keys(TRACE_GROUPS).map((name) =>
     h("button", { type: "button", class: "chip", "aria-pressed": String(name === "All"), onClick: () => select(name) }, name),
   )
-  function select(name) {
-    for (const chip of chips) chip.setAttribute("aria-pressed", String(chip.textContent === name))
-    const kept = lines.filter((line) => TRACE_GROUPS[name].test(line))
-    log.textContent = kept.length === 0 ? `No ${name.toLowerCase()} events yet.` : kept.join("\n")
+
+  const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight <= TAIL_SLACK
+  const lineNode = (line) => h("div", { class: "log-line" }, line)
+
+  function toEnd() {
+    log.scrollTop = log.scrollHeight
+    unseen = 0
+    jump.hidden = true
   }
-  return h("div", {}, h("div", { class: "trace-filters", role: "group", "aria-label": "Filter trace" }, chips), log)
+
+  function redraw() {
+    const kept = all.filter((line) => TRACE_GROUPS[filter].test(line))
+    replaceContent(
+      log,
+      kept.length === 0 ? h("div", { class: "log-line muted" }, `No ${filter.toLowerCase()} events yet.`) : kept.map(lineNode),
+    )
+    toEnd()
+  }
+
+  function select(name) {
+    filter = name
+    for (const chip of chips) chip.setAttribute("aria-pressed", String(chip.textContent === name))
+    redraw()
+  }
+
+  log.addEventListener("scroll", () => {
+    if (atEnd()) {
+      unseen = 0
+      jump.hidden = true
+    }
+  })
+
+  return {
+    node: h(
+      "div",
+      { class: "trace" },
+      h("div", { class: "trace-filters", role: "group", "aria-label": "Filter trace" }, chips),
+      h("div", { class: "trace-frame" }, log, jump),
+    ),
+    /** `lines` is the whole trace so far; only what is new is added to the page. */
+    update(lines) {
+      const grown =
+        all.length > 0 && lines.length >= all.length && lines[0] === all[0] && lines[all.length - 1] === all[all.length - 1]
+      if (!grown) {
+        const first = all.length === 0
+        all = [...lines]
+        redraw()
+        if (first) window.requestAnimationFrame(toEnd)
+        return
+      }
+      const added = lines.slice(all.length)
+      if (added.length === 0) return
+      all = [...lines]
+      const fresh = added.filter((line) => TRACE_GROUPS[filter].test(line))
+      if (fresh.length === 0) return
+      const follow = atEnd()
+      if (log.firstElementChild?.classList.contains("muted")) replaceContent(log)
+      log.append(...fresh.map(lineNode))
+      if (follow) {
+        toEnd()
+      } else {
+        unseen += fresh.length
+        jump.textContent = `↓ ${unseen} new`
+        jump.hidden = false
+      }
+    },
+  }
 }
 
 export function emptyState(title, text, action) {

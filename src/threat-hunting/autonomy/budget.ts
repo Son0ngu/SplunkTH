@@ -65,6 +65,19 @@ export interface HuntBudget {
    * feedback; the threshold is what stops a planner that never corrects.
    */
   maxInvalidActions: number
+  /**
+   * How many searches the system itself may spend, per sourcetype, on reading
+   * when that sourcetype was active (one per search window of history, newest
+   * first). They are index-summary reads, counted apart from the planner's
+   * searches. 0: no time profile, and the hunt sees only the windows the
+   * planner asks for.
+   */
+  maxActivityProfileSearches: number
+  /**
+   * How many planner calls in a row may fail (provider error, timeout) before
+   * the hunt ends as `planner-error`. Each failed call still costs a turn.
+   */
+  maxPlannerFailures: number
 }
 
 /**
@@ -86,6 +99,10 @@ export const DEFAULT_HUNT_BUDGET: HuntBudget = {
   maxRefinements: 3,
   maxRepeatedActions: 2,
   maxInvalidActions: 2,
+  // Off in the test-sized default: a budget states every search a hunt may cost.
+  maxActivityProfileSearches: 0,
+  // One retry: a transient blip does not end the hunt, a second failure does.
+  maxPlannerFailures: 2,
 }
 
 /**
@@ -172,6 +189,12 @@ export class BudgetLedger {
     }
     this.#aggregateSearches += 1
     return true
+  }
+
+  /** Returns the unit of a search that was refused before it reached Splunk. */
+  refundSearch(kind: "aggregate" | "evidence"): void {
+    if (kind === "aggregate") this.#aggregateSearches = Math.max(0, this.#aggregateSearches - 1)
+    else this.#evidenceSearches = Math.max(0, this.#evidenceSearches - 1)
   }
 
   spendEvidenceSearch(): boolean {

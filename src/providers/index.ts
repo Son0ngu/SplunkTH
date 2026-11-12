@@ -9,7 +9,7 @@
  * produces a message that names the VARIABLE rather than the value.
  */
 
-import { DeepSeekProvider, deepSeekOptionsFromEnv } from "./deepseek.ts"
+import { DeepSeekProvider, deepSeekOptionsFromEnv, modelOptionsFromEnv } from "./deepseek.ts"
 import type { Provider } from "../types/provider.ts"
 
 export interface CreateProviderOptions {
@@ -23,12 +23,14 @@ export interface CreateProviderOptions {
 
 export function createProvider(options: CreateProviderOptions): Provider {
   switch (options.id) {
-    case "deepseek": {
+    case "deepseek":
+    case "openai-compatible": {
       const env = options.env ?? process.env
-      const { options: dsOptions, missing } = deepSeekOptionsFromEnv(env)
+      const { options: dsOptions, missing } =
+        options.id === "deepseek" ? deepSeekOptionsFromEnv(env) : modelOptionsFromEnv(env)
       if (missing.length > 0) {
         throw new Error(
-          `provider "deepseek" is not configured: ${missing.join(", ")} is not set. ` +
+          `provider "${options.id}" is not configured: ${missing.join(", ")} is not set. ` +
             `Copy .env.example to .env and fill it in, or export the variable.`,
         )
       }
@@ -44,7 +46,7 @@ export function createProvider(options: CreateProviderOptions): Provider {
     }
 
     default:
-      throw new Error(`unknown provider "${options.id}" (expected "deepseek")`)
+      throw new Error(`unknown provider "${options.id}" (expected "deepseek" or "openai-compatible")`)
   }
 }
 

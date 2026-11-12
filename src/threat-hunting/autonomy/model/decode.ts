@@ -95,6 +95,8 @@ const ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "windowEndOffsetSeconds",
     "groupBy",
     "candidateEntityIds",
+    "measure",
+    "measureField",
   ],
   RUN_EVIDENCE_SEARCH: [
     "type",
@@ -104,6 +106,7 @@ const ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "hypothesisId",
     "objective",
     "candidateEntityIds",
+    "concepts",
     "desiredTimeRangeSeconds",
     "windowEndOffsetSeconds",
     "maxSamplesRequested",
@@ -124,6 +127,8 @@ const ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "uncertainty",
     "hypothesisId",
     "conclusion",
+    "entityId",
+    "measurementIds",
   ],
 }
 

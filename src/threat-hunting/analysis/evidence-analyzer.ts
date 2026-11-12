@@ -38,12 +38,14 @@ import type {
   AssessmentVerdict,
   EvidenceLedgerEntry,
   HypothesisAssessment,
+  MeasuredObservation,
   ReducedEvidence,
 } from "../types/evidence.ts"
 import type { HuntingHypothesis } from "../types/hypothesis.ts"
 import type { QueryIntent } from "../types/query.ts"
 import type { TelemetryMappingResult } from "../types/telemetry.ts"
 import { derived } from "../types/provenance.ts"
+import { addressScope } from "./observations.ts"
 
 /** The distinguishing surface words a hypothesis may carry. */
 const DOWNLOAD_MARKERS = ["download", "payload", "retrieve"] as const
@@ -95,6 +97,8 @@ export interface AnalysisInput {
   intent: QueryIntent
   evidence: ReducedEvidence
   mapping: TelemetryMappingResult
+  /** What aggregates of this hunt measured. Absent: the measured rule is not considered. */
+  observations?: readonly MeasuredObservation[]
 }
 
 export interface EvidenceAnalyzerOptions {
@@ -198,11 +202,26 @@ export class EvidenceAnalyzer {
     // Volume alone never supports. Reported so the assessment can cite it.
     const totalEvents = evidence.totalEvents
     const benignMatches = this.#benignMatches(evidence)
+
+    // ── the measured rule ───────────────────────────────────────────────────
+    // A hypothesis about how much or how varied something is can be carried by
+    // measurement: an entity that is an outlier on EVERY dimension the brief
+    // claims, whose raw events were retrieved for a person to read. It needs
+    // no marker list, so it holds on telemetry nobody described in advance.
+    const measured = this.#measured(input)
+    // A brief that claims how much or how varied is carried by measuring it. A
+    // marker seen in a sample is then a lead: it does not stand in for the
+    // measurement, on this telemetry or any other.
+    const claimsMeasure = (hypothesis.behavior.claimedDimensions ?? []).length > 0
+    const leads = claimsMeasure && measured.indicators.length === 0 ? distinguishing.splice(0) : []
+    const leadNote = leads.length === 0 ? "" : ` Noted in the sample, as a lead and not as support: ${leads.join("; ")}.`
+    const conceptIndicators = distinguishing.length
+    distinguishing.push(...measured.indicators)
+
     // The hosts that showed the INDICATOR, not the hosts the query returned.
+    const shown = [...new Set([...indicatorHosts, ...measured.identities])]
     const distinctHosts =
-      indicatorHosts.length > 0
-        ? indicatorHosts
-        : this.#distinctHosts(evidence, this.#hostField(input))
+      shown.length > 0 ? shown : this.#distinctHosts(evidence, this.#hostField(input))
 
     if (distinguishing.length > 0) {
       // Endpoint activity needs corroboration across hosts because one host is
@@ -210,7 +229,8 @@ export class EvidenceAnalyzer {
       // model: one external client can scan one public application, and the
       // corroboration comes from independent request features (scanner UA,
       // reconnaissance paths), not from requiring a second attacking source.
-      const minimumIdentities = input.intent.concept === "http request" ? 1 : this.#minHosts
+      const minimumIdentities =
+        input.intent.concept === "http request" || measured.indicators.length > 0 ? 1 : this.#minHosts
       const identityNoun = input.intent.concept === "http request" ? "source(s)" : "host(s)"
       if (distinctHosts.length < minimumIdentities) {
         return this.#assessment(
@@ -238,7 +258,9 @@ export class EvidenceAnalyzer {
         "supported",
         `The distinguishing property of the described behaviour was observed on ${distinctHosts.length} ${identityNoun} (${distinctHosts.join(", ")}) at the ${input.intent.stage} stage on ${input.intent.concept}: ${distinguishing.join("; ")}. ${volumeNote}`,
         ledger,
-        0.75,
+        // Measurement alone is a weaker footing than a property seen in the
+        // events themselves.
+        conceptIndicators === 0 ? 0.6 : 0.75,
       )
     }
 
@@ -250,13 +272,20 @@ export class EvidenceAnalyzer {
       // of the behaviour chain — so the refinement is withheld and the caller
       // advances instead. The round budget is a budget; spending it on a
       // question that cannot move is the failure this guards against.
-      const narrow = totalEvents > this.#minEventsWorthNarrowing
+      // An evidence search returns a capped SAMPLE: its count is the cap, never
+      // the size of the activity. Saying "only N events matched" about a sample
+      // is false, and it told a live hunt that a source with hundreds of events
+      // was "exhausted". The size of the activity is what the aggregates state.
+      const sampled = input.intent.stage === "EVIDENCE"
+      const narrow = !sampled && totalEvents > this.#minEventsWorthNarrowing
       return this.#assessment(
         hypothesis,
         "needs-more-evidence",
-        narrow
+        sampled
+          ? `The ${totalEvents} raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that.${measured.missing}${leadNote}`
+          : narrow
           ? `${totalEvents} events matched the behaviour's broad shape and ${benignMatches} of them match named benign patterns, leaving ${totalEvents - benignMatches} unexplained. The broad shape is not sufficient to support the hypothesis and not clean enough to refute it, so the next stage must narrow to the unexplained remainder.`
-          : `Only ${totalEvents} event(s) matched the behaviour's broad shape on this concept, which is too few to narrow further — there is no unexplained remainder worth a second query. The concept is exhausted; the hypothesis's other observables carry the question now.`,
+          : `Only ${totalEvents} event(s) matched the behaviour's broad shape on this concept, which is too few to narrow further — there is no unexplained remainder worth a second query. The concept is exhausted; the hypothesis's other observables carry the question now.${measured.missing}`,
         ledger,
         0.35,
         narrow
@@ -491,6 +520,108 @@ export class EvidenceAnalyzer {
   }
 
   /** How many returned events match a named benign pattern. */
+  /**
+   * The measured rule. For each entity the search was narrowed to: on which of
+   * the claimed dimensions was it measured as an outlier? An entity measured on
+   * all of them yields an indicator. When none is, `missing` says what is still
+   * to measure, so the planner's next aggregate has a reason.
+   */
+  #measured(input: AnalysisInput): { indicators: string[]; identities: string[]; missing: string } {
+    const claimed = [...(input.hypothesis.behavior.claimedDimensions ?? [])].sort()
+    // The entities this search was about: narrowed to by field, or followed
+    // here by value from the source that first showed them.
+    const entities = [
+      ...(input.intent.entities ?? []),
+      ...(input.intent.terms ?? []).map((term) => ({ field: term.origin, value: term.value })),
+    ]
+    const stage = input.intent.stage
+    if (
+      claimed.length === 0 ||
+      input.observations === undefined ||
+      (stage !== "EVIDENCE" && stage !== "VALIDATION") ||
+      entities.length === 0 ||
+      input.evidence.totalEvents <= 0
+    ) {
+      return { indicators: [], identities: [], missing: "" }
+    }
+    const indicators: string[] = []
+    const identities: string[] = []
+    const seen = new Set<string>()
+    // The brief may place the acting source inside or outside the estate. An
+    // address in the source role on the other side is somebody else's activity.
+    const scope = input.hypothesis.behavior.claimedSourceScope
+    const sourceFields = Object.entries(
+      input.mapping.mappings.find((entry) => entry.concept === input.intent.concept)?.fieldMapping ?? {},
+    )
+      .filter(([role]) => role.startsWith("source"))
+      .map(([, field]) => field)
+    const misplaced: string[] = []
+    for (const entity of entities) {
+      const own = input.observations.filter(
+        (observation) => observation.field === entity.field && observation.value === entity.value,
+      )
+      for (const observation of own) seen.add(observation.dimension)
+      if (!claimed.every((dimension) => own.some((observation) => observation.dimension === dimension))) continue
+      const placed = sourceFields.includes(entity.field) ? addressScope(entity.value) : undefined
+      if (scope !== undefined && placed !== undefined && placed !== scope) {
+        misplaced.push(entity.value)
+        continue
+      }
+      const clauses = claimed.map((dimension) => {
+        const best = own
+          .filter((observation) => observation.dimension === dimension)
+          .sort((left, right) => right.ratioToMedian - left.ratioToMedian)[0]
+        if (dimension === "linkage") {
+          const links = own.filter((observation) => observation.dimension === "linkage")
+          return `linkage: the value is also present in ${links.map((link) => `${link.linkedTo} (${link.measure} event(s))`).join(", ")}`
+        }
+        const of = best?.measuredField === undefined ? "" : ` (distinct ${best.measuredField})`
+        const within = best?.within === undefined ? "" : ` within ${best.within}`
+        return `${dimension}${of} ${best?.ratioToMedian} times the median across ${best?.population} entities${within}`
+      })
+      indicators.push(`${claimed.includes("linkage") ? "measured" : "population outlier"} on ${claimed.join(" and ")}: ${clauses.join(", ")}`)
+      identities.push(entity.value)
+    }
+    if (indicators.length > 0) {
+      // The same measures may single out more than one entity. They are named,
+      // so a reader does not take the one that was read for the only one.
+      const ranked = claimed.filter((dimension) => dimension !== "linkage")
+      const peers = new Set<string>()
+      for (const entity of ranked.length === 0 ? [] : entities) {
+        for (const other of input.observations) {
+          if (other.field !== entity.field || identities.includes(other.value)) continue
+          const all = ranked.every((dimension) =>
+            input.observations!.some(
+              (observation) =>
+                observation.field === other.field && observation.value === other.value && observation.dimension === dimension,
+            ),
+          )
+          if (all) peers.add(other.value)
+        }
+      }
+      if (peers.size > 0) {
+        indicators.push(
+          `${peers.size} other value(s) of the same field stand out on ${ranked.join(" and ")} and were not read here: ${[...peers].sort().join(", ")}`,
+        )
+      }
+      return { indicators, identities, missing: "" }
+    }
+    if (misplaced.length > 0) {
+      return {
+        indicators,
+        identities,
+        missing: ` ${misplaced.join(", ")} stands out on ${claimed.join(" and ")}, but it is an ${scope === "external" ? "internal" : "external"} address and the hypothesis describes an ${scope} source; inspect an ${scope} source that stands out instead.`,
+      }
+    }
+    const have = claimed.filter((dimension) => seen.has(dimension))
+    const lack = claimed.filter((dimension) => !seen.has(dimension))
+    return {
+      indicators,
+      identities,
+      missing: ` The hypothesis claims ${claimed.join(" and ")}; measured for the inspected entities: ${have.join(" and ") || "none"}; still to measure: ${lack.join(" and ") || "all of them on one entity"}.`,
+    }
+  }
+
   #benignMatches(evidence: ReducedEvidence): number {
     const corpus = evidence.representativeSamples
       .map((sample) => Object.values(sample.fields).join(" ").toLowerCase())

@@ -26,6 +26,9 @@ process.stdout.write(`SplunkTH UI: ${running.url}\n`)
 process.stdout.write(
   `evidence: ${process.env["SPLUNK_MCP_ENDPOINT"]?.trim() ? "live MCP configured (health is checked in the UI)" : "unavailable — set SPLUNK_MCP_ENDPOINT"}\n`,
 )
+process.stdout.write(
+  `cross-hunt graph: ${running.crossHunt === "off" ? "off — set SPLUNKTH_DATABASE_URL" : running.crossHunt === "ready" ? "ready (PostgreSQL)" : `unavailable — ${running.crossHunt}; retried when the graph is opened`}\n`,
+)
 process.stdout.write("The page carries the per-run token; the API refuses requests without it.\n")
 
 const shutdown = async (): Promise<void> => {

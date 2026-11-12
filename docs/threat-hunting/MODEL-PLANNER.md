@@ -184,10 +184,31 @@ unfamiliar estate; see [../DESIGN.md](../DESIGN.md) section 3.
 
 - `RUN_AGGREGATE_SEARCH.candidateEntityIds` narrows an aggregate to surfaced
   entities (drill-down). Unknown ids are refused, as for evidence searches.
+- `mappings[]` lists the named concepts and, when `estateSources` is on, every
+  live sourcetype under its own name with its populated fields.
+- `RUN_EVIDENCE_SEARCH.concepts` (optional) names the telemetry to read from.
+  An entity whose field that telemetry lacks is searched by value.
+- `CONCLUDE_HUNT.entityId` with `measurementIds` (both optional, given
+  together) names the one entity a conclusion is about and the searches from
+  `evidence.searches` that measured it. A cited search that did not measure
+  the entity is refused. The planner writes no number: the finding's
+  measurements are read from the cited searches. `supported` proposed this
+  way, on an entity whose raw events were read, is accepted where the evidence
+  rules have no supporting reading; the hunt's status then stays
+  `inconclusive`, the outcome carries the finding with
+  `carriedByEvidence: false`, and an analyst confirms or rejects it. Only an
+  analyzer verdict of `refuted` still blocks it.
+- State: `evidence.searches[]` lists the planner's searches under the ids
+  `s1`, `s2`, … with their source, question, window, status and counts.
 - `windowEndOffsetSeconds` on both search actions ends the window before the
   estate's newest event (history sweep). The 7-day ceiling still applies.
 - State: `evidence.candidateEntities[].standing`, `evidence.lastVerdictReason`,
-  `environment.searchWindowMaxSeconds`, `environment.estateSpanSeconds`.
+  `environment.searchWindowMaxSeconds`, `environment.estateSpanSeconds`,
+  `evidence.observations[]` (with `measuredField`, `within`, and for linkage
+  `linkedTo` and `events`),
+  `evidence.activityPeaks` (the periods far above the median period, measured
+  by the system; `CONCLUDE_HUNT` is refused while one is uncovered and an
+  aggregate search remains).
 
 The transport requests up to 4096 output tokens and the CLI allows the planner
 90 seconds per call and four consecutive unusable responses.

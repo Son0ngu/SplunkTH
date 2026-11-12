@@ -42,7 +42,8 @@ import {
   type DecodeFailure,
 } from "./errors.ts"
 import { buildPlannerRequest, type PlannerFeedback } from "./prompt.ts"
-import type { PlannerTransport } from "./planner-transport.ts"
+import type { PlannerRequest, PlannerTransport } from "./planner-transport.ts"
+import { actionJsonSchema, type StructuredOutputMode } from "./schema.ts"
 
 /**
  * Options for the model planner.
@@ -61,6 +62,8 @@ export interface ModelHuntPlannerOptions {
    * what was refused — the planner only relays it.
    */
   feedback?: PlannerFeedback
+  /** Off by default: the request is then exactly what it was before. */
+  structuredOutput?: StructuredOutputMode
 }
 
 export class ModelHuntPlanner implements HuntPlanner {
@@ -68,8 +71,11 @@ export class ModelHuntPlanner implements HuntPlanner {
   readonly #transport: PlannerTransport
   #feedback: PlannerFeedback | undefined
 
+  readonly #structuredOutput: StructuredOutputMode
+
   constructor(options: ModelHuntPlannerOptions) {
     this.#transport = options.transport
+    this.#structuredOutput = options.structuredOutput ?? "off"
     this.plannerId = options.plannerId ?? options.transport.plannerId
     this.#feedback = options.feedback
   }
@@ -99,7 +105,14 @@ export class ModelHuntPlanner implements HuntPlanner {
     // open a request that then has to be discarded.
     if (signal.aborted) return { status: "cancelled", elapsedMs: 0 }
 
-    const request = buildPlannerRequest(state, this.#feedback)
+    const request: PlannerRequest = {
+      ...buildPlannerRequest(state, this.#feedback),
+      ...(this.#structuredOutput === "json_schema"
+        ? { responseSchema: actionJsonSchema(state) }
+        : this.#structuredOutput === "json_object"
+          ? { responseSchema: { type: "object" } }
+          : {}),
+    }
 
     let raw: unknown
     try {

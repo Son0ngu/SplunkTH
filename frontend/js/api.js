@@ -46,3 +46,26 @@ async function request(path, options = {}) {
 
 export const get = (path, options = {}) => request(path, options)
 export const post = (path, body, options = {}) => request(path, { ...options, method: "POST", body: JSON.stringify(body) })
+
+/**
+ * Fetch a file the API serves as an attachment and hand it to the browser.
+ * A plain link cannot carry the token header, so the bytes are fetched here
+ * and saved through a short-lived object URL.
+ */
+export async function download(path) {
+  const response = await fetch(path, { headers: { "X-SplunkTH-Token": token } })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}))
+    throw new ApiError(payload.error ?? `HTTP ${response.status}`, response.status, payload)
+  }
+  const filename = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? "export"
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement("a")
+  link.href = url
+  link.download = filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return filename
+}

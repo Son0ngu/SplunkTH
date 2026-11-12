@@ -37,6 +37,7 @@
  * which provider answered.
  */
 
+import type { JsonValue } from "../../../types/json.ts"
 import type { PlannerHuntState } from "../planner-state.ts"
 
 /**
@@ -57,6 +58,11 @@ export interface PlannerRequest {
   readonly contract: string
   /** §4/§8: the serialized planner state — decisions, never a transcript. */
   readonly state: PlannerHuntState
+  /**
+   * A JSON Schema the reply must satisfy, derived by code from `state`. It
+   * carries ids and enumerations, never instruction text.
+   */
+  readonly responseSchema?: JsonValue
 }
 
 /**

@@ -128,6 +128,17 @@ export interface ThreatBehavior {
    */
   requiredTelemetryConcepts: readonly string[]
   /**
+   * The measurable dimensions the brief claims (how much, how varied). A
+   * hypothesis that claims a dimension can be supported by measuring it.
+   */
+  claimedDimensions?: readonly import("./evidence.ts").MeasuredDimension[]
+  /**
+   * Where the brief places the acting source, when it says. An entity in the
+   * source role whose address lies on the other side cannot carry the
+   * hypothesis, however far it stands out.
+   */
+  claimedSourceScope?: "external" | "internal"
+  /**
    * §5: "uncertainty". What the interpreter could NOT establish from the input.
    *
    * Required, and required to be non-empty when the input is thin. An

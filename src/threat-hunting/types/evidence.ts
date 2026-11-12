@@ -98,6 +98,33 @@ export interface ObservedEntity {
  * usually ordered by time and therefore over-represents the quiet end. The
  * reducer spreads samples across the observed values instead.
  */
+/**
+ * What a search can measure about an entity: how much (`volume`), how many
+ * different (`breadth`), or that its value is also present in another
+ * telemetry source (`linkage`), which is what a claim about stages rests on.
+ */
+export type MeasuredDimension = "volume" | "breadth" | "linkage"
+
+/** One entity measured as an outlier on one dimension, with the numbers. */
+export interface MeasuredObservation {
+  readonly dimension: MeasuredDimension
+  /** The physical group-by field the entity belongs to. */
+  readonly field: string
+  readonly value: string
+  /** The count, or the distinct count, of this entity. */
+  readonly measure: number
+  readonly ratioToMedian: number
+  /** How many entities the aggregate ranked. */
+  readonly population: number
+  readonly queryId: string
+  /** For breadth: the field whose different values were counted. */
+  readonly measuredField?: string
+  /** The filter the population was ranked inside, when the aggregate had one. */
+  readonly within?: string
+  /** For linkage: the telemetry the value was followed into; `measure` is the events found there. */
+  readonly linkedTo?: string
+}
+
 export interface EvidenceSample {
   /** Which query produced this sample. */
   queryId: string

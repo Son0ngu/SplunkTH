@@ -1,0 +1,341 @@
+/**
+ * What a hunt did and found, as data a person can read at a glance.
+ *
+ * The verdict is one word. This is everything behind it: how much was
+ * searched, where and when, what each search measured, which entities stood
+ * out, what the raw events showed, what was left open, and (when the planner
+ * named one) the finding it proposes about a single entity.
+ *
+ * Every number here is read from a record the hunt already wrote (the query
+ * ledger, what each aggregate surfaced, the observations, the evidence
+ * ledger). The planner supplies no number: for a proposed finding it names an
+ * entity and the searches that measured it, and the measurements are rendered
+ * from those searches' own results.
+ *
+ * The object is JSON: it travels on a trace line and into exports unchanged.
+ */
+
+import type { EvidenceLedgerEntry, MeasuredObservation, ObservedEntity } from "../types/evidence.ts"
+import type { QueryRecord } from "../types/query.ts"
+import { populationFilter } from "../analysis/observations.ts"
+import type { HuntConclusion } from "./actions.ts"
+
+/** One search the planner asked for, under the short id the planner cites. */
+export interface HuntSearchSummary {
+  /** `s1`, `s2`, … in the order the searches ran. System time-profile searches have no id. */
+  id: string
+  kind: "aggregate" | "evidence"
+  /** The telemetry it read, as `index/sourcetype`. */
+  source: string
+  /** What it asked, in words: `count by c_ip within uri_path="/x"`. */
+  question: string
+  window: { earliest: string; latest: string }
+  status: string
+  /** Events the search matched, when it completed. */
+  events?: number
+  /** Rows (aggregate) or raw events (evidence) it returned. */
+  rows?: number
+}
+
+/** One measurement of one entity, read from one search's result. */
+export interface HuntMeasurement {
+  searchId: string
+  source: string
+  question: string
+  window: { earliest: string; latest: string }
+  /** The entity's own number in that search: its count, its distinct count, or the raw events read. */
+  value: number
+  /** Present when the search ranked the entity among peers. */
+  ratioToMedian?: number
+  population?: number
+  shareOfTotal?: number
+}
+
+/** The planner's proposed conclusion about one entity. A person decides on it. */
+export interface HuntFinding {
+  entityId: string
+  field: string
+  value: string
+  /** What the planner proposed. */
+  conclusion: HuntConclusion
+  /**
+   * True when the evidence rules themselves support the hypothesis on this
+   * entity. False means the finding rests on the planner's judgement of the
+   * measurements below and nothing else.
+   */
+  carriedByEvidence: boolean
+  /** The planner's own sentence. Words, not measurement. */
+  statement: string
+  measurements: readonly HuntMeasurement[]
+}
+
+export interface HuntSummary {
+  /**
+   * `"trace"` when the summary was rebuilt from a finished run's trace lines,
+   * because the run predates summaries. It then holds what the trace states
+   * (searches, counts, evidence readings) and nothing the trace does not:
+   * no measurements, no entities, no finding.
+   */
+  basis?: "trace"
+  verdict: {
+    status: string
+    termination: string
+    detail: string
+    /** Why the analyzer said what it last said. */
+    analyzerReason?: string
+  }
+  finding?: HuntFinding
+  statistics: {
+    plannerTurns: number
+    /** Planner replies that were refused (malformed, not allowed, not justified). */
+    refusedActions: number
+    /** Planner calls that returned no action (provider error, timeout). */
+    plannerFailures: number
+    searches: { timeProfile: number; aggregate: number; evidence: number; failed: number; notRun: number }
+    /** Events matched by the aggregate searches, summed. The same event can be counted by several searches. */
+    eventsCounted: number
+    rawEventsRead: number
+    /** Every telemetry source a search read. */
+    sources: readonly string[]
+    /** The earliest and latest instants any search covered. */
+    covered?: { earliest: string; latest: string }
+  }
+  traced: {
+    /** Periods far busier than the median period, and whether a population search looked there. */
+    peaks: readonly { source: string; start: string; count: number; ratioToMedian: number; covered: boolean }[]
+    searches: readonly HuntSearchSummary[]
+    /** What the searches measured about entities: outliers and links. */
+    observations: readonly {
+      entityId: string
+      dimension: string
+      ratioToMedian?: number
+      population?: number
+      measuredField?: string
+      within?: string
+      linkedTo?: string
+      events?: number
+    }[]
+    /** The entities that stood out most, heaviest ratio first. */
+    entities: readonly { entityId: string; count: number; ratioToMedian?: number; shareOfTotal?: number }[]
+    /** What the analyzer made of each raw-event read. */
+    evidence: readonly { id: string; stance: string; confidence: number; finding: string }[]
+  }
+  /** What the hunt did not establish. */
+  open: readonly string[]
+}
+
+const MAX_SUMMARY_ENTITIES = 12
+/** A trace shows the strongest measurements; the data carries every one. */
+const MAX_SUMMARY_LINES = 8
+
+/** `s<n>` ids for the planner's searches, in ledger order. Time-profile searches are the system's and get none. */
+export function searchIds(records: readonly QueryRecord[]): ReadonlyMap<string, string> {
+  const ids = new Map<string, string>()
+  for (const record of records) {
+    if (record.stage === "DISCOVERY") continue
+    ids.set(record.id, `s${ids.size + 1}`)
+  }
+  return ids
+}
+
+/** What a search asked, in words built from its intent. */
+export function searchQuestion(record: QueryRecord): string {
+  const intent = record.intent
+  const within = populationFilter(intent)
+  const scope = within === "" ? "" : ` within ${within}`
+  if (record.stage !== "AGGREGATION") return `raw events${scope}`
+  const by = intent.groupBy.length === 0 ? "" : ` by ${intent.groupBy.join(", ")}`
+  const measure = intent.aggregate?.kind === "distinct" ? `distinct ${intent.aggregate.field}` : "count"
+  return `${measure}${by}${scope}`
+}
+
+export function searchSummary(record: QueryRecord, id: string): HuntSearchSummary {
+  return {
+    id,
+    kind: record.stage === "AGGREGATION" ? "aggregate" : "evidence",
+    source: `${record.intent.indexes[0] ?? ""}/${record.intent.sourcetypes?.[0] ?? ""}`,
+    question: searchQuestion(record),
+    window: { earliest: record.window.earliest, latest: record.window.latest },
+    status: record.executionStatus,
+    ...(record.resultSummary === undefined
+      ? {}
+      : { events: record.resultSummary.totalEvents, rows: record.resultSummary.returnedRows }),
+  }
+}
+
+/** Whether a search was about this entity: narrowed to it, or followed its value. */
+function searchedFor(record: QueryRecord, entity: { field: string; value: string }): boolean {
+  return (
+    (record.intent.entities ?? []).some((own) => own.field === entity.field && own.value === entity.value) ||
+    (record.intent.terms ?? []).some((term) => term.origin === entity.field && term.value === entity.value)
+  )
+}
+
+/**
+ * The searches that measured an entity, with the entity's own number in each.
+ *
+ * An aggregate measured it when its result has a row for it. Any search
+ * measured it when it was narrowed to the entity or followed its value: the
+ * number is then the events that search matched.
+ */
+export function measurementsOf(
+  entity: { field: string; value: string },
+  records: readonly QueryRecord[],
+  surfaced: readonly { readonly queryId: string; readonly entities: readonly ObservedEntity[] }[],
+): HuntMeasurement[] {
+  const ids = searchIds(records)
+  const measurements: HuntMeasurement[] = []
+  for (const record of records) {
+    const id = ids.get(record.id)
+    if (id === undefined || (record.executionStatus !== "ok" && record.executionStatus !== "rewritten")) continue
+    const row = surfaced
+      .find((entry) => entry.queryId === record.id)
+      ?.entities.find((own) => own.field === entity.field && own.value === entity.value)
+    const about = searchedFor(record, entity)
+    if (row === undefined && !about) continue
+    const summary = searchSummary(record, id)
+    const events = record.resultSummary?.totalEvents ?? 0
+    // Read for the entity and empty, the search measured nothing about it.
+    if (row === undefined && events <= 0) continue
+    measurements.push({
+      searchId: id,
+      source: summary.source,
+      question: summary.question,
+      window: summary.window,
+      value: row?.count ?? (record.stage === "AGGREGATION" ? events : (record.resultSummary?.returnedRows ?? events)),
+      ...(row?.standing?.ratioToMedian === undefined ? {} : { ratioToMedian: row.standing.ratioToMedian }),
+      ...(row?.standing === undefined
+        ? {}
+        : { population: row.standing.distinctValues, shareOfTotal: row.standing.shareOfTotal }),
+    })
+  }
+  return measurements
+}
+
+export function buildHuntSummary(input: {
+  verdict: HuntSummary["verdict"]
+  finding?: HuntFinding
+  plannerTurns: number
+  refusedActions: number
+  plannerFailures: number
+  records: readonly QueryRecord[]
+  surfaced: readonly { readonly queryId: string; readonly entities: readonly ObservedEntity[] }[]
+  observations: readonly MeasuredObservation[]
+  evidence: readonly EvidenceLedgerEntry[]
+  peaks: HuntSummary["traced"]["peaks"]
+  open: readonly string[]
+}): HuntSummary {
+  const ids = searchIds(input.records)
+  const ran = (record: QueryRecord): boolean => record.executionStatus === "ok" || record.executionStatus === "rewritten"
+  const planned = input.records.filter((record) => ids.has(record.id))
+  const instants = input.records.filter(ran).flatMap((record) => [record.window.earliest, record.window.latest]).sort()
+
+  // One line per entity: the strongest standing any aggregate gave it.
+  const best = new Map<string, HuntSummary["traced"]["entities"][number]>()
+  for (const entry of input.surfaced) {
+    for (const entity of entry.entities) {
+      const entityId = `${entity.field}:${entity.value}`
+      const ratio = entity.standing?.ratioToMedian
+      const known = best.get(entityId)
+      if (known !== undefined && (known.ratioToMedian ?? 0) >= (ratio ?? 0)) continue
+      best.set(entityId, {
+        entityId,
+        count: entity.count,
+        ...(ratio === undefined ? {} : { ratioToMedian: ratio }),
+        ...(entity.standing === undefined ? {} : { shareOfTotal: entity.standing.shareOfTotal }),
+      })
+    }
+  }
+
+  return {
+    verdict: input.verdict,
+    ...(input.finding === undefined ? {} : { finding: input.finding }),
+    statistics: {
+      plannerTurns: input.plannerTurns,
+      refusedActions: input.refusedActions,
+      plannerFailures: input.plannerFailures,
+      searches: {
+        timeProfile: input.records.filter((record) => record.stage === "DISCOVERY").length,
+        aggregate: planned.filter((record) => record.stage === "AGGREGATION" && ran(record)).length,
+        evidence: planned.filter((record) => record.stage !== "AGGREGATION" && ran(record)).length,
+        failed: input.records.filter((record) => record.executionStatus === "error").length,
+        notRun: input.records.filter((record) => record.executionStatus === "not-run").length,
+      },
+      eventsCounted: planned
+        .filter((record) => record.stage === "AGGREGATION")
+        .reduce((sum, record) => sum + (record.resultSummary?.totalEvents ?? 0), 0),
+      rawEventsRead: planned
+        .filter((record) => record.stage !== "AGGREGATION")
+        .reduce((sum, record) => sum + (record.resultSummary?.returnedRows ?? 0), 0),
+      sources: [...new Set(input.records.filter(ran).map((record) => `${record.intent.indexes[0] ?? ""}/${record.intent.sourcetypes?.[0] ?? ""}`))].sort(),
+      ...(instants.length === 0 ? {} : { covered: { earliest: instants[0]!, latest: instants.at(-1)! } }),
+    },
+    traced: {
+      peaks: input.peaks,
+      searches: planned.map((record) => searchSummary(record, ids.get(record.id)!)),
+      observations: input.observations.map((observation) => ({
+        entityId: `${observation.field}:${observation.value}`,
+        dimension: observation.dimension,
+        ...(observation.linkedTo === undefined
+          ? { ratioToMedian: observation.ratioToMedian, population: observation.population }
+          : { linkedTo: observation.linkedTo, events: observation.measure }),
+        ...(observation.measuredField === undefined ? {} : { measuredField: observation.measuredField }),
+        ...(observation.within === undefined ? {} : { within: observation.within }),
+      })),
+      entities: [...best.values()]
+        .sort((left, right) => (right.ratioToMedian ?? 0) - (left.ratioToMedian ?? 0) || right.count - left.count)
+        .slice(0, MAX_SUMMARY_ENTITIES),
+      evidence: input.evidence.map((entry) => ({
+        id: entry.id,
+        stance: entry.stance,
+        confidence: entry.confidence,
+        finding: entry.finding,
+      })),
+    },
+    open: input.open,
+  }
+}
+
+/** The summary in a few plain lines, for a terminal or a text export. */
+export function summaryLines(summary: HuntSummary): string[] {
+  const s = summary.statistics
+  const lines = [
+    `searched ${s.sources.length} source(s) with ${s.searches.aggregate} aggregate and ${s.searches.evidence} raw-event search(es)` +
+      `${s.searches.timeProfile === 0 ? "" : `, after ${s.searches.timeProfile} time-profile search(es)`}` +
+      `${s.searches.failed === 0 ? "" : `; ${s.searches.failed} failed`}` +
+      `; ${s.eventsCounted} event(s) counted, ${s.rawEventsRead} raw event(s) read` +
+      `${s.covered === undefined ? "" : `; between ${s.covered.earliest} and ${s.covered.latest}`}`,
+    `planner: ${s.plannerTurns} turn(s), ${s.refusedActions} refused, ${s.plannerFailures} call(s) without an answer`,
+  ]
+  for (const peak of summary.traced.peaks) {
+    lines.push(`peak: ${peak.source} on ${peak.start.slice(0, 10)}, ${peak.ratioToMedian} times the median period${peak.covered ? "" : " (not searched)"}`)
+  }
+  const strongest = [...summary.traced.observations]
+    .sort((left, right) => (right.ratioToMedian ?? Infinity) - (left.ratioToMedian ?? Infinity))
+    .slice(0, MAX_SUMMARY_LINES)
+  for (const observation of strongest) {
+    lines.push(
+      observation.linkedTo === undefined
+        ? `measured: ${observation.entityId} ${observation.dimension}${observation.measuredField === undefined ? "" : ` (distinct ${observation.measuredField})`} ${observation.ratioToMedian} times the median across ${observation.population} entities${observation.within === undefined ? "" : ` within ${observation.within}`}`
+        : `measured: ${observation.entityId} also present in ${observation.linkedTo} (${observation.events} event(s))`,
+    )
+  }
+  if (summary.traced.observations.length > strongest.length) {
+    lines.push(`measured: ${summary.traced.observations.length - strongest.length} more, weaker; the summary data lists them all`)
+  }
+  const finding = summary.finding
+  if (finding !== undefined) {
+    lines.push(
+      `finding proposed by the planner (${finding.carriedByEvidence ? "carried by the evidence rules" : "its judgement of the measurements; a person decides"}): ` +
+        `${finding.conclusion} on ${finding.entityId} — ${finding.statement}`,
+    )
+    for (const measurement of finding.measurements) {
+      lines.push(
+        `  ${measurement.searchId}: ${measurement.value} in ${measurement.question} on ${measurement.source}` +
+          `${measurement.ratioToMedian === undefined ? "" : `, ${measurement.ratioToMedian} times the median across ${measurement.population} entities`}`,
+      )
+    }
+  }
+  for (const open of summary.open) lines.push(`open: ${open}`)
+  return lines
+}

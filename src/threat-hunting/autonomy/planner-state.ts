@@ -113,6 +113,50 @@ export interface PlannerEvidenceSummary {
   /** §19: entities a prior aggregate surfaced, which evidence search may narrow to. */
   candidateEntities: readonly PlannerCandidateEntity[]
   /** Warnings from the last reduction, so truncation is visible rather than silent. */
+  /** Entities already measured as outliers, and on which dimension. */
+  observations: readonly {
+    entityId: string
+    dimension: "volume" | "breadth" | "linkage"
+    /** Absent for linkage, which is not a ranking. */
+    ratioToMedian?: number
+    population?: number
+    /** For linkage: the telemetry the value was also found in, and how many events. */
+    linkedTo?: string
+    events?: number
+    /** For breadth: the field whose different values were counted. */
+    measuredField?: string
+    /** The filter the population was ranked inside, when there was one. */
+    within?: string
+  }[]
+  /**
+   * Periods when a sourcetype was far busier than its median period, heaviest
+   * first. `covered` is false until an aggregate over the whole population has
+   * looked at that period; `windowEndOffsetSeconds` is how to look there.
+   */
+  activityPeaks: readonly {
+    concept: string
+    start: string
+    count: number
+    ratioToMedian: number
+    /** The window to look in. Use both values together, as given. */
+    desiredTimeRangeSeconds: number
+    windowEndOffsetSeconds: number
+    covered: boolean
+  }[]
+  /**
+   * The searches this hunt ran for the planner, under the ids a conclusion
+   * cites in `measurementIds`.
+   */
+  searches: readonly {
+    id: string
+    kind: "aggregate" | "evidence"
+    source: string
+    question: string
+    window: { earliest: string; latest: string }
+    status: string
+    events?: number
+    rows?: number
+  }[]
   lastReductionWarnings: readonly string[]
 }
 

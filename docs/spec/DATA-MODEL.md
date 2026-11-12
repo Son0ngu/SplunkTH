@@ -1,0 +1,467 @@
+# Data model
+
+The PostgreSQL schema, one migration per section. This file is the single
+source of the DDL: a card that needs a table names a migration here, and the
+migration's `sql` is the block below, verbatim.
+
+A migration is identified by its **name**. Its numeric id is the next free id in
+`MIGRATIONS` at the time the card is implemented. A table that references
+another needs that table's migration applied first (`findings` needs
+`intel_core` and `assets`), which the card order in `README.md` guarantees.
+
+Conventions: timestamps are ISO-8601 UTC text as `toISOString()` writes them;
+structured values are JSON text; booleans are `INTEGER` 0 or 1; an id the
+database assigns is `BIGINT GENERATED ALWAYS AS IDENTITY`, read back with
+`INSERT … RETURNING`; bytes are `BYTEA`. `CONVENTIONS.md`, section PostgreSQL,
+says how code reads and writes each. The existing hunt runs, proposals and
+reviews stay in their JSON files under `.splunkth/`.
+
+| Migration | Tables | Card |
+|---|---|---|
+| [`hunt_graph`](#hunt_graph) | `graph_runs`, `graph_nodes`, `graph_links` | implemented (id 1) |
+| [`audit_log`](#audit_log) | `audit_log` | P2-05 |
+| [`run_grants`](#run_grants) | `run_grants` | P2-04 |
+| [`kb_chunks`](#kb_chunks) | `kb_chunks` | P1-04 |
+| [`chat`](#chat) | `chat_link_codes`, `chat_links`, `chat_nonces`, `chat_outbox` | CH-02, CH-03 |
+| [`intel_core`](#intel_core) | `intel_sources`, `intel_raw`, `vulnerabilities`, `vuln_affected`, `vuln_paths` | P3-01 |
+| [`assets`](#assets) | `assets`, `asset_components`, `asset_exposures` | P3-05 |
+| [`findings`](#findings) | `exposure_findings` | P3-09 |
+| [`leaks`](#leaks) | `watchlist`, `leak_findings` | P3-14 |
+| [`monitor`](#monitor) | `alert_classes`, `cases`, `alerts`, `case_dispositions`, `case_memory` | `P4-MONITOR.md` |
+| [`respond`](#respond) | `response_requests` | `P5-RESPOND.md` |
+
+## hunt_graph
+
+The cross-hunt graph index. It is derived from the run store: a row here is
+never the record of anything, and the tables may be emptied and rebuilt. A
+node id means the same thing in every hunt (`tel:<index>/<sourcetype>`,
+`ent:<field>=<value>`, `hyp:<hypothesis id>`); a link says one hunt met one
+node, and `state` says how (`drilled`, `outlier`, `seen`, `telemetry`, or a
+hypothesis stance).
+
+```sql
+CREATE TABLE graph_runs (
+  run_id      TEXT PRIMARY KEY,
+  version     TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  state       TEXT NOT NULL,
+  verdict     TEXT,
+  started_at  TEXT NOT NULL
+);
+
+CREATE TABLE graph_nodes (
+  id     TEXT PRIMARY KEY,
+  kind   TEXT NOT NULL CHECK (kind IN ('hypothesis', 'telemetry', 'entity')),
+  label  TEXT NOT NULL
+);
+
+CREATE TABLE graph_links (
+  run_id   TEXT NOT NULL REFERENCES graph_runs(run_id) ON DELETE CASCADE,
+  node_id  TEXT NOT NULL REFERENCES graph_nodes(id),
+  state    TEXT NOT NULL,
+  queries  INTEGER NOT NULL,
+  PRIMARY KEY (run_id, node_id)
+);
+
+CREATE INDEX graph_links_by_node ON graph_links(node_id, run_id);
+```
+
+Entity values in `graph_nodes` carry the data label of the events they came
+from; the routes that read them need the capability `data.unmask` (card P2-03).
+
+## audit_log
+
+```sql
+CREATE TABLE audit_log (
+  seq        BIGINT PRIMARY KEY,
+  at         TEXT NOT NULL,
+  actor      TEXT NOT NULL,
+  action     TEXT NOT NULL,
+  resource   TEXT NOT NULL,
+  outcome    TEXT NOT NULL CHECK (outcome IN ('allow', 'deny', 'ask', 'ok', 'error')),
+  detail     TEXT NOT NULL,
+  prev_hash  TEXT NOT NULL,
+  hash       TEXT NOT NULL UNIQUE
+);
+```
+
+`detail` is JSON with label at most `C2`. `prev_hash` of the first record is 64
+zeros. `seq` is assigned by the code that appends, the head's `seq` plus one,
+under the lock card P2-05 names: a database sequence leaves a gap whenever an
+insert is rolled back, and a gap in this table means a removed record.
+
+## run_grants
+
+```sql
+CREATE TABLE run_grants (
+  grant_id    TEXT PRIMARY KEY,
+  run_id      TEXT NOT NULL UNIQUE,
+  subject     TEXT NOT NULL,
+  indexes     TEXT NOT NULL,
+  ceiling     TEXT NOT NULL CHECK (ceiling IN ('C0', 'C1', 'C2', 'C3')),
+  budgets     TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL,
+  revoked_at  TEXT
+);
+```
+
+`indexes` is a JSON array of index names. `budgets` is
+`{"maxSearches": n, "maxRawEvents": n, "usedSearches": n}`.
+
+## kb_chunks
+
+```sql
+CREATE TABLE kb_chunks (
+  chunk_id       TEXT PRIMARY KEY,
+  source         TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  body           TEXT NOT NULL,
+  label          TEXT NOT NULL CHECK (label IN ('C0', 'C1', 'C2')),
+  embedding      BYTEA,
+  embedded_with  TEXT,
+  updated_at     TEXT NOT NULL
+);
+CREATE INDEX kb_chunks_source ON kb_chunks (source);
+```
+
+`embedding` is a little-endian `Float32Array` buffer. `embedded_with` is the
+model name that produced it; a chunk embedded with another model is re-embedded.
+
+## chat
+
+```sql
+CREATE TABLE chat_link_codes (
+  code_hash     TEXT PRIMARY KEY,
+  principal_id  TEXT NOT NULL,
+  display_name  TEXT NOT NULL,
+  roles         TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  used_at       TEXT
+);
+
+CREATE TABLE chat_links (
+  link_id           TEXT PRIMARY KEY,
+  channel           TEXT NOT NULL,
+  external_user_id  TEXT NOT NULL,
+  chat_id           TEXT NOT NULL,
+  principal_id      TEXT NOT NULL,
+  display_name      TEXT NOT NULL,
+  roles             TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  expires_at        TEXT NOT NULL,
+  revoked_at        TEXT,
+  muted_until       TEXT,
+  UNIQUE (channel, external_user_id)
+);
+
+CREATE TABLE chat_nonces (
+  nonce       TEXT PRIMARY KEY,
+  link_id     TEXT NOT NULL REFERENCES chat_links(link_id),
+  action      TEXT NOT NULL,
+  payload     TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL,
+  used_at     TEXT
+);
+
+CREATE TABLE chat_outbox (
+  msg_id           TEXT PRIMARY KEY,
+  channel          TEXT NOT NULL,
+  chat_id          TEXT NOT NULL,
+  template         TEXT NOT NULL,
+  params           TEXT NOT NULL,
+  dedup_key        TEXT NOT NULL UNIQUE,
+  state            TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'failed')),
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at  TEXT NOT NULL,
+  created_at       TEXT NOT NULL,
+  sent_at          TEXT,
+  last_error       TEXT
+);
+CREATE INDEX chat_outbox_due ON chat_outbox (state, next_attempt_at);
+```
+
+A link code is stored only as its SHA-256. `roles` is a JSON array: the roles
+the principal held when the code was created.
+
+## intel_core
+
+```sql
+CREATE TABLE intel_sources (
+  source_id    TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL,
+  cursor       TEXT,
+  last_run_at  TEXT,
+  last_status  TEXT,
+  last_error   TEXT,
+  items_total  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE intel_raw (
+  hash        TEXT PRIMARY KEY,
+  source_id   TEXT NOT NULL,
+  item_key    TEXT NOT NULL,
+  fetched_at  TEXT NOT NULL,
+  body        TEXT NOT NULL
+);
+CREATE INDEX intel_raw_item ON intel_raw (source_id, item_key, fetched_at);
+
+CREATE TABLE vulnerabilities (
+  vuln_id         TEXT PRIMARY KEY,
+  aliases         TEXT NOT NULL,
+  summary         TEXT NOT NULL,
+  published_at    TEXT,
+  modified_at     TEXT,
+  cvss_score      DOUBLE PRECISION,
+  cvss_vector     TEXT,
+  cwe             TEXT,
+  kev             INTEGER NOT NULL DEFAULT 0,
+  kev_added_at    TEXT,
+  epss            DOUBLE PRECISION,
+  epss_at         TEXT,
+  exploit_public  INTEGER NOT NULL DEFAULT 0,
+  sources         TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE vuln_affected (
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  vuln_id    TEXT NOT NULL REFERENCES vulnerabilities(vuln_id) ON DELETE CASCADE,
+  source_id  TEXT NOT NULL,
+  ecosystem  TEXT,
+  package    TEXT,
+  vendor     TEXT,
+  product    TEXT,
+  cpe        TEXT,
+  versions   TEXT,
+  ranges     TEXT
+);
+CREATE INDEX vuln_affected_package ON vuln_affected (ecosystem, package);
+CREATE INDEX vuln_affected_product ON vuln_affected (vendor, product);
+CREATE INDEX vuln_affected_vuln ON vuln_affected (vuln_id, source_id);
+
+CREATE TABLE vuln_paths (
+  id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  vuln_id       TEXT NOT NULL REFERENCES vulnerabilities(vuln_id) ON DELETE CASCADE,
+  source_id     TEXT NOT NULL,
+  method        TEXT,
+  path_pattern  TEXT NOT NULL
+);
+```
+
+- `intel_raw.hash` is the SHA-256 of `source_id`, a newline, `item_key`, a
+  newline, and `body`.
+- `vulnerabilities.aliases` is a JSON array of other ids for the same
+  vulnerability. `sources` is a JSON object mapping a column name to
+  `{"source": "<source_id>", "at": "<timestamp>"}`: where each value came from.
+- `vuln_affected.versions` is a JSON array of exact affected version strings.
+  `ranges` is a JSON array of `{"type": "SEMVER" | "ECOSYSTEM" | "CVE",
+  "introduced"?: string, "fixed"?: string, "lastAffected"?: string}`.
+- `ecosystem` and `package` are lower-case. `vendor` and `product` are
+  lower-case with spaces replaced by `_`.
+
+## assets
+
+```sql
+CREATE TABLE assets (
+  asset_id         TEXT PRIMARY KEY,
+  name             TEXT NOT NULL UNIQUE,
+  kind             TEXT NOT NULL CHECK (kind IN ('host', 'application', 'image', 'service', 'other')),
+  owner            TEXT,
+  criticality      TEXT NOT NULL DEFAULT 'medium' CHECK (criticality IN ('low', 'medium', 'high', 'critical')),
+  internet_facing  INTEGER NOT NULL DEFAULT 0,
+  source           TEXT NOT NULL,
+  first_seen_at    TEXT NOT NULL,
+  last_seen_at     TEXT NOT NULL
+);
+
+CREATE TABLE asset_components (
+  component_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  asset_id      TEXT NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  version       TEXT NOT NULL DEFAULT '',
+  ecosystem     TEXT,
+  purl          TEXT,
+  vendor        TEXT,
+  product       TEXT,
+  cpe           TEXT,
+  source        TEXT NOT NULL,
+  confidence    DOUBLE PRECISION NOT NULL,
+  observed_at   TEXT NOT NULL,
+  UNIQUE (asset_id, name, version, source)
+);
+CREATE INDEX asset_components_package ON asset_components (ecosystem, name);
+CREATE INDEX asset_components_product ON asset_components (vendor, product);
+
+CREATE TABLE asset_exposures (
+  exposure_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  asset_id     TEXT NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+  site         TEXT NOT NULL DEFAULT '',
+  path         TEXT NOT NULL,
+  requests     INTEGER NOT NULL DEFAULT 0,
+  source       TEXT NOT NULL,
+  observed_at  TEXT NOT NULL,
+  UNIQUE (asset_id, site, path, source)
+);
+```
+
+`source` says where a row came from: `cyclonedx`, `csv`, `splunk-passive`,
+`manual`. An unknown version is the empty string, so the uniqueness rule still
+applies.
+
+## findings
+
+```sql
+CREATE TABLE exposure_findings (
+  finding_id    TEXT PRIMARY KEY,
+  vuln_id       TEXT NOT NULL REFERENCES vulnerabilities(vuln_id),
+  asset_id      TEXT NOT NULL REFERENCES assets(asset_id),
+  component_id  BIGINT REFERENCES asset_components(component_id) ON DELETE SET NULL,
+  strategy      TEXT NOT NULL CHECK (strategy IN ('purl', 'os-package', 'cpe', 'path')),
+  status        TEXT NOT NULL CHECK (status IN ('under_investigation', 'affected', 'not_affected', 'fixed', 'risk_accepted')),
+  confidence    DOUBLE PRECISION NOT NULL,
+  priority      TEXT NOT NULL CHECK (priority IN ('act-now', 'prioritise', 'plan', 'track')),
+  reasons       TEXT NOT NULL,
+  due_at        TEXT,
+  review_at     TEXT,
+  hunt_run_id   TEXT,
+  revision      INTEGER NOT NULL DEFAULT 1,
+  decided_by    TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  UNIQUE (vuln_id, asset_id, strategy)
+);
+CREATE INDEX exposure_findings_open ON exposure_findings (status, priority);
+```
+
+`reasons` is a JSON array of short strings: why it matched and why it has this
+priority.
+
+## leaks
+
+```sql
+CREATE TABLE watchlist (
+  entry_id    TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL CHECK (kind IN ('domain', 'brand', 'pattern')),
+  value       TEXT NOT NULL,
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  UNIQUE (kind, value)
+);
+
+CREATE TABLE leak_findings (
+  finding_id    TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL CHECK (kind IN ('credential', 'stealer-log', 'secret', 'leak-site', 'lookalike-domain')),
+  subject_hmac  TEXT NOT NULL,
+  subject_hint  TEXT NOT NULL,
+  source_id     TEXT NOT NULL,
+  event_name    TEXT NOT NULL DEFAULT '',
+  leaked_at     TEXT,
+  status        TEXT NOT NULL CHECK (status IN ('open', 'triaged', 'resolved', 'false_positive', 'risk_accepted')),
+  priority      TEXT NOT NULL CHECK (priority IN ('act-now', 'prioritise', 'plan', 'track')),
+  detail        TEXT NOT NULL,
+  revision      INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  UNIQUE (kind, subject_hmac, source_id, event_name)
+);
+```
+
+`subject_hmac` is HMAC-SHA-256 of the leaked subject (an account name, a key
+fingerprint) under the secret `SPLUNKTH_LEAK_HMAC_KEY`. `subject_hint` is a
+masked form for display (`a***@example.test`). The clear subject and any leaked
+password are never stored.
+
+## monitor
+
+```sql
+CREATE TABLE alert_classes (
+  alert_class     TEXT PRIMARY KEY,
+  autonomy_level  INTEGER NOT NULL DEFAULT 0 CHECK (autonomy_level IN (0, 1, 2)),
+  cases_total     INTEGER NOT NULL DEFAULT 0,
+  cases_agreed    INTEGER NOT NULL DEFAULT 0,
+  missed_high     INTEGER NOT NULL DEFAULT 0,
+  approved_by     TEXT,
+  updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE cases (
+  case_id               TEXT PRIMARY KEY,
+  state                 TEXT NOT NULL,
+  alert_class           TEXT NOT NULL,
+  primary_entity        TEXT NOT NULL,
+  risk_score            DOUBLE PRECISION NOT NULL DEFAULT 0,
+  autonomy_level        INTEGER NOT NULL DEFAULT 0,
+  triage_run_id         TEXT,
+  scorecard             TEXT,
+  proposed_disposition  TEXT,
+  assignee              TEXT,
+  revision              INTEGER NOT NULL DEFAULT 1,
+  opened_at             TEXT NOT NULL,
+  updated_at            TEXT NOT NULL
+);
+CREATE INDEX cases_queue ON cases (state, risk_score);
+
+CREATE TABLE alerts (
+  alert_id     TEXT PRIMARY KEY,
+  source       TEXT NOT NULL,
+  rule_name    TEXT NOT NULL,
+  fired_at     TEXT NOT NULL,
+  severity     TEXT NOT NULL,
+  fingerprint  TEXT NOT NULL,
+  entities     TEXT NOT NULL,
+  raw_ref      TEXT NOT NULL,
+  case_id      TEXT REFERENCES cases(case_id),
+  ingested_at  TEXT NOT NULL
+);
+CREATE INDEX alerts_fingerprint ON alerts (fingerprint);
+CREATE INDEX alerts_case ON alerts (case_id);
+
+CREATE TABLE case_dispositions (
+  id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  case_id            TEXT NOT NULL REFERENCES cases(case_id),
+  label              TEXT NOT NULL CHECK (label IN ('malicious', 'benign-expected', 'false-positive', 'unclear', 'insufficient-telemetry')),
+  decided_by         TEXT NOT NULL,
+  decided_at         TEXT NOT NULL,
+  rationale          TEXT NOT NULL,
+  agreed_with_agent  INTEGER
+);
+
+CREATE TABLE case_memory (
+  fingerprint  TEXT PRIMARY KEY,
+  alert_class  TEXT NOT NULL,
+  label        TEXT NOT NULL,
+  approved_by  TEXT NOT NULL,
+  approved_at  TEXT NOT NULL,
+  hits         INTEGER NOT NULL DEFAULT 0
+);
+```
+
+`alerts.entities` is a JSON array of `{"kind": string, "field": string,
+"value": string}`; it is label `C3`. `primary_entity` is `"<field>:<value>"`.
+
+## respond
+
+```sql
+CREATE TABLE response_requests (
+  request_id    TEXT PRIMARY KEY,
+  case_id       TEXT,
+  action_id     TEXT NOT NULL,
+  params        TEXT NOT NULL,
+  risk          TEXT NOT NULL CHECK (risk IN ('low', 'medium', 'high')),
+  state         TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'denied', 'executing', 'done', 'failed')),
+  digest        TEXT NOT NULL,
+  requested_by  TEXT NOT NULL,
+  requested_at  TEXT NOT NULL,
+  approvals     TEXT NOT NULL,
+  result        TEXT,
+  executed_at   TEXT,
+  revision      INTEGER NOT NULL DEFAULT 1
+);
+```
+
+`approvals` is a JSON array of `{"by": string, "at": string, "comment":
+string}`. `digest` is the SHA-256 of `action_id` and the canonical JSON of
+`params`: an approval is bound to exactly that request.

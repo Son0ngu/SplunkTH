@@ -70,6 +70,41 @@ interface Signal {
  * less honest: the interpreter's coverage is exactly this list, and a reviewer
  * can read it in one screen and know what the system can and cannot interpret.
  */
+/**
+ * Words by which a brief claims a measurable dimension. They describe the shape
+ * of behaviour (how much, how varied) and name no product, tool or dataset.
+ */
+const DIMENSION_SIGNALS: readonly { dimension: "volume" | "breadth" | "linkage"; pattern: RegExp }[] = [
+  {
+    dimension: "volume",
+    pattern:
+      /\b(high[- ]volume|abnormally high|excessive|flood(ing)?|burst|spike|brute[- ]force|large numbers? of|many (requests|attempts|connections|logons|logins)|repeated|rapid(ly)?|(request|high) rate|mass)\b/,
+  },
+  {
+    dimension: "breadth",
+    pattern:
+      /\b(broad|wide range|many different|numerous distinct|enumerat\w*|scan(s|ning|ner)?|spray(ing)?|sweep(ing)?|coverage|diversity|distinct[- ]\w+ count|variety of)\b/,
+  },
+  {
+    // One stage and then another: the claim is that the two are the same story.
+    dimension: "linkage",
+    pattern: /\b(followed by|subsequently|correlat\w*|transitions?|chain)\b/,
+  },
+]
+
+/** Where the brief places the acting source. Words about position, no product or dataset. */
+const SOURCE_SCOPE_SIGNALS: readonly { scope: "external" | "internal"; pattern: RegExp }[] = [
+  {
+    scope: "external",
+    pattern:
+      /\b(external|outside|internet|remote|foreign) (actor|attacker|adversary|source|address|client|host|ip|scanner)/,
+  },
+  {
+    scope: "internal",
+    pattern: /\b(internal|insider|inside|compromised internal) (actor|attacker|source|address|client|host|ip|user)/,
+  },
+]
+
 const SIGNALS: readonly Signal[] = [
   // ── process ──────────────────────────────────────────────────────────────
   { pattern: /\bpowershell\b|\bpwsh\b/, concept: CONCEPT.processCreation, surface: "process", evidence: "names PowerShell" },
@@ -138,7 +173,8 @@ export class ThreatInterpreter {
    */
   interpret(input: ThreatInput): ThreatBehavior {
     const text = `${input.title}\n${input.text}`
-    const haystack = text.toLowerCase()
+    // One space between words: a brief wraps its lines wherever it likes.
+    const haystack = text.toLowerCase().replace(/\s+/g, " ")
 
     const matched = SIGNALS.filter((signal) => signal.pattern.test(haystack))
 
@@ -164,6 +200,10 @@ export class ThreatInterpreter {
       authentication,
       file,
       requiredTelemetryConcepts,
+      claimedDimensions: DIMENSION_SIGNALS.filter((signal) => signal.pattern.test(haystack))
+        .map((signal) => signal.dimension)
+        .sort(),
+      ...claimedSourceScope(haystack),
       uncertainty: this.#uncertainty(input, matched, entities),
       provenance: userFact(`threat-input:${input.id}`),
     }
@@ -391,4 +431,10 @@ export class ThreatInterpreter {
 
     return uncertainty
   }
+}
+
+/** One scope when the brief names exactly one; a brief naming both has placed the source nowhere. */
+function claimedSourceScope(haystack: string): { claimedSourceScope?: "external" | "internal" } {
+  const scopes = SOURCE_SCOPE_SIGNALS.filter((signal) => signal.pattern.test(haystack)).map((signal) => signal.scope)
+  return scopes.length === 1 ? { claimedSourceScope: scopes[0]! } : {}
 }

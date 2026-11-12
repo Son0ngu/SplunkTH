@@ -194,6 +194,13 @@ export interface RunAggregateSearchAction extends ActionRationale {
    * anyone having told the system what a bad value looks like.
    */
   candidateEntityIds?: readonly string[]
+  /**
+   * What to measure per group: `count` (how many events, the default) or
+   * `distinct` (how many different values of `measureField`, i.e. breadth).
+   */
+  measure?: "count" | "distinct"
+  /** A role or field of the mapping; required with `measure: "distinct"`. */
+  measureField?: string
 }
 
 /**
@@ -214,6 +221,12 @@ export interface RunEvidenceSearchAction extends ActionRationale {
    * an invalid action, not an empty result.
    */
   candidateEntityIds: readonly string[]
+  /**
+   * Optional: the telemetry to read the events from. Absent, it is the
+   * telemetry whose aggregate surfaced the entity. Naming another follows the
+   * entity's value into that telemetry.
+   */
+  concepts?: readonly string[]
   desiredTimeRangeSeconds: number
   /**
    * Optional: end the window this many seconds BEFORE the estate's newest
@@ -264,6 +277,17 @@ export interface ConcludeHuntAction extends ActionRationale {
   type: "CONCLUDE_HUNT"
   hypothesisId: string
   conclusion: HuntConclusion
+  /**
+   * Optional: the one entity the conclusion is about, with the searches that
+   * measured it (`measurementIds`, ids from `evidence.searches`). Named
+   * together or not at all. The planner supplies no number: the measurements
+   * are read from those searches' own results, and the pair becomes a finding
+   * a person decides on. It lets a conclusion be specific, and lets the
+   * planner propose `supported` where the evidence rules alone cannot rank
+   * (too few peers), without that proposal settling the verdict.
+   */
+  entityId?: string
+  measurementIds?: readonly string[]
 }
 
 /** §3: the closed union. */
@@ -379,6 +403,9 @@ export function actionFingerprint(input: unknown): string {
       parts.push(fingerprintElement(action["windowEndOffsetSeconds"] ?? 0))
       parts.push(sorted(action["groupBy"]))
       parts.push(sorted(action["candidateEntityIds"] ?? []))
+      // The same grouping with another measure asks another question.
+      parts.push(fingerprintElement(action["measure"] ?? "count"))
+      parts.push(fingerprintElement(action["measureField"] ?? ""))
       break
     case "RUN_EVIDENCE_SEARCH":
       parts.push(fingerprintElement(action["hypothesisId"]))
@@ -386,6 +413,8 @@ export function actionFingerprint(input: unknown): string {
       parts.push(sorted(action["candidateEntityIds"]))
       parts.push(fingerprintElement(action["desiredTimeRangeSeconds"]))
       parts.push(fingerprintElement(action["windowEndOffsetSeconds"] ?? 0))
+      // The same entity read from another telemetry is another question.
+      if (action["concepts"] !== undefined) parts.push(sorted(action["concepts"]))
       break
     case "REFINE_HYPOTHESIS":
       parts.push(fingerprintElement(action["hypothesisId"]))
@@ -394,6 +423,10 @@ export function actionFingerprint(input: unknown): string {
     case "CONCLUDE_HUNT":
       parts.push(fingerprintElement(action["hypothesisId"]))
       parts.push(fingerprintElement(action["conclusion"]))
+      if (action["entityId"] !== undefined) {
+        parts.push(fingerprintElement(action["entityId"]))
+        parts.push(sorted(action["measurementIds"] ?? []))
+      }
       break
   }
   return parts.join("|")

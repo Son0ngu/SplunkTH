@@ -3,6 +3,10 @@
 Where SplunkTH stands, what limits it today, and what comes next. Items are
 ordered by how much they limit a real hunt.
 
+This page covers the hunting engine's near-term work. The long-term direction
+(threat intelligence, SOC Tier 1/2 monitoring, on-prem AI, access control,
+ChatOps) is planned in [HUONG-PHAT-TRIEN.md](HUONG-PHAT-TRIEN.md), in Vietnamese.
+
 ## Where it stands
 
 - The full supervised path works end to end: brief, plan approval, guarded

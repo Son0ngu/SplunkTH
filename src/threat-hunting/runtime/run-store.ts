@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 
 import type { ThreatInput } from "../types/threat.ts"
-import type { HuntRunRecord, HuntRunState } from "./types.ts"
+import type { HuntApprovalMode, HuntRunRecord, HuntRunState } from "./types.ts"
 import {
   assertArtifactId,
   childPath,
@@ -29,6 +29,8 @@ export interface CreateHuntRunInput {
   readonly startedBy: string
   readonly planner: string
   readonly noExclusionsJustification?: string
+  readonly approvalMode?: HuntApprovalMode
+  readonly approvalModeSetBy?: string
   readonly startedAt: string
   readonly state?: HuntRunState
   readonly status?: string
@@ -68,6 +70,8 @@ export class HuntRunStore {
       ...(input.noExclusionsJustification === undefined
         ? {}
         : { noExclusionsJustification: input.noExclusionsJustification }),
+      ...(input.approvalMode === undefined ? {} : { approvalMode: input.approvalMode }),
+      ...(input.approvalModeSetBy === undefined ? {} : { approvalModeSetBy: input.approvalModeSetBy }),
       state,
       status: input.status ?? state,
       startedAt: input.startedAt,

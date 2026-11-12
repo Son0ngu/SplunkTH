@@ -11,6 +11,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/**/*.test.ts\"",
+    "test:db": "node --env-file-if-exists=.env --test \"tests/**/*.test.ts\"",
     "start": "node --env-file-if-exists=.env src/cli/main.ts",
     "live:deepseek": "node --env-file-if-exists=.env scripts/live-deepseek-smoke.ts",
     "test:live:model": "node --env-file-if-exists=.env --test scripts/model-planner-live.test.ts",
