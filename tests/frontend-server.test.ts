@@ -1080,6 +1080,17 @@ describe("frontend server — hunt summary and the proposed finding", () => {
     })
   })
 
+  test("serves no API route the policy table does not name", async () => {
+    await withServer(async (server) => {
+      // A path that exists for another method, and one that exists nowhere: neither reaches a handler.
+      for (const [method, path] of [["GET", "/api/hunts/run-1/cancel"], ["POST", "/api/hunts/run-1/ledger"], ["GET", "/api/whitelist/3/approve"], ["POST", "/api/nothing-here"]] as const) {
+        const answer = await call(server.url, path, { method, ...(method === "POST" ? { body: {} } : {}) })
+        assert.equal(answer.status, 404, `${method} ${path}`)
+        assert.equal(answer.json.error, "unknown API route")
+      }
+    })
+  })
+
   test("a finished hunt keeps a ledger of what it measured, and investigates one entity on the analyst's order", async () => {
     await withServer(async (server) => {
       const { artifact } = await startHunt(server.url, body)

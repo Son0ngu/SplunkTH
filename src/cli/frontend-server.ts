@@ -497,7 +497,14 @@ export async function startFrontendServer(
         return
       }
       const policy = policyFor(method, path)
-      if (policy?.capability !== undefined) {
+      // Deny by default: a route the policy table does not name is no route. Every
+      // handler below is reached only through a line of `policyFor`, so a route
+      // added without its capability cannot be served to whoever is signed in.
+      if (policy === undefined) {
+        sendJson(res, 404, { ok: false, error: "unknown API route" })
+        return
+      }
+      if (policy.capability !== undefined) {
         const decision = authorize(principal, policy.capability, policy.resource)
         if (decision.kind !== "allow") {
           sendJson(res, 403, { ok: false, error: "forbidden", capability: policy.capability })
