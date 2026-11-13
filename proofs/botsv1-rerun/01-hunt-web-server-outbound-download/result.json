@@ -1,0 +1,196 @@
+{
+ "number": 1,
+ "id": "hunt-web-server-outbound-download",
+ "title": "Internet-facing web server downloading content from an external host",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "poisonivy-is-coming-for-you-batman.jpeg",
+   "23.22.63.114",
+   "prankglassinebracket.jumpingcrab.com"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T22-11-06-178Z-hunt-web-server-outbound-download-mwfj6qoe-6186aaa6",
+ "state": "completed",
+ "status": "inconclusive (concluded) — the planner proposed `supported` on c_ip:192.168.250.70, dest_ip:108.161.187.134, uri_path:/poisonivy-is-coming-for-you-batman.jpeg from 7 recorded measurement(s); the evidence rules do not carry them, so a person decides",
+ "verdict": {
+  "status": "inconclusive",
+  "termination": "concluded",
+  "detail": "the planner proposed `supported` on c_ip:192.168.250.70, dest_ip:108.161.187.134, uri_path:/poisonivy-is-coming-for-you-batman.jpeg from 7 recorded measurement(s); the evidence rules do not carry them, so a person decides",
+  "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that."
+ },
+ "statistics": {
+  "plannerTurns": 19,
+  "refusedActions": 0,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 16,
+   "samples": 10,
+   "aggregate": 9,
+   "evidence": 5,
+   "failed": 1,
+   "notRun": 0
+  },
+  "eventsCounted": 216008,
+  "rawEventsRead": 30,
+  "sources": [
+   "botsv1/fortigate_traffic",
+   "botsv1/iis",
+   "botsv1/stream:http"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "c_ip:192.168.250.70",
+   "carriedByEvidence": false
+  },
+  {
+   "entityId": "dest_ip:108.161.187.134",
+   "carriedByEvidence": false
+  },
+  {
+   "entityId": "uri_path:/poisonivy-is-coming-for-you-batman.jpeg",
+   "carriedByEvidence": false
+  }
+ ],
+ "suspects": [],
+ "entities": [
+  "c_ip:40.80.148.42",
+  "src_ip:192.168.2.5",
+  "src_ip:192.168.225.111",
+  "src_ip:23.22.63.114",
+  "src_ip:192.168.69.104",
+  "src_ip:192.168.250.100",
+  "c_ip:23.22.63.114",
+  "src_ip:192.168.229.203",
+  "dest_ip:71.39.18.126",
+  "dest_ip:108.161.187.134",
+  "uri_path:/core/extensions/com_joomlaupdate.xml",
+  "uri_path:/core/list.xml"
+ ],
+ "open": [
+  "dest_ip:71.39.18.126 holds 99% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"dest_ip:71.39.18.126\"] before settling on an entity"
+ ],
+ "ledger": {
+  "total": 271,
+  "counts": {
+   "investigated": 4,
+   "whitelisted": 0,
+   "outlier": 249,
+   "measured": 18
+  },
+  "next": [
+   "c_ip:40.80.148.42",
+   "src_ip:192.168.2.5",
+   "src_ip:192.168.225.111"
+  ]
+ },
+ "grade": "ENTITY-NAMED (verdict differs)",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "c_ip:40.80.148.42",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 21029,
+     "activeHours": 2,
+     "firstHour": "2016-08-10T21:00:00.000Z",
+     "lastHour": "2016-08-10T22:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 10869
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 20968
+     },
+     {
+      "source": "botsv1/fortigate_traffic",
+      "events": 193
+     }
+    ]
+   },
+   {
+    "entityId": "src_ip:192.168.2.5",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 1706,
+     "activeHours": 2,
+     "firstHour": "2016-08-10T21:00:00.000Z",
+     "lastHour": "2016-08-10T22:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 881
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 0
+     },
+     {
+      "source": "botsv1/stream:http",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "src_ip:192.168.225.111",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 1520,
+     "activeHours": 24,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T18:00:00.000Z",
+     "peakEvents": 76
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 0
+     },
+     {
+      "source": "botsv1/stream:http",
+      "events": 4
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 521,
+ "pageErrors": []
+}

@@ -30,6 +30,11 @@ export interface Distribution {
   topValues: readonly ValueCount[]
   /** True when `topValues` does not cover `total` — i.e. the tail was cut. */
   truncated: boolean
+  /**
+   * The whole population the ranking search measured, when the search carried
+   * its statistics: every group, not only the rows that came back.
+   */
+  population?: { readonly size: number; readonly median: number; readonly total: number }
 }
 
 /**
@@ -193,6 +198,11 @@ export interface ReducedEvidence {
   topValues: readonly ValueCount[]
   distributions: readonly Distribution[]
   entities: readonly ObservedEntity[]
+  /**
+   * Every value of the fields a ranking grouped by, with its standing: the
+   * rows `entities` leaves out as well. What the investigation ledger keeps.
+   */
+  ranked?: readonly ObservedEntity[]
   representativeSamples: readonly EvidenceSample[]
   warnings: readonly ReductionWarning[]
   /** How much was dropped, so "nothing found" is distinguishable from "all cut". */

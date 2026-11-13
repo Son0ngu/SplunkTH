@@ -1,0 +1,206 @@
+{
+ "number": 11,
+ "id": "hunt-disguised-image-payload",
+ "title": "Download whose name claims an image, fetched just before an executable appears",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "mhtr.jpg",
+   "37.187.37.150",
+   "solidaritedeproximite.org"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T21-04-39-627Z-hunt-disguised-image-payload-mwfgtarm-71f0bc3c",
+ "state": "completed",
+ "status": "supported (concluded) — the planner concluded `supported` on c_ip:40.80.148.42",
+ "verdict": {
+  "status": "supported",
+  "termination": "concluded",
+  "detail": "the planner concluded `supported` on c_ip:40.80.148.42",
+  "analyzerReason": "The distinguishing property of the described behaviour was observed on 1 host(s) (40.80.148.42) at the EVIDENCE stage on XmlWinEventLog: measured on linkage: linkage: the value is also present in file creation (15870 event(s)), XmlWinEventLog (10 event(s)). This conclusion rests on 10 raw event(s) retrieved for inspection, of which 0 matched a named benign pattern — the counts describe the retrieval, not the strength of the finding."
+ },
+ "statistics": {
+  "plannerTurns": 16,
+  "refusedActions": 0,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 16,
+   "samples": 12,
+   "baselines": 1,
+   "aggregate": 10,
+   "evidence": 2,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 224789,
+  "rawEventsRead": 20,
+  "sources": [
+   "botsv1/WinEventLog",
+   "botsv1/XmlWinEventLog",
+   "botsv1/stream:http",
+   "botsv1/suricata"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "c_ip:40.80.148.42",
+   "carriedByEvidence": true
+  }
+ ],
+ "suspects": [
+  "uri_path:/CRL/Omniroot2025.crl",
+  "uri_path:/MFEwTzBNMEswSTAJBgUrDgMCGgUABBQe6LNDJdqx%2BJOp7hVgTeaGFJ%2FCQgQUljtT8Hkzl699g%2B8uK8zKt4YecmYCEA68GTXVKUpZS08ycHsKCrk%3D",
+  "uri_path:/MFEwTzBNMEswSTAJBgUrDgMCGgUABBQe6LNDJdqx%2BJOp7hVgTeaGFJ%2FCQgQUljtT8Hkzl699g%2B8uK8zKt4YecmYCEHpo6ZtcfX8Uuhnz1Km5LCc%3D",
+  "uri_path:/MFEwTzBNMEswSTAJBgUrDgMCGgUABBRm%2FrYSaqNr0YBIv29H4pMHhv2XmQQUl0gD6xUIa7myWCPMlC7xxmXSZI4CEAG17QZGokw6owQOVbDgK88%3D",
+  "uri_path:/MFEwTzBNMEswSTAJBgUrDgMCGgUABBS56bKHAoUD%2BOyl%2B0LhPg9JxyQm4gQUf9Nlp8Ld7LvwMAnzQzn6Aq8zMTMCED141%2Fl2SWCyYX308B7Khio%3D",
+  "uri_path:/MFEwTzBNMEswSTAJBgUrDgMCGgUABBS56bKHAoUD%2BOyl%2B0LhPg9JxyQm4gQUf9Nlp8Ld7LvwMAnzQzn6Aq8zMTMCEH7hSm9v7%2FLTfz%2BtZU062rQ%3D",
+  "uri_path:/MFEwTzBNMEswSTAJBgUrDgMCGgUABBTfqhLjKLEJQZPin0KCzkdAQpVYowQUsT7DaQP4v0cB1JgmGggC72NkK8MCEALE0eWKSmgMVo2jBH5%2BTV8%3D",
+  "uri_path:/UploadData.aspx",
+  "uri_path:/api/1.0/getTileUpdate(en-US)",
+  "uri_path:/c/msdownload/update/software/secu/2016/08/windows10.0-kb3176493-x64-express_4146a5a2ea68836ffea6575455cf0c49a0497a00.cab"
+ ],
+ "entities": [
+  "uri_path:/joomla/index.php/component/search/",
+  "new_process_name:splunk-powershell.exe",
+  "filename:/joomla/index.php/component/search/",
+  "new_process_name:splunk-netmon.exe",
+  "new_process_name:splunk-admon.exe",
+  "new_process_name:splunk-winprintmon.exe",
+  "new_process_name:splunk-MonitorNoHandle.exe",
+  "new_process_name:splunk-regmon.exe",
+  "uri_path:/MFQwUjBQME4wTDAJBgUrDgMCGgUABBQmECJms4f7i5EbxtN7NbzQCBwAdAQUUa8kJpz0aCJXgCYrO0ZiFXsezKUCE1oAAlMc%2FGaTc7rOMBQAAQACUxw%3D",
+  "uri_path:/%7BC3947B94-D6BF-40F7-B9ED-EAB9B20C7B49%7D",
+  "uri_path:/api/1.0/getTileUpdate(en-US)",
+  "uri_path:/c/msdownload/update/software/secu/2016/08/windows10.0-kb3176493-x64-express_4146a5a2ea68836ffea6575455cf0c49a0497a00.cab"
+ ],
+ "open": [],
+ "ledger": {
+  "total": 663,
+  "counts": {
+   "investigated": 4,
+   "whitelisted": 0,
+   "outlier": 100,
+   "measured": 559
+  },
+  "next": [
+   "uri_path:/joomla/index.php/component/search/",
+   "new_process_name:splunk-powershell.exe",
+   "filename:/joomla/index.php/component/search/"
+  ]
+ },
+ "grade": "FAIL",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "uri_path:/joomla/index.php/component/search/",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 13415,
+     "activeHours": 2,
+     "firstHour": "2016-08-10T21:00:00.000Z",
+     "lastHour": "2016-08-10T22:00:00.000Z",
+     "peakHour": "2016-08-10T22:00:00.000Z",
+     "peakEvents": 8032
+    },
+    "presence": [
+     {
+      "source": "botsv1/WinEventLog",
+      "events": 0
+     },
+     {
+      "source": "botsv1/suricata",
+      "events": 0
+     },
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "new_process_name:splunk-powershell.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 36250,
+     "activeHours": 24,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T22:00:00.000Z",
+     "peakEvents": 1697
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:http",
+      "events": 0
+     },
+     {
+      "source": "botsv1/suricata",
+      "events": 0
+     },
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 11016
+     }
+    ]
+   },
+   {
+    "entityId": "filename:/joomla/index.php/component/search/",
+    "searches": [
+     "describe:ok",
+     "activity:failed",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "presence": [
+     {
+      "source": "botsv1/stream:http",
+      "events": 16925
+     },
+     {
+      "source": "botsv1/WinEventLog",
+      "events": 0
+     },
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 581,
+ "pageErrors": []
+}

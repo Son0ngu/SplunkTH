@@ -13,6 +13,7 @@
  */
 
 import type { Store } from "../../storage/database.ts"
+import { MAX_LESSONS, type HuntLesson } from "../analysis/hunt-lessons.ts"
 import type { EntityHistory, EntityRecall } from "../autonomy/entity-history.ts"
 import type { FieldCatalogue } from "../splunk/cached-provider.ts"
 import type { FieldProfile } from "../types/telemetry.ts"
@@ -60,6 +61,45 @@ export class PostgresHuntMemory implements FieldCatalogue {
          decided_by = EXCLUDED.decided_by, decided_at = EXCLUDED.decided_at, note = EXCLUDED.note`,
       [input.runId, input.field, input.value, input.decision, input.conclusion, input.huntTitle, input.decidedBy, input.decidedAt, input.note ?? null],
     )
+  }
+
+  /** Keeps what a hunt did to reach a finding an analyst confirmed. Written again for the same run and field, it is replaced. */
+  async recordLesson(input: { readonly signature: string } & HuntLesson): Promise<void> {
+    await (await this.#store()).query(
+      `INSERT INTO hunt_lessons (signature, run_id, title, entity_field, steps, decided_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (run_id, entity_field) DO UPDATE SET
+         signature = EXCLUDED.signature, title = EXCLUDED.title, steps = EXCLUDED.steps, decided_by = EXCLUDED.decided_by, created_at = EXCLUDED.created_at`,
+      [input.signature, input.runId, input.title.slice(0, 200), input.entityField, JSON.stringify(input.steps), input.decidedBy, input.at],
+    )
+  }
+
+  /** The newest lessons of hunts whose brief was read the same way, never the asking hunt's own. */
+  async lessons(signature: string, excludeRunId?: string): Promise<HuntLesson[]> {
+    const rows = await (await this.#store()).query(
+      "SELECT * FROM hunt_lessons WHERE signature = $1 AND run_id <> $2 ORDER BY created_at DESC, id DESC LIMIT $3",
+      [signature, excludeRunId ?? "", MAX_LESSONS],
+    )
+    return rows.map((row) => {
+      let steps: unknown
+      try {
+        steps = JSON.parse(String(row["steps"]))
+      } catch {
+        steps = []
+      }
+      return {
+        runId: String(row["run_id"]),
+        title: String(row["title"]),
+        entityField: String(row["entity_field"]),
+        steps: (Array.isArray(steps) ? steps : []).flatMap((step) =>
+          step !== null && typeof step === "object" && typeof (step as { source?: unknown }).source === "string" && typeof (step as { question?: unknown }).question === "string"
+            ? [{ source: (step as { source: string }).source, question: (step as { question: string }).question }]
+            : [],
+        ),
+        decidedBy: String(row["decided_by"]),
+        at: String(row["created_at"]),
+      }
+    })
   }
 
   /** The history a running hunt sees: everything but itself. */

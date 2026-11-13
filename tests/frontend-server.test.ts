@@ -258,6 +258,22 @@ describe("frontend server — static shell and token boundary", () => {
       await server.close()
     }
   })
+
+  test("reads the planner's settings as a hunt does: an OpenAI-compatible server counts, with a key or as a local server", async () => {
+    const status = async (env: Record<string, string>) => {
+      const directory = mkdtempSync(join(tmpdir(), "splunkth-ui-status-test-"))
+      const server = await startFrontendServer({ projectRoot: resolve("."), port: 0, token: TOKEN, env, proposalsDir: join(directory, "proposals"), programStore: join(directory, "program.json"), dependencies: { splunk: new FakeSplunkProvider(), now: NOW } })
+      try {
+        return (await call(server.url, "/api/status")).json.data as Record<string, unknown>
+      } finally {
+        await server.close()
+      }
+    }
+    assert.deepEqual([(await status({ MODEL_API_KEY: "a-key-of-the-gateway", MODEL_BASE_URL: "https://models.example.test/v1" })).model, (await status({ MODEL_BASE_URL: "http://127.0.0.1:8000/v1" })).model], ["configured", "configured"])
+    assert.equal((await status({ DEEPSEEK_API_KEY: "a-key" })).ready, true)
+    // Extra headers that cannot be read leave no planner a hunt could call.
+    assert.equal((await status({ MODEL_API_KEY: "a-key", MODEL_HEADERS: "not json" })).model, "not-configured")
+  })
 })
 
 describe("frontend server — data plane and baseline", () => {
@@ -896,7 +912,7 @@ describe("frontend server — hunt export", () => {
       assert.match(report, /^SplunkTH hunt export\n\nSummary\n=======\nRun ID: /)
       assert.ok(report.includes(`Threat ID: ${THREAT.id}`) && report.includes(`Brief: ${THREAT.text}`))
       assert.match(report, /\nExported: 2026-09-01T00:00:00\.000Z\n/)
-      for (const section of ["Findings", "Queries", "Entities", "Trace"]) assert.ok(report.includes(`\n${section}\n${"=".repeat(section.length)}\n`))
+      for (const section of ["Findings", "Queries", "Entities", "Investigation ledger", "Trace"]) assert.ok(report.includes(`\n${section}\n${"=".repeat(section.length)}\n`))
       assert.match(report, /\n {4}SPL: (search|\|) /, "every query carries its guarded SPL")
 
       const json = await fetchExport(server.url, runId, "json")
@@ -908,6 +924,7 @@ describe("frontend server — hunt export", () => {
         run: Record<string, unknown>
         trace: Array<{ sequence: number; at: string; type: string; line: string }>
         queries: Array<Record<string, string>>; findings: Array<Record<string, string>>; entities: Array<Record<string, string>>
+        ledger: { entries: Array<Record<string, unknown>>; omitted: number }
       }
       assert.equal(record.format, "splunkth-hunt-export")
       assert.equal(record.version, 1)
@@ -931,12 +948,17 @@ describe("frontend server — hunt export", () => {
       assert.equal(xlsx.headers.get("content-disposition"), `attachment; filename="splunkth-hunt-${runId}.xlsx"`)
       const files = unzip(Buffer.from(await xlsx.arrayBuffer()))
       const workbook = files.get("xl/workbook.xml") ?? ""
-      assert.deepEqual([...workbook.matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1]), ["Summary", "Trace", "Queries", "Findings", "Entities"])
+      assert.deepEqual([...workbook.matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1]), ["Summary", "Trace", "Queries", "Findings", "Entities", "Ledger"])
       const rowsOf = (sheet: number): number => (files.get(`xl/worksheets/sheet${sheet}.xml`)?.match(/<row /g) ?? []).length
       assert.equal(rowsOf(2), record.trace.length + 1)
       assert.equal(rowsOf(3), record.queries.length + 1)
       assert.equal(rowsOf(4), record.findings.length + 1)
       assert.equal(rowsOf(5), record.entities.length + 1)
+      // The ledger is exported whole: the page the console reads is a view of the same file.
+      const ledgerTotal = ((await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/ledger`)).json.data as { total: number }).total
+      assert.ok(ledgerTotal > 0)
+      assert.equal(record.ledger.entries.length, ledgerTotal)
+      assert.equal(rowsOf(6), ledgerTotal + 1)
       assert.ok((files.get("xl/worksheets/sheet1.xml") ?? "").includes(runId))
       assert.ok((files.get("xl/worksheets/sheet3.xml") ?? "").includes(">SPL<"))
     })
@@ -1080,6 +1102,66 @@ describe("frontend server — hunt summary and the proposed finding", () => {
     })
   })
 
+  test("serves no API route the policy table does not name", async () => {
+    await withServer(async (server) => {
+      // A path that exists for another method, and one that exists nowhere: neither reaches a handler.
+      for (const [method, path] of [["GET", "/api/hunts/run-1/cancel"], ["POST", "/api/hunts/run-1/ledger"], ["GET", "/api/whitelist/3/approve"], ["POST", "/api/nothing-here"]] as const) {
+        const answer = await call(server.url, path, { method, ...(method === "POST" ? { body: {} } : {}) })
+        assert.equal(answer.status, 404, `${method} ${path}`)
+        assert.equal(answer.json.error, "unknown API route")
+      }
+    })
+  })
+
+  test("a finished hunt keeps a ledger of what it measured, and investigates one entity on the analyst's order", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = encodeURIComponent(String(artifact.runId))
+      const ledger = await call(server.url, `/api/hunts/${runId}/ledger`)
+      assert.equal(ledger.status, 200, ledger.text)
+      const page = ledger.json.data as Record<string, any>
+      assert.ok(page.total > 0, "the hunt measured no entity")
+      assert.equal(page.rows.length, Math.min(page.total, 50))
+      assert.equal(Object.values(page.counts as Record<string, number>).reduce((sum, count) => sum + count, 0), page.total)
+      assert.equal((await call(server.url, `/api/hunts/${runId}/ledger?group=unknown`)).status, 400)
+      assert.equal((await call(server.url, "/api/hunts/no-such-run/ledger")).status, 404)
+
+      const order = (entityId: string) => call(server.url, `/api/hunts/${runId}/investigate`, { method: "POST", body: { entityId, operatorId: "analyst-1" } })
+      assert.equal((await order("src_ip:10.9.9.9")).status, 404)
+      const target = (page.rows as Record<string, any>[]).find((row) => row.source !== undefined)
+      assert.notEqual(target, undefined, "no ranked entity to investigate")
+      const investigated = await order(String(target!.entityId))
+      assert.equal(investigated.status, 200, investigated.text)
+      const result = investigated.json.data as Record<string, any>
+      assert.equal(result.entityId, target!.entityId)
+      assert.deepEqual((result.searches as Record<string, any>[]).slice(0, 2).map((search) => search.step), ["describe", "activity"])
+      // The ledger now reads the entity as investigated, by whom.
+      const after = (await call(server.url, `/api/hunts/${runId}/ledger?group=investigated&pageSize=200`)).json.data as Record<string, any>
+      const row = (after.rows as Record<string, any>[]).find((entry) => entry.entityId === target!.entityId)
+      assert.equal(row?.investigations.at(-1)?.by, "analyst-1")
+      const events = (await call(server.url, `/api/hunts/${runId}/events`)).json.data as Record<string, any>[]
+      assert.equal(events.filter((entry) => entry.type === "entity.investigated").length, 1)
+    })
+  })
+
+  test("an entity whose value held a secret is listed and cannot be searched for again", async () => {
+    await withServer(async (server, stateRoot) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+      const runs = new HuntRunStore(stateRoot)
+      const ledger = runs.ledger(runId)!
+      const measured = ledger.entries.find((entry) => entry.source !== undefined)!
+      // As a hunt would have ranked it: the store keeps the row without the secret.
+      runs.writeLedger(runId, { ...ledger, entries: [{ ...measured, entityId: "uri_path:/reset?password=Hunter2!x", field: "uri_path", value: "/reset?password=Hunter2!x" }, ...ledger.entries] })
+      const page = (await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/ledger?pageSize=200`)).json.data as Record<string, any>
+      const row = (page.rows as Record<string, any>[]).find((entry) => entry.field === "uri_path" && String(entry.value).startsWith("/reset"))
+      assert.equal(row?.value, "/reset?password=[redacted]")
+      const refused = await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/investigate`, { method: "POST", body: { entityId: row?.entityId, operatorId: "analyst-1" } })
+      assert.equal(refused.status, 409, refused.text)
+      assert.match(String(refused.json.error), /held a secret, which the ledger does not keep/)
+    })
+  })
+
   test("records an answer per finding when the hunt proposed several", async () => {
     await withServer(async (server, stateRoot) => {
       const { artifact } = await startHunt(server.url, body)
@@ -1208,7 +1290,7 @@ describe("frontend server — hunt summary and the proposed finding", () => {
 
       const files = unzip(Buffer.from(await (await fetchExport("xlsx")).arrayBuffer()))
       const sheets = [...(files.get("xl/workbook.xml") ?? "").matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1])
-      assert.deepEqual(sheets, ["Summary", "Finding", "Measurements", "Trace", "Queries", "Findings", "Entities"])
+      assert.deepEqual(sheets, ["Summary", "Finding", "Measurements", "Trace", "Queries", "Findings", "Entities", "Ledger"])
       const finding = files.get("xl/worksheets/sheet2.xml") ?? ""
       assert.ok(finding.includes("src_ip:203.0.113.7") && finding.includes("analyst-1") && finding.includes("One source sent every login request"))
       const measurements = files.get("xl/worksheets/sheet3.xml") ?? ""

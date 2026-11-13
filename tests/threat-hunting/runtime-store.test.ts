@@ -23,6 +23,20 @@ function root(): string {
   return mkdtempSync(join(tmpdir(), "splunkth-runtime-store-"))
 }
 
+describe("the investigation ledger on disk", () => {
+  it("is kept without the secrets its ranked values held, as the run's events are", () => {
+    const store = new HuntRunStore(root())
+    store.create({ runId: "run-1", threat: THREAT, startedBy: "soc-a", planner: "deepseek", startedAt: "2026-11-11T00:00:00.000Z" })
+    assert.equal(store.ledger("run-1"), undefined)
+    const entry = (value: string) => ({ entityId: `uri_path:${value}`, field: "uri_path", value, count: 9, outlierOn: [], steps: [] })
+    store.writeLedger("run-1", { version: 1, entries: [entry("/reset?password=Hunter2!x"), entry("/index.php")], omitted: 0, sources: [{ index: "web", sourcetype: "web:access" }] })
+    const kept = store.ledger("run-1")
+    // The value and its id are redacted alike, so the id an event carries for it still names this row.
+    assert.deepEqual(kept?.entries.map((row) => [row.entityId, row.value]), [["uri_path:/reset?password=[redacted]", "/reset?password=[redacted]"], ["uri_path:/index.php", "/index.php"]])
+    assert.equal(JSON.stringify(kept).includes("Hunter2"), false)
+  })
+})
+
 describe("durable hunt run store", () => {
   it("creates v2 state, advances revisions with CAS and refuses stale writes", () => {
     const store = new HuntRunStore(root())

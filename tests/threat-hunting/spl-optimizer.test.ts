@@ -129,3 +129,49 @@ describe("SplOptimizer — fields the events must carry", () => {
     assert.throws(() => new SplOptimizer().optimize(describeOne(["a OR index=*"]), MAPPING, ENVIRONMENT), /not a field name/)
   })
 })
+
+describe("SplOptimizer — a ranking carries its whole population", () => {
+  const POPULATION = " | eventstats count as population_size median(count) as population_median sum(count) as population_total | sort - count"
+  const ranking = (extra: Partial<QueryIntent>): QueryIntent => ({ ...intent(), stage: "AGGREGATION", requiredFields: [], groupBy: ["host_name"], ...extra })
+  const spl = (extra: Partial<QueryIntent>): string => new SplOptimizer().optimize(ranking(extra), MAPPING, ENVIRONMENT).spl
+
+  test("counts the groups, their median and their sum before the sort, for every one-field ranking", () => {
+    assert.ok(spl({}).endsWith(`| stats count by host_name${POPULATION}`), spl({}))
+    assert.ok(spl({ aggregate: { kind: "distinct", field: "process_name" } }).endsWith(`| stats dc(process_name) as count by host_name${POPULATION}`))
+    assert.ok(spl({ aggregate: { kind: "max-length", field: "process_name" } }).endsWith(`| stats max(measured_length) as count by host_name${POPULATION}`))
+    // A profile's variety column gets its own median over every group: breadth is measured against all of them.
+    assert.ok(
+      spl({ aggregate: { kind: "profile", fields: ["process_name"] } }).endsWith(
+        "max(_time) as last_seen by host_name | eventstats count as population_size median(count) as population_median sum(count) as population_total median(dc_1) as population_median_dc_1 | sort - count",
+      ),
+    )
+  })
+
+  test("adds none where there is no single population: two fields, a rare ranking, a description", () => {
+    for (const extra of [{ groupBy: ["host_name", "process_name"] }, { aggregate: { kind: "rare" } as const }, { groupBy: [], aggregate: { kind: "describe" } as const }]) {
+      assert.doesNotMatch(spl(extra), /eventstats/, JSON.stringify(extra))
+    }
+  })
+
+  test("refuses to group by a name the search itself writes", () => {
+    assert.throws(() => spl({ groupBy: ["population_size"] }), /the search writes a column of that name/)
+  })
+})
+
+describe("SplOptimizer — a value a search would read as a wildcard", () => {
+  const ranking = (extra: Partial<QueryIntent>): QueryIntent => ({ ...intent(), stage: "AGGREGATION", groupBy: ["host_name"], requiredFields: ["host_name"], ...extra })
+  const build = (extra: Partial<QueryIntent>) => () => new SplOptimizer().optimize(ranking(extra), MAPPING, ENVIRONMENT)
+
+  test("is not narrowed to, left out or followed: the search would mean something else", () => {
+    // Narrowed to `*` it would count every value; left out, it would empty the ranking behind it.
+    assert.throws(build({ entities: [{ field: "process_name", value: "*" }] }), /a value of process_name holds "\*", which a search reads as a wildcard/)
+    assert.throws(build({ exclude: [{ field: "process_name", value: "del *.tmp" }] }), /cannot be narrowed to, left out or followed exactly/)
+    assert.throws(build({ terms: [{ origin: "file_name", value: "a*b" }] }), /a value of file_name holds "\*"/)
+  })
+
+  test("leaves every other value as it was written", () => {
+    const spl = build({ entities: [{ field: "process_name", value: "cmd.exe /c dir C:\\Users" }], exclude: [{ field: "host_name", value: "web-01" }] })().spl
+    assert.ok(spl.includes('process_name="cmd.exe /c dir C:\\\\Users"'), spl)
+    assert.ok(spl.includes('NOT host_name="web-01"'), spl)
+  })
+})

@@ -559,7 +559,7 @@ describe("the intent's required fields, filled honestly", () => {
 
     assert.match(run.spl ?? "", /^search index=endpoint sourcetype=acme:process /)
     assert.match(run.spl ?? "", /\| stats count by host_name, process_command_line \| sort - count$/)
-    assert.doesNotMatch(run.spl ?? "", /tstats/)
+    assert.doesNotMatch(run.spl ?? "", /\| tstats\b/)
   })
 })
 

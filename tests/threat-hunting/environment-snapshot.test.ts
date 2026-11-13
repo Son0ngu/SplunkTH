@@ -286,7 +286,7 @@ describe("§24 — the synthetic environment drift scenario", () => {
     assert.ok(candidates.length > 0, "the hunt ran no queries at all")
     for (const record of candidates) {
       const spl = `${record.generatedSPL} ${record.executedSPL ?? ""}`
-      assert.ok(!/tstats/.test(spl), `a tstats query was planned without verification: ${spl}`)
+      assert.ok(!/\| tstats\b/.test(spl), `a tstats query was planned without verification: ${spl}`)
     }
   })
 

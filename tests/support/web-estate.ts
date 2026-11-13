@@ -59,6 +59,12 @@ export function webEstate(): ScriptedEstate {
   }
 }
 
+/** The web estate, with samples that show which two of its fields hold addresses: an address rule labels only there. */
+export function webEstateWithAddresses(): ScriptedEstate {
+  const base = webEstate()
+  return { ...base, fields: base.fields.map((field) => (field.name === "src_ip" || field.name === "dest_ip" ? { ...field, sampleValues: ["10.0.0.5", "203.0.113.7", "-"] } : field)) }
+}
+
 export function webKnowledge(): StaticKnowledgeProvider {
   const provenance = (coordinate: string) =>
     knowledge(`web-estate-pack#${coordinate}`, 0.9, WEB_ESTATE_WINDOW.latest)

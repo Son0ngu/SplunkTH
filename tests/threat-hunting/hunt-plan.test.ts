@@ -110,7 +110,7 @@ describe("ranking without a dominant actor", () => {
   it("builds the search without the entity, and ranks who stands out behind it", async () => {
     const { splunk, planner, outcome } = hunt([VERIFY, rank(), rank({ excludeEntityIds: [`src_ip:${LOUD}`] }), INCONCLUSIVE], false)
     await outcome
-    assert.match(splunk.seen[1] ?? "", /^search index=web sourcetype=web:access NOT src_ip="203\.0\.113\.7" earliest=\d+ latest=\d+ \| stats count by src_ip \| sort - count$/)
+    assert.match(splunk.seen[1] ?? "", /^search index=web sourcetype=web:access NOT src_ip="203\.0\.113\.7" earliest=\d+ latest=\d+ \| stats count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
     // 1,100 against a median of 80, among all seven and again among the six left: two facts, kept apart.
     assert.deepEqual(
       planner.states.at(-1)?.evidence.observations.filter((observation) => observation.entityId === `src_ip:${QUIET}`),

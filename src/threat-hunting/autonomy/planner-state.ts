@@ -123,7 +123,11 @@ export interface PlannerEvidenceSummary {
   lastVerdictReason?: string
   /** §19: entities a prior aggregate surfaced, which evidence search may narrow to. */
   candidateEntities: readonly PlannerCandidateEntity[]
+  /** How many more entities the hunt holds than `candidateEntities` shows. They remain valid ids. */
+  omittedEntities?: number
   /** Warnings from the last reduction, so truncation is visible rather than silent. */
+  /** How many more observations the hunt holds than `observations` shows: weaker ones, and ones on rows that are no candidate entity. */
+  omittedObservations?: number
   /** Entities already measured as outliers, and on which dimension. */
   observations: readonly {
     entityId: string
@@ -240,6 +244,12 @@ export interface PlannerCandidateEntity {
     distinctValues: number
     isLargest: boolean
   }
+  /**
+   * The filter the standing was measured inside (`src_ip="…"`). Present: the
+   * numbers compare the entity with the other values of that filter only.
+   * Absent: with every entity of its field.
+   */
+  within?: string
   /** The entity's other numbers from a profile aggregate: variety per field, first and last seen. */
   measures?: Readonly<Record<string, number | string>>
 }
@@ -303,6 +313,12 @@ export interface PlannerHuntState {
    * reasoning, it is a structured list the planner maintains explicitly.
    */
   unresolvedQuestions: readonly string[]
+  /**
+   * What earlier hunts of the same kind of brief measured before an analyst
+   * confirmed their finding. Hints about which measurements paid off; they
+   * name no entity.
+   */
+  lessons?: readonly string[]
   /** §21: conclusions the controller rejected, with why. Read-only to planner. */
   rejectedConclusions: readonly {
     conclusion: HuntConclusion

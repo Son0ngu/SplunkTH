@@ -12,12 +12,13 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import { observationsFrom } from "../../src/threat-hunting/analysis/observations.ts"
+import { observationsFrom, populationFilter } from "../../src/threat-hunting/analysis/observations.ts"
 import { validateAction } from "../../src/threat-hunting/autonomy/action-validator.ts"
 import { actionFingerprint, type HuntAction } from "../../src/threat-hunting/autonomy/actions.ts"
 import { HuntController } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
 import { decodeAction } from "../../src/threat-hunting/autonomy/model/decode.ts"
 import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
+import { entityClauses, termClauses } from "../../src/threat-hunting/planning/spl-optimizer.ts"
 import { ThreatInterpreter } from "../../src/threat-hunting/planning/threat-interpreter.ts"
 import type { ReducedEvidence } from "../../src/threat-hunting/types/evidence.ts"
 import type { QueryIntent } from "../../src/threat-hunting/types/query.ts"
@@ -72,7 +73,7 @@ describe("aggregate shape — distinct", () => {
     await outcome
     const spl = splunk.seen.find((entry) => entry.includes("dc("))
     assert.match(spl ?? "", /^search index=web sourcetype=web:access /)
-    assert.match(spl ?? "", /\| stats dc\(uri_path\) as count by src_ip \| sort - count$/)
+    assert.match(spl ?? "", /\| stats dc\(uri_path\) as count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
   })
 
   it("a distinct result ranks entities by breadth, in the same standing the planner already reads", async () => {
@@ -148,6 +149,24 @@ describe("measured observations", () => {
     assert.deepEqual(observationsFrom(reduced(6), intent({ groupBy: ["src_ip", "uri_path"] })), [])
     assert.deepEqual(observationsFrom(reduced(4), intent()), [])
     assert.deepEqual(observationsFrom(reduced(6), intent({ stage: "EVIDENCE" })), [])
+  })
+
+  it("words a filter as the search is built: values of one field, and literals of one origin, are alternatives", () => {
+    const narrowed = intent({
+      entities: [{ field: "uri_path", value: "/a" }, { field: "uri_path", value: "/b" }, { field: "method", value: "POST" }],
+      terms: [{ origin: "observable", value: "x" }, { origin: "observable", value: "y" }, { origin: "marker", value: "z" }],
+      exclude: [{ field: "src_ip", value: "10.0.0.5" }, { field: "src_ip", value: "10.0.0.6" }],
+    })
+    // What the search asks, from the one query builder.
+    assert.deepEqual(entityClauses(narrowed.entities), ['(uri_path="/a" OR uri_path="/b")', 'method="POST"'])
+    assert.deepEqual(termClauses(narrowed.terms), ['("x" OR "y")', '"z"'])
+    // What a person and the planner are told it asked: an event with either literal matches, so "and" would overstate it.
+    assert.equal(
+      populationFilter(narrowed),
+      '(uri_path="/a" or uri_path="/b") and method="POST" and ("x" or "y") and "z" and not src_ip="10.0.0.5" and not src_ip="10.0.0.6"',
+    )
+    assert.equal(populationFilter(intent({ terms: [{ origin: "observable", value: "x" }] })), '"x"')
+    assert.equal(populationFilter(intent()), "")
   })
 })
 

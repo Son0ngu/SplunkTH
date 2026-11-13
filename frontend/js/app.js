@@ -26,7 +26,7 @@ const ROUTES = [
   { route: "program", title: "Program", href: "#/program", view: program, capability: "hunt.read" },
   { route: "data", title: "Data", href: "#/data", view: data, capability: "data.read" },
   { route: "baseline", title: "Baseline", href: "#/baseline", view: baseline, capability: "hunt.start" },
-  { route: "known-benign", title: "Known benign", href: "#/known-benign", view: knownBenign, capability: "hunt.read" },
+  { route: "known-benign", title: "Whitelist", href: "#/known-benign", view: knownBenign, capability: "hunt.read" },
   { route: "vocabulary", title: "Brief vocabulary", href: "#/vocabulary", view: vocabulary, capability: "hunt.read" },
   { route: "observables", title: "Exploit intel", href: "#/observables", view: observables, capability: "intel.read" },
   { route: "status", title: "Status", href: "#/status", view: status },

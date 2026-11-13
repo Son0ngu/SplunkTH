@@ -73,11 +73,13 @@ export function pill(text, kind = statusKind(text)) {
 
 export function tile({ span = "4", label, value, meta, body, actions, inset = false }) {
   const className = ["tile", span === "6" ? "tile--half" : span === "8" ? "tile--wide" : span === "12" ? "tile--full" : "", inset ? "tile--inset" : ""].filter(Boolean).join(" ")
+  // A state pill belongs in the head, beside the label it qualifies; any other value is the tile's figure.
+  const badge = label !== undefined && value instanceof Element && value.classList.contains("pill")
   return h(
     "section",
     { class: className },
-    label === undefined ? null : h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, label)),
-    value === undefined ? null : h("div", { class: "tile-value" }, value),
+    label === undefined ? null : h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, label), badge ? value : null),
+    value === undefined || badge ? null : h("div", { class: "tile-value" }, value),
     meta === undefined ? null : h("div", { class: "tile-meta" }, meta),
     body === undefined ? null : h("div", { class: "tile-body" }, body),
     actions === undefined ? null : h("div", { class: "tile-actions" }, actions),
@@ -124,10 +126,19 @@ export function makeCollapsible(node, { label = "panel", collapsed = false } = {
   return { node, content, toggle, setCollapsed }
 }
 
-export function pageIntro(kicker, title, description, actions) {
+/** Gathers nodes already on the page into one full-width tile, standing where the first of them stood. */
+export function wrapTile(first, ...rest) {
+  const wrapper = h("section", { class: "tile tile--full" })
+  first.replaceWith(wrapper)
+  wrapper.append(first, ...rest)
+  return wrapper
+}
+
+/** A page's introduction: a heading row, or with `hero` the page's largest tile. */
+export function pageIntro(kicker, title, description, actions, { hero = false } = {}) {
   return h(
     "section",
-    { class: "page-intro span-all" },
+    { class: hero ? "page-intro tile tile--hero" : "page-intro span-all" },
     h("div", { class: "page-intro-copy" }, h("div", { class: "eyebrow" }, kicker), h("h2", {}, title), description === undefined ? null : h("p", {}, description)),
     actions === undefined ? null : h("div", { class: "page-intro-actions" }, actions),
   )

@@ -76,7 +76,7 @@ describe("the read before an aggregate", () => {
     const samples = splunk.seen.filter((spl) => spl.endsWith(SAMPLE_TAIL))
     assert.equal(samples.length, 1)
     assert.match(samples[0] ?? "", /^search index=web sourcetype=web:access earliest=\d+ latest=\d+ \| head 100/)
-    assert.ok(splunk.seen.some((spl) => spl.endsWith("| stats count by src_ip | sort - count")))
+    assert.ok(splunk.seen.some((spl) => spl.endsWith("| stats count by src_ip | eventstats count as population_size median(count) as population_median sum(count) as population_total | sort - count")))
     assert.ok(splunk.seen.some((spl) => spl.includes("| stats dc(uri_path) as count by src_ip")))
     // Recorded as the system's discovery, apart from the planner's searches.
     const sampleRecord = controller.queryLedger.all().find((record) => record.intent.aggregate?.kind === "describe")
@@ -135,14 +135,14 @@ describe("the read before an aggregate", () => {
     const partial: ScriptedReply = { match: /fieldsummary/, rows: [], outcome: "partial" }
     const { splunk, outcome } = hunt([VERIFY, aggregate(), INCONCLUSIVE], { replies: [partial, BY_SOURCE] })
     await outcome
-    assert.ok(splunk.seen.some((spl) => spl.endsWith("| stats count by src_ip | sort - count")))
+    assert.ok(splunk.seen.some((spl) => spl.endsWith("| stats count by src_ip | eventstats count as population_size median(count) as population_median sum(count) as population_total | sort - count")))
   })
 
   it("lets the aggregate run when the sample itself fails: a failed read says nothing", async () => {
     const failing: ScriptedReply = { match: /fieldsummary/, error: "search head unavailable" }
     const { splunk, outcome } = hunt([VERIFY, aggregate(), INCONCLUSIVE], { replies: [failing, BY_SOURCE] })
     await outcome
-    assert.ok(splunk.seen.some((spl) => spl.endsWith("| stats count by src_ip | sort - count")))
+    assert.ok(splunk.seen.some((spl) => spl.endsWith("| stats count by src_ip | eventstats count as population_size median(count) as population_median sum(count) as population_total | sort - count")))
   })
 })
 
@@ -186,6 +186,6 @@ describe("values the sample shows", () => {
     const offered = planner.states[2]?.evidence.candidateEntities.map((entity) => entity.id) ?? []
     assert.ok(offered.includes("method:GET") && offered.includes("uri_path:/admin"), offered.join(", "))
     assert.ok(!offered.includes("indexed_sourcetype:web:access:raw"))
-    assert.ok(splunk.seen.some((spl) => spl.includes('method="GET"') && spl.includes('uri_path="/admin"') && spl.endsWith("| stats count by src_ip | sort - count")))
+    assert.ok(splunk.seen.some((spl) => spl.includes('method="GET"') && spl.includes('uri_path="/admin"') && spl.endsWith("| stats count by src_ip | eventstats count as population_size median(count) as population_median sum(count) as population_total | sort - count")))
   })
 })

@@ -1,0 +1,98 @@
+{
+ "checks": [
+  {
+   "name": "start hunt",
+   "value": "clicked"
+  },
+  {
+   "name": "hunt run",
+   "value": "2026-11-13T23-43-33-158Z-observables-1-9896b0ab"
+  },
+  {
+   "name": "mode",
+   "value": 200
+  },
+  {
+   "name": "hunt verdict",
+   "value": "completed: inconclusive (concluded) — the planner proposed `inconclusive` on c_ip:23.22.63.114, Image:C:\\inetpub\\wwwroot\\joomla\\3791.exe, s_ip:192.168.250.70 from 5 recorded measurement(s); the evidence rules do not carry them, so a person decides"
+  },
+  {
+   "name": "seed coverage",
+   "value": [
+    "/joomla/administrator/index.php: searched-not-observed [s1,s2,s3,s4,s6] botsv1/iis 2016-08-15..2016-08-29; botsv1/stream:http 2016-08-22..2016-08-29",
+    "POST: searched-not-observed [s2] botsv1/iis 2016-08-22..2016-08-29",
+    "Python-urllib/2.7: unknown [s4,s6]",
+    "3791.exe: searched-not-observed [s5,s11] botsv1/WinEventLog 2016-08-22..2016-08-29",
+    "3791.exe: searched-not-observed [s5,s11] botsv1/WinEventLog 2016-08-22..2016-08-29",
+    "/poisonivy-is-coming-for-you-batman.jpeg: unknown [s4,s6]",
+    "1337: unknown []"
+   ]
+  },
+  {
+   "name": "findings",
+   "value": [
+    "c_ip:23.22.63.114 ← s9,s10,s15",
+    "Image:C:\\inetpub\\wwwroot\\joomla\\3791.exe ← s14",
+    "s_ip:192.168.250.70 ← s14"
+   ]
+  },
+  {
+   "name": "searches that followed a value",
+   "value": [
+    "s1: raw events within \"/joomla/administrator/index.php\" → 0 event(s)",
+    "s2: raw events within (\"POST\" or \"/joomla/administrator/index.php\") → 0 event(s)",
+    "s3: raw events within \"/joomla/administrator/index.php\" → 0 event(s)",
+    "s4: raw events within (\"/joomla/administrator/index.php\" or \"Python-urllib/2.7\" or \"/poisonivy-is-coming-for-you-batman.jpeg\") → 10 event(s)",
+    "s5: raw events within \"3791.exe\" → 0 event(s)",
+    "s6: every field within (\"/joomla/administrator/index.php\" or \"Python-urllib/2.7\" or \"/poisonivy-is-coming-for-you-batman.jpeg\") → 1319 event(s)",
+    "s9: count by filename within \"23.22.63.114\" → 1700 event(s)",
+    "s10: count, distinct src_ip, distinct dest_ip, distinct host, first and last seen by dest_port within \"23.22.63.114\" → 1437 event(s)",
+    "s11: every field within \"3791.exe\" → 0 event(s)",
+    "s14: count, distinct DestinationPort, distinct DestinationIp, distinct User, distinct EventCode, first and last seen by Image within \"192.168.250.70\" → 23175 event(s)"
+   ]
+  },
+  {
+   "name": "links recorded",
+   "value": [
+    "c_ip:23.22.63.114 in file creation (1700)",
+    "c_ip:23.22.63.114 in stream:tcp (1437)",
+    "s_ip:192.168.250.70 in network connection (23175)"
+   ]
+  },
+  {
+   "name": "statistics",
+   "value": {
+    "plannerTurns": 20,
+    "refusedActions": 1,
+    "plannerFailures": 1,
+    "searches": {
+     "timeProfile": 27,
+     "samples": 10,
+     "aggregate": 9,
+     "evidence": 5,
+     "failed": 1,
+     "notRun": 0
+    },
+    "eventsCounted": 477870,
+    "rawEventsRead": 10,
+    "sources": [
+     "botsv1/WinEventLog",
+     "botsv1/XmlWinEventLog",
+     "botsv1/iis",
+     "botsv1/stream:http",
+     "botsv1/stream:tcp",
+     "botsv1/suricata"
+    ],
+    "covered": {
+     "earliest": "2016-08-01T00:00:00.000Z",
+     "latest": "2016-08-29T05:58:59.000Z"
+    }
+   }
+  },
+  {
+   "name": "page errors",
+   "value": "none"
+  }
+ ],
+ "pageErrors": []
+}

@@ -41,12 +41,24 @@ import type { PlannerRequest, PlannerTransport } from "./planner-transport.ts"
 
 /** §11: how long a single planner call may take before it is a timeout. */
 const DEFAULT_TIMEOUT_MS = 60_000
+/** How many times a reply with no text is asked for again within one planner call. */
+export const EMPTY_REPLY_RETRIES = 2
+/**
+ * How long to wait before asking again after a failure a retry may beat: a
+ * dropped connection, a busy or erroring server, a rate limit. A gateway that
+ * drops four requests in the same second has not been tried four times; these
+ * waits spread the tries over what such a blip usually lasts, inside the
+ * call's one deadline.
+ */
+export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 12_000]
 
 export interface DeepSeekPlannerTransportOptions {
   /** Injected so tests can drive this without a network. */
   fetchImpl?: typeof fetch
   model?: string
   timeoutMs?: number
+  /** The waits before each retry of a transient failure; tests pass short ones. */
+  retryDelaysMs?: readonly number[]
 }
 
 export class DeepSeekPlannerTransport implements PlannerTransport {
@@ -55,11 +67,13 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
   readonly #provider: Provider
   readonly #model: string
   readonly #timeoutMs: number
+  readonly #retryDelaysMs: readonly number[]
 
   constructor(provider: Provider, options: DeepSeekPlannerTransportOptions = {}) {
     this.#provider = provider
     this.#model = options.model ?? providerModel(provider) ?? "deepseek-chat"
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    this.#retryDelaysMs = options.retryDelaysMs ?? TRANSIENT_RETRY_DELAYS_MS
   }
 
   /**
@@ -78,8 +92,30 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
     const timer = setTimeout(() => controller.abort(), this.#timeoutMs)
 
     try {
-      const events = this.#provider.stream(this.#providerRequest(request), controller.signal)
-      return await collect(events)
+      let emptyReplies = 0
+      let transientFailures = 0
+      for (;;) {
+        try {
+          const events = this.#provider.stream(this.#providerRequest(request), controller.signal)
+          return await collect(events)
+        } catch (error) {
+          if (controller.signal.aborted || !(error instanceof PlannerTransportError)) throw error
+          // A reasoning model sometimes answers with thinking and no text, and a
+          // gateway sometimes with nothing: the same request usually answers when
+          // asked again. Asked again here, inside the call's one deadline, it does
+          // not count as a failed turn; still empty after that, it does.
+          if (error.failure === "empty" && emptyReplies < EMPTY_REPLY_RETRIES) {
+            emptyReplies += 1
+            continue
+          }
+          // A dropped connection or a busy server is waited out, then asked again.
+          const delay = error.failure === "provider-error" && error.recoverable ? this.#retryDelaysMs[transientFailures] : undefined
+          if (delay === undefined) throw error
+          transientFailures += 1
+          await waitOrAbort(delay, controller.signal)
+          if (controller.signal.aborted) throw error
+        }
+      }
     } catch (error) {
       // Our own deadline aborted the request, not the caller: that is a timeout
       // a retry may beat, never the hunt being cancelled.
@@ -121,9 +157,14 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
       ],
       system: [{ seq: 0, text: request.contract, visibility: "MODEL" }],
       tools: [],
-      // 4096: a reasoning-capable model spends output tokens before the JSON; at
-      // 1024 a live run returned empty text three turns out of eight.
-      maxTokens: 4_096,
+      // A reasoning-capable model spends output tokens before the JSON, and the
+      // limit counts both. At 1024 a live run returned empty text three turns out
+      // of eight; at 4096 a round of seven hunts lost 30 of 126 planner calls the
+      // same way, each one as long as 4096 tokens take to write, and two hunts
+      // ended on four in a row. The limit is a ceiling, not a cost: a reply that
+      // needs less ends when it is done. 16384 is what one call's deadline has
+      // room for; an action itself is a few hundred tokens.
+      maxTokens: 16_384,
       // §5: the contract asks for exactly one JSON object, and a sampling
       // temperature above zero is a machine for producing near-misses on a
       // task whose whole output is a strict schema. Low, not zero: a provider
@@ -157,9 +198,29 @@ function responseFormatFor(schema: JsonValue): ResponseFormat {
     : { kind: "json_schema", name: "hunt_action", schema }
 }
 
+/** Resolves after `ms`, or as soon as the signal aborts: a wait never outlives the call it belongs to. */
+function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve()
+      return
+    }
+    const done = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener("abort", done, { once: true })
+  })
+}
+
 async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
   let text = ""
   let failure: ProviderEvent | undefined
+  // Counted and never kept: how much the model reasoned, and how its reply ended, say why a reply has no text.
+  let reasoned = 0
+  let stopped: string | undefined
 
   for await (const event of events) {
     if (event.kind === "text_delta") {
@@ -170,8 +231,10 @@ async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
       failure = event
       break
     }
-    // `thinking_delta`, `tool_*`, `usage`, `message_complete`: ignored. A planner
-    // action is text; anything else is not part of the contract.
+    if (event.kind === "thinking_delta") reasoned += event.text.length
+    if (event.kind === "message_complete") stopped = event.message.stopReason
+    // `tool_*`, `usage`: ignored. A planner action is text; anything else is not
+    // part of the contract.
   }
 
   if (failure !== undefined && failure.kind === "provider_error") {
@@ -186,8 +249,16 @@ async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
     // §11: an empty response is its own failure, not a malformed one. The
     // distinction matters because empty usually means a transport or contract
     // problem, while malformed means the model answered wrongly.
+    // An operator reads this in the trace: a reply cut at the output limit while still reasoning
+    // is a budget to raise; one that ended by itself with nothing is the provider's to explain.
+    const why =
+      stopped === "MAX_TOKENS"
+        ? `: it reached the output limit after ${reasoned} character(s) of reasoning`
+        : reasoned > 0
+          ? `: it ended after ${reasoned} character(s) of reasoning`
+          : ""
     throw new PlannerTransportError("empty", {
-      message: "the planner provider returned no text",
+      message: `the planner provider returned no text${why}`,
       recoverable: true,
     })
   }

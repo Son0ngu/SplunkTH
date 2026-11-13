@@ -22,7 +22,9 @@ import {
   table,
   tile,
   toast,
+  wrapTile,
 } from "./ui.js"
+import { ledgerBlock, lessonsBlock, whitelistRules } from "./investigation.js"
 
 function formData(form) {
   return Object.fromEntries(new FormData(form).entries())
@@ -269,7 +271,8 @@ function huntSummary(run, onDecide, onCheckRoutine) {
               h("span", { class: "cell-wrap code" }, entry.entityId),
               list(entry.dimensions).join(", "),
               ratioText(entry.ratioToMedian),
-              entry.named ? pill("named", "info") : pill("not named", "open"),
+              // A whitelisted suspect is listed with its numbers; the hunt did not investigate it by itself.
+              h("div", { class: "inline-actions" }, entry.named ? pill("named", "info") : pill("not named", "open"), entry.whitelisted === true ? pill("whitelisted", "neutral") : null),
             ]),
           ),
         ),
@@ -277,8 +280,8 @@ function huntSummary(run, onDecide, onCheckRoutine) {
       ? null
       : summaryBlock(
           "full",
-          "Routine behaviour · approved known benign (a label, not a verdict), and checks an analyst ordered",
-          pill(`${list(traced.routine).filter((check) => check.verdict === "known-benign").length} known benign`, list(traced.routine).some((check) => check.verdict === "outbound") ? "open" : "neutral"),
+          "Whitelist and routine · labelled entities stay listed and ranked and are not investigated by the hunt itself; and checks an analyst ordered",
+          pill(`${list(traced.routine).filter((check) => check.verdict === "known-benign").length} labelled`, list(traced.routine).some((check) => check.verdict === "outbound") ? "open" : "neutral"),
           table(
             ["Entity", "Source", "Result", "Days present", "Usual per day", "What was found"],
             list(traced.routine).map((check) => [
@@ -387,7 +390,8 @@ function huntSummary(run, onDecide, onCheckRoutine) {
             : h("div", {}, h("span", { class: "cell-wrap code" }, entry.entityId), h("span", { class: "cell-wrap small muted" }, `Earlier: ${entry.history}`)),
           routineCell(entry, list(traced.routine).find((check) => check.entityId === entry.entityId), onCheckRoutine),
           countText(entry.count),
-          ratioText(entry.ratioToMedian),
+          // Measured inside a filter, the ratio compares it with that filter's values only.
+          entry.within === undefined ? ratioText(entry.ratioToMedian) : h("div", {}, ratioText(entry.ratioToMedian), h("div", { class: "cell-wrap small muted" }, `inside ${entry.within}`)),
           entry.shareOfTotal === undefined ? "—" : entry.shareOfTotal > 0 && entry.shareOfTotal < 0.01 ? "<1%" : `${Math.round(entry.shareOfTotal * 100)}%`,
         ]),
         { scroll: true, empty: "No aggregate surfaced an entity." },
@@ -428,6 +432,9 @@ function huntSummary(run, onDecide, onCheckRoutine) {
             ),
           ),
     ),
+    lessonsBlock(traced.lessons),
+    // The ledger holds the estate's own values, as the trace does, and exists once the hunt has ended.
+    run.completedAt !== undefined && can("data.unmask") ? ledgerBlock(run.runId) : null,
   )
 }
 
@@ -656,6 +663,7 @@ export async function overview() {
       "Your threat hunting posture, at a glance.",
       "A live view of agent runs, runtime planes and decisions. Every number below comes from the local API and durable artifacts—not sample dashboard data.",
       h("a", { class: "btn btn-primary", href: "#/hunts" }, "Start an agent hunt"),
+      { hero: true },
     ),
     metricCard("MVP readiness", ready ? "READY" : "SETUP", `Evidence ${s.evidence ?? "unknown"} · Model ${s.model ?? "unknown"}`, "R", ready ? "mint" : "amber"),
     metricCard("Agent runs", String(recent.length), "Durable local run artifacts", "A", "blue"),
@@ -708,6 +716,9 @@ const APPROVAL_MODES = [
   ["auto", "Auto accept", "The plan and the evidence searches inside the index allowlist run without asking."],
 ]
 const MODE_ALWAYS = "In every mode a new index, an unusual query and a detection proposal still wait for a person."
+
+/** How many polls in a row may fail before a run's live view gives up: about a minute. */
+const MAX_POLL_FAILURES = 20
 
 function modeLabel(mode) {
   return APPROVAL_MODES.find(([id]) => id === mode)?.[1] ?? "Manual"
@@ -786,7 +797,8 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         get(`/api/hunts/${encodeURIComponent(selectedRunId)}`),
         get(`/api/hunts/${encodeURIComponent(selectedRunId)}/events`),
       ])
-  const container = h("div", { class: "stack span-all" })
+  // Its children are tiles of the page's bento themselves.
+  const container = h("div", { class: "contents" })
   container.append(
     pageIntro(
       "Autonomous investigation",
@@ -805,7 +817,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
   }, modeCeiling)
   const form = h(
     "form",
-    { class: "tile tile--wide hunt-composer", onSubmit: (event) => void submit(event) },
+    { class: "tile tile--full hunt-composer", onSubmit: (event) => void submit(event) },
     h("div", { class: "tile-head" }, h("div", {}, h("div", { class: "tile-label" }, "Hunt brief"), h("h3", {}, "What should the agent investigate?"))),
     h(
       "div", { class: "form-row" },
@@ -843,9 +855,10 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     h("div", { class: "form-actions form-actions--split" }, h("p", { class: "hint" }, "Live evidence only · bounded queries · no auto-deploy"), h("button", { class: "btn-primary", type: "submit" }, "Start agent hunt")),
   )
   makeCollapsible(form, { label: "hunt brief" })
+  // A section of the page, not a tile: what it holds are tiles.
   const result = h(
     "section",
-    { class: "tile", id: "hunt-result" },
+    { class: "run-workspace", id: "hunt-result" },
     h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Run workspace")),
     emptyState("Agent idle", "The live execution trace and verdict will appear here."),
   )
@@ -1018,6 +1031,9 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         shown.traceNote,
         shown.trace.node,
       )
+      // The run's state and its trace are tiles of their own, around the summary's tiles.
+      wrapTile(shown.head, shown.summary)
+      wrapTile(shown.hunt.nextElementSibling, shown.traceNote, shown.trace.node)
       graph.show(runId)
     }
 
@@ -1290,12 +1306,31 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     const events = []
     let shown = ""
     let view
+    let failures = 0
     while (result.isConnected) {
       const after = events.at(-1)?.sequence ?? 0
-      const [payload, eventPayload] = await Promise.all([
-        get(`/api/hunts/${encodeURIComponent(runId)}`),
-        get(`/api/hunts/${encodeURIComponent(runId)}/events${after === 0 ? "" : `?after=${after}`}`),
-      ])
+      let payload
+      let eventPayload
+      try {
+        ;[payload, eventPayload] = await Promise.all([
+          get(`/api/hunts/${encodeURIComponent(runId)}`),
+          get(`/api/hunts/${encodeURIComponent(runId)}/events${after === 0 ? "" : `?after=${after}`}`),
+        ])
+        failures = 0
+      } catch (error) {
+        // A poll that fails (the console restarting, a dropped connection) is not the hunt failing:
+        // what is shown stays, and the view asks again. A run that is gone, or a console silent for
+        // a minute, ends the watch with a word to the reader instead of a page that stands still.
+        if (!result.isConnected || generation !== watchGeneration) return undefined
+        failures += 1
+        if (error.status === 404 || failures >= MAX_POLL_FAILURES) {
+          toast(`The live view of this run stopped: ${error.message}. Reload the page to resume.`, "error")
+          return undefined
+        }
+        if (failures === 1) toast("The console did not answer; the run's view resumes when it does.", "error")
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 3_000))
+        continue
+      }
       if (!result.isConnected) return undefined
       // A newer watcher (another run, or this one restarted) has taken over.
       if (generation !== watchGeneration) return undefined
@@ -1683,7 +1718,7 @@ export async function program() {
     metricCard("Gaps", gapTotal, sentenceCase(gapBreakdown || "Derived register"), "G", Number(gapTotal) > 0 ? "amber" : "mint"),
     metricCard("Environment-limited", `${m.environmentLimited ?? 0}%`, "Hunts stopped by an insufficient environment", "L", (m.environmentLimited ?? 0) > 0 ? "amber" : "slate"),
     tile({
-      span: "8",
+      span: "12",
       label: "Gap register",
       body: p.gaps.length === 0
         ? emptyState("No gaps recorded", "Telemetry and coverage gaps appear here once a recorded hunt is limited by the environment.")
@@ -1696,7 +1731,7 @@ export async function program() {
     p.report === "" && p.caveats.length === 0 && storePath === ""
       ? null
       : tile({
-          span: "12",
+          span: "8",
           label: "Report",
           body: h(
             "div",
@@ -2881,7 +2916,7 @@ export async function observables() {
  * month, at its usual rate, with no outside address). A measured routine is
  * proposed; approved, hunts show it as a label for 30 days and hide nothing.
  */
-export async function knownBenign() {
+export async function knownBenign(_segments, params = new URLSearchParams()) {
   let entries = []
   let unavailable
   try {
@@ -2900,7 +2935,7 @@ export async function knownBenign() {
     button.disabled = true
     try {
       await post(`/api/known-benign/${encodeURIComponent(entry.id)}/${decision}`, note === undefined || note === "" ? {} : { note })
-      toast(decision === "approve" ? "Approved: hunts label it known benign for 30 days. It is still hunted." : "Revoked: hunts no longer label it known benign.")
+      toast(decision === "approve" ? "Approved: hunts label it known benign for 30 days. It stays listed and ranked, and a hunt does not investigate it by itself." : "Revoked: hunts no longer label it known benign.")
       window.dispatchEvent(new HashChangeEvent("hashchange"))
     } catch (error) {
       button.disabled = false
@@ -2909,14 +2944,19 @@ export async function knownBenign() {
   }
   const stateOf = (entry) => (entry.expired ? pill("expired", "neutral") : pill(entry.state, entry.state === "revoked" ? "refuted" : entry.state === "approved" ? "supported" : "info"))
   return [
-    pageIntro("Evidence", "Known benign"),
-    metricCard("Approved", String(inForce.filter((entry) => entry.state === "approved").length), "labelled in every hunt, hidden from none", "K", "mint"),
+    pageIntro(
+      "Evidence",
+      "Whitelist",
+      "What your SOC has said it trusts: rules an analyst wrote about the network, and routines a hunt measured and a person approved. A labelled entity stays in every ranking with its numbers; a hunt does not investigate it by itself, and an analyst can order that from the hunt's ledger.",
+    ),
+    whitelistRules(params.get("member") ?? ""),
+    metricCard("Routines approved", String(inForce.filter((entry) => entry.state === "approved").length), "labelled in every hunt, hidden from none", "K", "mint"),
     metricCard("Measured", String(inForce.filter((entry) => entry.origin === "agent").length), "present every day, no outside address", "M", "blue"),
     metricCard("Awaiting review", String(inForce.filter((entry) => entry.state === "proposed").length), "proposed, not in force until approved", "R", "amber"),
     metricCard("Expiring in 7 days", String(inForce.filter((entry) => Date.parse(entry.expiresAt) < soon).length), "check it again or let it lapse", "E", "slate"),
     tile({
       span: "12",
-      label: `Entries · ${entries.length}`,
+      label: `Measured routines · ${entries.length}`,
       body: unavailable !== undefined
         ? h("p", { class: "small muted" }, unavailable)
         : table(

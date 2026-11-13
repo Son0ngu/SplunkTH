@@ -1,0 +1,265 @@
+{
+ "checks": [
+  {
+   "name": "confirm finding",
+   "value": {
+    "pressed": "clicked",
+    "toasts": [
+     "Finding confirmed. The hunt's verdict is unchanged."
+    ]
+   }
+  },
+  {
+   "name": "finding decisions",
+   "value": {
+    "c_ip:40.80.148.42": {
+     "decision": "confirmed",
+     "decidedBy": "round-analyst",
+     "decidedAt": "2026-11-13T23:03:53.130Z"
+    }
+   }
+  },
+  {
+   "name": "propose rule 1",
+   "value": {
+    "filled": [
+     "ok",
+     "ok",
+     "ok",
+     "ok"
+    ],
+    "pressed": "Propose rule",
+    "toasts": [
+     "Proposed. It applies once someone who manages the SOC approves it."
+    ]
+   }
+  },
+  {
+   "name": "propose rule 2",
+   "value": {
+    "filled": [
+     "ok",
+     "ok",
+     "ok",
+     "ok"
+    ],
+    "pressed": "Propose rule",
+    "toasts": [
+     "Proposed. It applies once someone who manages the SOC approves it."
+    ]
+   }
+  },
+  {
+   "name": "approve rule 1",
+   "value": {
+    "pressed": "clicked",
+    "toasts": [
+     "\"Authorised scanner mwfl2qqf\" is in force for 90 days. Its members stay listed and are not investigated by a hunt itself."
+    ]
+   }
+  },
+  {
+   "name": "approve rule 2",
+   "value": {
+    "pressed": "clicked",
+    "toasts": [
+     "\"Server range mwfl2qqf\" is in force for 90 days. Its members stay listed and are not investigated by a hunt itself."
+    ]
+   }
+  },
+  {
+   "name": "rules in force",
+   "value": [
+    "Server range mwfl2qqf [isolated] 192.168.250.0/24",
+    "Authorised scanner mwfl2qqf [none] 40.80.148.42"
+   ]
+  },
+  {
+   "name": "start hunt",
+   "value": "clicked"
+  },
+  {
+   "name": "hunt verdict",
+   "value": "supported (concluded) — the planner concluded `supported` on c_ip:23.22.63.114"
+  },
+  {
+   "name": "findings",
+   "value": [
+    "c_ip:23.22.63.114"
+   ]
+  },
+  {
+   "name": "suspects",
+   "value": [
+    "dest_ip:192.168.250.70 [whitelisted]",
+    "c_ip:40.80.148.42 [whitelisted]",
+    "uri_path:/joomla/agent.php",
+    "c_ip:23.22.63.114 [named]",
+    "uri_path:/",
+    "c_ip:192.168.250.100 [whitelisted]"
+   ]
+  },
+  {
+   "name": "labelled",
+   "value": [
+    "c_ip:40.80.148.42 → known-benign (rule 1)",
+    "c_ip:192.168.250.100 → known-benign (rule 2)",
+    "c_ip:192.168.250.70 → known-benign (rule 2)",
+    "c_ip:192.168.250.20 → known-benign (rule 2)",
+    "dest_ip:192.168.250.70 → known-benign (rule 2)"
+   ]
+  },
+  {
+   "name": "open",
+   "value": [
+    "host:splunk-02 holds 100% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"host:splunk-02\"] before settling on an entity",
+    "dest_ip:192.168.250.70 holds 97% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"dest_ip:192.168.250.70\"] before settling on an entity",
+    "3 entities that stand out are whitelisted and were not investigated: c_ip:40.80.148.42, c_ip:192.168.250.100, dest_ip:192.168.250.70. An analyst can order an investigation from the ledger.",
+    "whitelist rule \"Server range mwfl2qqf\" (isolated) was not checked in botsv1/stream:http: this source does not carry exactly two address fields. Its label is applied unverified"
+   ]
+  },
+  {
+   "name": "lessons shown to the planner",
+   "value": [
+    {
+     "from": "2026-11-13T23-00-35-651Z-hunt-cms-path-probing-mwfkydyy-dd5641ca",
+     "title": "Client probing the paths of several content management systems",
+     "entityField": "c_ip",
+     "steps": [
+      {
+       "source": "botsv1/stream:http",
+       "question": "count by c_ip"
+      },
+      {
+       "source": "botsv1/stream:http",
+       "question": "count, distinct uri_path, distinct host, distinct http_method, distinct http_user_agent, first and last seen by c_ip"
+      },
+      {
+       "source": "botsv1/stream:http",
+       "question": "raw events, narrowed to a value of c_ip"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "refused for a label",
+   "value": []
+  },
+  {
+   "name": "isolation searches",
+   "value": []
+  },
+  {
+   "name": "isolation results",
+   "value": []
+  },
+  {
+   "name": "lessons block",
+   "value": true
+  },
+  {
+   "name": "ledger filter",
+   "value": "Whitelisted 6"
+  },
+  {
+   "name": "ledger whitelisted rows",
+   "value": [
+    "dest_ip:192.168.250.70: 20061 events, 20061x — 192.168.250.70 is whitelisted by rule \"Server range mwfl2qqf\": the server segment: its hosts are expected to talk only t",
+    "c_ip:40.80.148.42: 21029 events, 1051.45x — 40.80.148.42 is whitelisted by rule \"Authorised scanner mwfl2qqf\": the address our own vulnerability scanner works from ",
+    "c_ip:192.168.250.100: 1129 events, 56.45x — 192.168.250.100 is whitelisted by rule \"Server range mwfl2qqf\": the server segment: its hosts are expected to talk only ",
+    "c_ip:192.168.250.70: 32 events, 1.6x — 192.168.250.70 is whitelisted by rule \"Server range mwfl2qqf\": the server segment: its hosts are expected to talk only t",
+    "dest_ip:192.168.250.40: 1 events, 1x — 192.168.250.40 is whitelisted by rule \"Server range mwfl2qqf\": the server segment: its hosts are expected to talk only t",
+    "c_ip:192.168.250.20: 3 events, 0.15x — 192.168.250.20 is whitelisted by rule \"Server range mwfl2qqf\": the server segment: its hosts are expected to talk only t"
+   ]
+  },
+  {
+   "name": "ledger counts",
+   "value": {
+    "investigated": 3,
+    "whitelisted": 6,
+    "outlier": 26,
+    "measured": 279
+   }
+  },
+  {
+   "name": "next to investigate",
+   "value": [
+    "dest_ip:134.170.104.154",
+    "dest_ip:134.170.111.154",
+    "dest_ip:207.46.7.252"
+   ]
+  },
+  {
+   "name": "ledger all",
+   "value": "All 314"
+  },
+  {
+   "name": "investigate next",
+   "value": "Investigating 1 of 3…"
+  },
+  {
+   "name": "investigated since",
+   "value": [
+    {
+     "entityId": "dest_ip:134.170.104.154",
+     "searches": [
+      "describe:ok",
+      "activity:ok"
+     ],
+     "activity": {
+      "events": 200,
+      "activeHours": 24,
+      "firstHour": "2016-08-10T00:00:00.000Z",
+      "lastHour": "2016-08-10T23:00:00.000Z",
+      "peakHour": "2016-08-10T21:00:00.000Z",
+      "peakEvents": 13
+     },
+     "presence": []
+    },
+    {
+     "entityId": "dest_ip:134.170.111.154",
+     "searches": [
+      "describe:ok",
+      "activity:ok"
+     ],
+     "activity": {
+      "events": 123,
+      "activeHours": 24,
+      "firstHour": "2016-08-10T00:00:00.000Z",
+      "lastHour": "2016-08-10T23:00:00.000Z",
+      "peakHour": "2016-08-10T09:00:00.000Z",
+      "peakEvents": 9
+     },
+     "presence": []
+    },
+    {
+     "entityId": "dest_ip:207.46.7.252",
+     "searches": [
+      "describe:ok",
+      "activity:ok"
+     ],
+     "activity": {
+      "events": 66,
+      "activeHours": 21,
+      "firstHour": "2016-08-10T00:00:00.000Z",
+      "lastHour": "2016-08-10T23:00:00.000Z",
+      "peakHour": "2016-08-10T13:00:00.000Z",
+      "peakEvents": 7
+     },
+     "presence": []
+    }
+   ]
+  },
+  {
+   "name": "ledger investigated",
+   "value": "Investigated 6"
+  },
+  {
+   "name": "page errors",
+   "value": "none"
+  }
+ ],
+ "runId": "2026-11-13T23-04-12-564Z-whitelisted-mwfl2qqf-47aba6ae",
+ "pageErrors": []
+}

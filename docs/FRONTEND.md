@@ -6,44 +6,95 @@
 
 ## Design direction
 
-Minimalism controls typography, spacing, colour discipline and density. Aurora
-is one blurred light layer (mint, blue, violet) that drifts slowly behind the
-page; tiles are translucent glass over it, with a hairline border and a top
-highlight. Bento tiles group metrics and workflow modules: a row of four metric
-cards, then an 8 + 4 split, then full-width tables for dense evidence. Dark is
-the default; light and graphite override the same semantic tokens. The brand
-mark follows those tokens, and the browser favicon switches among the matching
-dark, light and graphite SVG assets when Appearance changes.
+**Minimalism.** One type scale (`--text-2xs` to `--text-3xl`), sentence-case
+labels, hairlines between rows instead of frames. A tile carries a top
+highlight, not a drop shadow; only what floats (a menu, the palette, a toast)
+casts one. A table has no frame: an inset head strip, hairlines between rows,
+and the strip stays pinned in a table that scrolls in its own frame.
+
+**Bento.** Every page is a twelve-column grid with one gap (`--bento-gap`) and
+one tile padding (`--tile-pad`). A tile's class is its span, and the larger the
+tile the more it matters:
+
+| Class | Columns |
+|---|---|
+| `.metric-card` | 3 |
+| `.tile`, `.tile--third` | 4 |
+| `.tile--half` | 6 |
+| `.tile--wide` | 8 |
+| `.tile--full` | 12 |
+| `.tile--tall` | two rows |
+| `.tile--hero` | 6, two rows |
+
+| Screen | Layout |
+|---|---|
+| Overview | hero (the introduction and the primary action) beside four metric tiles in a 2 × 2 block; run activity 8 + runtime planes 4; recent runs 12 |
+| Agent hunts | brief 12; **Run workspace**, a section whose content is tiles: the run's state 12, the hunt summary's tiles, the trace 12; graph 12; history 12 |
+| Hunt summary | four metric tiles; verdict 8 + not established 4; plan, findings, suspects, routine, profiles, searches, seed coverage, measured and entities 12 each; evidence 8 + activity peaks 4 |
+| Program | four metric tiles; gap register 12; record a hunt 4 + report 8 |
+| Other screens | metric tiles first where the screen has counts, then an 8 + 4 or 4 + 8 split, and 12 for a table |
+
+Below 1120px tiles go two to a row and a full or hero tile keeps the whole
+row; below 860px the rail becomes a drawer with a scrim that closes on Escape
+or an outside tap; below 680px the grid is one column.
+
+**Aurora.** Two fixed sheets behind the page hold four glows (`--aurora-1` to
+`--aurora-4`) that drift against each other over 36 and 48 seconds and stand
+still under `prefers-reduced-motion`. A glow fades on an eased gradient ramp
+(`--glow-1` to `--glow-4`), not through a blur filter: the browser dithers a
+plain gradient, and a blurred one shows bands on a dark page. A tile is glass (`--glass`, blurred by
+`--glass-blur`); the rail and the top bar are the stronger sheet
+(`--glass-strong`). Where `backdrop-filter` is unsupported they are solid
+(`--surface-1`, `--bg-base`). The accent gradient (`--accent-from`,
+`--accent-via`, `--accent-to`, with `--accent-contrast` as the text on it)
+marks the primary action, the active section, the brand mark, avatars, chart
+bars and meters.
+
+**Themes.** `dark` is the default: an ink canvas under a mint, blue, violet
+and rose aurora. `light` is a pale aurora under white glass. `graphite` is
+neutral charcoal with a subdued aurora and a blue → violet → pink accent.
+Each `:root[data-theme=…]` block in `frontend/styles/tokens.css` sets every
+colour token (surfaces, borders, text, accent, aurora, glass, status, shadows,
+graph); spacing, radius, type, motion and grid tokens are shared. Corners keep
+the squared scale (4, 6 and 8px). The brand mark follows the tokens, and the
+browser favicon switches among the matching dark, light and graphite SVG
+assets when Appearance changes.
 
 Every value comes from `frontend/styles/tokens.css`. Status is conveyed by text
-and shape as well as colour. Body and muted text meet WCAG AA in all three themes.
-In the light theme every pair the console renders was computed, not judged by
-eye: text on each surface (with the aurora tint under it) is at least 4.5:1;
-pill text on its tinted fill is at least 4.5:1; the edge of a text field or
-button (`--border-control`), chart bars, the focus ring and graph nodes are at
-least 3:1. A token change is checked the same way before it lands.
+and shape as well as colour. In all three themes these pairs were computed,
+not judged by eye: text on the bare canvas under each glow at full strength,
+on a tile over each glow, on the rail and the top bar and on each solid
+surface is at least 4.5:1; pill text on its tinted fill is at least 4.5:1;
+`--accent-contrast` on each stop of the accent gradient is at least 4.5:1;
+chart bars, status dots, the focus ring (`--focus-ring`) and graph nodes are
+at least 3:1. In the light theme the edge of a text field or button
+(`--border-control`) is at least 3:1 as well. The hero's wash is checked for
+primary, secondary and accent text only: it holds no muted text and no pill,
+which fall below 4.5:1 there in the dark theme. A token change is checked the
+same way before it lands.
 
 The page's CSP is `style-src 'self'`, which discards a `style` attribute. A
 computed size is therefore passed to `h()` as an object
 (`style: { height: "40%" }`) and set property by property, which the CSP allows.
-The grid collapses from twelve columns to two tiles per row below 1120px and to
-one column below 680px, where the rail becomes a drawer with a scrim that closes
-on Escape or an outside tap. The full design rationale and a screen layout are
-in [DESIGN.md](DESIGN.md) section 9.
+Three helpers in `ui.js` carry the layout: `tile()` puts a state pill in the
+tile's head beside its label, `pageIntro(…, { hero: true })` renders the
+introduction as the hero tile, and `wrapTile()` gathers nodes already on the
+page into one full-width tile. The full design rationale and a screen layout
+are in [DESIGN.md](DESIGN.md) section 9.
 
 ## Screens
 
 | Screen | Primary task |
 |---|---|
 | Overview | readiness, recent durable runs (a row opens its summary in place), review queue |
-| Agent hunts | submit a threat brief; the live trace, hunt summary, proposed findings, measured suspects, routine checks, graph and export; past runs open their summary in place |
+| Agent hunts | submit a threat brief; the live trace, hunt summary, proposed findings, measured suspects (marked *whitelisted* where an analyst's label is on them), routine checks, the lessons the hunt was shown, the investigation ledger of a finished hunt, graph and export; past runs open their summary in place |
 | Decision queue | approve a bounded plan, scope expansion or exact evidence query |
 | Proposals | inspect validation/backtest/overlap and record a human decision |
 | Program | read executions, gaps, metrics and record a program hunt |
 | Data plane | discover live indexes/sourcetypes and locate fields |
 | Baseline | run one bounded behavioral profile |
 | Status | current evidence/model/knowledge readiness; no hard-coded claims |
-| Known benign | routines proposed by checks an analyst ordered; approve (a label in hunts for 30 days) or revoke; needs `soc.manage` to decide |
+| Whitelist (`#/known-benign`) | what the SOC trusts, in two parts. **Whitelist rules**: a form to propose a rule (name, reason, what a search can check, 1 to 50 members) for anyone who may start a hunt, and the list with Approve / Revoke for `soc.manage`. **Measured routines**: routines proposed by checks an analyst ordered; approve (a label in hunts for 30 days) or revoke. `?member=<value>` prefills the form's members, which is where the ledger's *Whitelist* link leads |
 | Access | accounts, roles and the permissions matrix; needs `admin.platform` |
 | Profile | signed-in identity, roles, capabilities and password rotation |
 
@@ -54,8 +105,8 @@ it shows the signed-in operator, then opens Profile,
 Appearance, System status and Sign out actions. Version/build text is not part
 of this navigation surface.
 
-The three Evidence screens follow the Overview's rhythm: four metric cards, then
-an 8 + 4 split. Data plane shows the allowlist and the evidence state at once
+The three Evidence screens keep the list rhythm: four metric tiles, then an
+8 + 4 split. Data plane shows the allowlist and the evidence state at once
 and reads the estate on request: sourcetypes ranked by events with their share,
 the index's extent, and the notes that say what is unknown. Baseline keeps the
 form beside the outliers and puts the offered fields and the executed query
@@ -65,8 +116,10 @@ wrapper, so its tiles stay direct members of the bento grid.
 
 A finished run shows a **Hunt summary** between its status and its trace,
 rendered from `summary` on `GET /api/hunts/:runId`. It is a `.tile-grid`: the
-bento's twelve columns inside the result tile, so the metric cards and the tile
-span classes are used there unchanged. Four metric cards carry the statistics;
+bento's twelve columns again, so the metric tiles and the tile span classes are
+used there unchanged. On the Agent hunts screen its tiles are tiles of the page
+(the run workspace is a section, not a tile); under a run row opened in place
+it is a tray of solid cells. Four metric tiles carry the statistics;
 then the verdict beside what was not established, one **Proposed finding**
 block per entity the planner named (*n of m* when several), **Measured
 suspects** (every outlier on a claimed dimension and every rarity lead, marked
@@ -183,6 +236,25 @@ remaining hardening items are tracked in
   was used, the words it came from, and the needs no concept covers. It reads
   `GET /api/vocabulary` and `/needs` and shows only whether a reading model is
   configured, never which one.
+
+### The ledger, the lessons and the whitelist rules
+
+`frontend/js/investigation.js` holds three blocks that read and write through
+the REST API and are built with the shared helpers of `ui.js`:
+
+| Block | Where | Shows |
+|---|---|---|
+| `ledgerBlock(runId)` (`#ledger-block`) | the end of a finished hunt's summary, for a reader who holds `data.unmask` | Every entity the hunt measured or aimed a search at, paged by the server (25 a page), with a chip per group (*stands out*, *investigated*, *whitelisted*, *measured*). A row shows the measurement with its search, population and source, `inside <filter>` when it was made inside one, the group, the label in force now (or why a rule did not hold), and what the hunt itself did. The investigations ordered since, for the entities on the page, fold open under the table at the block's width (fields, hours, presence in other sources): inside a row they would widen the entity's column and push the rest of the row out of view |
+| `lessonsBlock(lessons)` (`#lessons-block`) | the hunt summary, when the hunt was shown lessons | The earlier hunts (linked), the field their entity was in, and the measurements that led to the confirmed finding |
+| `whitelistRules(prefill)` (`#whitelist-rules`) | the Whitelist page | The proposal form and the rules with their state |
+
+**Investigate** on a row and **Investigate next N** post
+`/api/hunts/:runId/investigate` once per entity and reload the block; both are
+shown only to a reader who holds `hunt.start` and `data.unmask`, the two
+capabilities the server asks for. A row whose value held a secret (the server
+keeps `[redacted]` in its place) has neither *Investigate* nor *Whitelist*:
+there is no value left to search for. An investigation that read nothing is
+listed under its entity and does not move it to *investigated*.
 
 ### Run presentation
 

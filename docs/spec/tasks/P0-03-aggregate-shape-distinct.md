@@ -152,3 +152,14 @@ For the tstats test, reuse the mapping and environment fixtures of
 - `npm run typecheck` prints nothing and `npm test` has no failure.
 - The existing tests of `tests/threat-hunting/spl-optimizer.test.ts` pass
   untouched: the count shape did not change.
+
+## As built
+
+Later change (TH8): a ranking by exactly one field carries the statistics of
+its whole population, so the count shape is no longer the three commands of
+rule 1. Between `stats` and `sort` the builder adds
+`| eventstats count as population_size median(count) as population_median sum(count) as population_total`
+for the `count`, `distinct`, `max-length` and `profile` shapes; a ranking by
+several fields, and the `rare`, `describe` and `timeline` shapes, are as they
+were. The reducer reads those columns by name and keeps them out of the
+distributions (`isRankingColumn` in `types/query.ts`).

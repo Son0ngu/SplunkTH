@@ -1,0 +1,192 @@
+{
+ "number": 8,
+ "id": "hunt-web-server-process-from-upload",
+ "title": "New process on a web server started from a web-writable location",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "3791.exe",
+   "we1149srv"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T20-33-29-119Z-hunt-web-server-process-from-upload-mwffp7he-3508e8b5",
+ "state": "completed",
+ "status": "inconclusive (concluded) — the planner proposed `inconclusive` on host:we1149srv, new_process_name:cmd.exe, c_ip:40.80.148.42 from 6 recorded measurement(s); the evidence rules do not carry them, so a person decides",
+ "verdict": {
+  "status": "inconclusive",
+  "termination": "concluded",
+  "detail": "the planner proposed `inconclusive` on host:we1149srv, new_process_name:cmd.exe, c_ip:40.80.148.42 from 6 recorded measurement(s); the evidence rules do not carry them, so a person decides",
+  "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that. The hypothesis claims linkage and volume; measured for the inspected entities: volume; still to measure: linkage."
+ },
+ "statistics": {
+  "plannerTurns": 21,
+  "refusedActions": 0,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 11,
+   "samples": 8,
+   "aggregate": 9,
+   "evidence": 5,
+   "failed": 1,
+   "notRun": 0
+  },
+  "eventsCounted": 305336,
+  "rawEventsRead": 40,
+  "sources": [
+   "botsv1/WinEventLog",
+   "botsv1/stream:http"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "host:we1149srv",
+   "carriedByEvidence": false
+  },
+  {
+   "entityId": "new_process_name:cmd.exe",
+   "carriedByEvidence": false
+  },
+  {
+   "entityId": "c_ip:40.80.148.42",
+   "carriedByEvidence": false
+  }
+ ],
+ "suspects": [
+  "new_process_name:splunk-powershell.exe",
+  "new_process_name:splunk-netmon.exe",
+  "new_process_name:splunk-admon.exe",
+  "new_process_name:splunk-winprintmon.exe",
+  "new_process_name:splunk-MonitorNoHandle.exe",
+  "new_process_name:splunk-regmon.exe",
+  "c_ip:40.80.148.42",
+  "new_process_name:WmiPrvSE.exe",
+  "new_process_name:conhost.exe",
+  "new_process_name:dllhost.exe"
+ ],
+ "entities": [
+  "new_process_name:splunk-powershell.exe",
+  "new_process_name:splunk-netmon.exe",
+  "new_process_name:splunk-admon.exe",
+  "new_process_name:splunk-winprintmon.exe",
+  "new_process_name:splunk-MonitorNoHandle.exe",
+  "new_process_name:splunk-regmon.exe",
+  "c_ip:40.80.148.42",
+  "new_process_name:WmiPrvSE.exe",
+  "dest_ip:192.168.250.70",
+  "host:we8105desk",
+  "host:we1149srv",
+  "dest_ip:192.168.250.40"
+ ],
+ "open": [
+  "26 entities stand out on a claimed dimension and no search has been aimed at them yet: new_process_name:splunk-powershell.exe (12083.33 times the median), new_process_name:splunk-netmon.exe (6091.33 times the median), new_process_name:splunk-admon.exe (6072.33 times the median), and 23 more. Describe or read the strongest before concluding.",
+  "c_ip:192.168.250.100 holds 91% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"c_ip:192.168.250.100\"] before settling on an entity",
+  "c_ip:40.80.148.42 holds 89% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"c_ip:40.80.148.42\"] before settling on an entity"
+ ],
+ "ledger": {
+  "total": 128,
+  "counts": {
+   "investigated": 5,
+   "whitelisted": 0,
+   "outlier": 38,
+   "measured": 85
+  },
+  "next": [
+   "new_process_name:splunk-powershell.exe",
+   "new_process_name:splunk-netmon.exe",
+   "new_process_name:splunk-admon.exe"
+  ]
+ },
+ "grade": "ENTITY-NAMED (verdict differs)",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "new_process_name:splunk-powershell.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 36250,
+     "activeHours": 24,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T22:00:00.000Z",
+     "peakEvents": 1697
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:http",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "new_process_name:splunk-netmon.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 18274,
+     "activeHours": 24,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T22:00:00.000Z",
+     "peakEvents": 854
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:http",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "new_process_name:splunk-admon.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 18217,
+     "activeHours": 24,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T22:00:00.000Z",
+     "peakEvents": 821
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:http",
+      "events": 0
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 741,
+ "pageErrors": []
+}

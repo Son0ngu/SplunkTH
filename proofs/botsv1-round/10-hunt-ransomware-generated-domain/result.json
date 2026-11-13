@@ -1,0 +1,176 @@
+{
+ "number": 10,
+ "id": "hunt-ransomware-generated-domain",
+ "title": "Workstation resolving a long, random-looking domain after infection",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "xmfir0.win",
+   "192.168.250.100"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T20-54-20-566Z-hunt-ransomware-generated-domain-mwfgg12o-a14668c7",
+ "state": "completed",
+ "status": "inconclusive (concluded) — the planner proposed `supported` on Computer:we8105desk.waynecorpinc.local, src_ip:192.168.250.20 from 5 recorded measurement(s); the evidence rules do not carry them, so a person decides",
+ "verdict": {
+  "status": "inconclusive",
+  "termination": "concluded",
+  "detail": "the planner proposed `supported` on Computer:we8105desk.waynecorpinc.local, src_ip:192.168.250.20 from 5 recorded measurement(s); the evidence rules do not carry them, so a person decides",
+  "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that. The hypothesis claims length and linkage; measured for the inspected entities: none; still to measure: length and linkage."
+ },
+ "statistics": {
+  "plannerTurns": 17,
+  "refusedActions": 0,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 11,
+   "samples": 4,
+   "aggregate": 10,
+   "evidence": 3,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 299680,
+  "rawEventsRead": 30,
+  "sources": [
+   "botsv1/XmlWinEventLog",
+   "botsv1/stream:dns"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "Computer:we8105desk.waynecorpinc.local",
+   "carriedByEvidence": false
+  },
+  {
+   "entityId": "src_ip:192.168.250.20",
+   "carriedByEvidence": false
+  }
+ ],
+ "suspects": [],
+ "entities": [
+  "DestinationHostname:WE9041SRV",
+  "DestinationHostname:google-public-dns-a.google.com",
+  "DestinationHostname:a23-43-105-82.deploy.static.akamaitechnologies.com",
+  "DestinationHostname:a23-203-184-161.deploy.static.akamaitechnologies.com",
+  "DestinationHostname:we9041srv",
+  "DestinationHostname:a23-212-26-146.deploy.static.akamaitechnologies.com",
+  "DestinationHostname:a23-45-87-196.deploy.static.akamaitechnologies.com",
+  "DestinationHostname:dm2301-skpfe.onedrive.live.com",
+  "DestinationHostname:we9041srv.waynecorpinc.local",
+  "DestinationHostname:a23-8-49-30.deploy.static.akamaitechnologies.com",
+  "src_ip:8.8.8.8",
+  "Computer:we8105desk.waynecorpinc.local"
+ ],
+ "open": [
+  "host:splunk-02 holds 100% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"host:splunk-02\"] before settling on an entity",
+  "Computer:we8105desk.waynecorpinc.local holds 100% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"Computer:we8105desk.waynecorpinc.local\"] before settling on an entity"
+ ],
+ "ledger": {
+  "total": 1227,
+  "counts": {
+   "investigated": 4,
+   "whitelisted": 0,
+   "outlier": 61,
+   "measured": 1162
+  },
+  "next": [
+   "DestinationHostname:WE9041SRV",
+   "DestinationHostname:google-public-dns-a.google.com",
+   "DestinationHostname:a23-43-105-82.deploy.static.akamaitechnologies.com"
+  ]
+ },
+ "grade": "SURFACED (not named)",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "DestinationHostname:WE9041SRV",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 8412,
+     "activeHours": 162,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-24T16:00:00.000Z",
+     "peakEvents": 1519
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:dns",
+      "events": 4605
+     }
+    ]
+   },
+   {
+    "entityId": "DestinationHostname:google-public-dns-a.google.com",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 2494,
+     "activeHours": 162,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-25T00:00:00.000Z",
+     "peakEvents": 33
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:dns",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "DestinationHostname:a23-43-105-82.deploy.static.akamaitechnologies.com",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 1616,
+     "activeHours": 162,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-23T14:00:00.000Z",
+     "peakEvents": 23
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:dns",
+      "events": 0
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 619,
+ "pageErrors": []
+}

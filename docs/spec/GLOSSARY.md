@@ -74,6 +74,21 @@ Each term has one meaning across the code and the cards.
 | **lab kit** | Files code builds for one CVE of an approved set, with `SPLUNKTH_POC_LAB=on`, downloadable only after a person holding `lab.approve` approves their digest; an approval can be withdrawn. It needs a target and its version. The server never runs it. |
 | **benign reproducer** | A kit's client that triggers the flaw and proves it only with the run's marker, from a closed list of proof commands. Code renders `http-request` steps; a model-written `python-script` passes a best-effort scan. Short of a reproducer, no kit is made. |
 
+## Measuring, whitelisting and what a hunt keeps
+
+| Term | Meaning |
+|---|---|
+| **population statistics** | The size, the median and the sum of a one-field ranking's whole population, computed by the search itself (`population_size`, `population_median`, `population_total`) before any row cap. Standing is read from them when the search counted more groups than came back. A profile also writes each variety column's median over every group (`population_median_dc_1`, …), so breadth is measured against all groups and not the busiest few. |
+| **within** | The filter a measurement was made inside (`src_ip="…"`). An entity's standing that carries it compares the entity with that filter's values only; it ranks behind a standing measured among every peer and gives way to one. |
+| **search shape** | What a search asked with every value left out: its measure, its grouping and the fields it was narrowed on (`count by uri_path, narrowed to a value of src_ip`). What a lesson is made of. |
+| **whitelist rule** | A named set of values (addresses, CIDR ranges, exact values) an analyst trusts, with the reason and a `condition` a search can check. `proposed`, then approved by `soc.manage` for 90 days. An address or range labels a value only in an address field. |
+| **address field** | A field the estate's profile shows holding addresses (every sample an address, a lone `-` aside). An address or range of a whitelist rule labels values there and nowhere else. |
+| **unverified** | Said of a label from an `isolated` rule that no completed search checked: the source has no address pair, the member is a name, a search failed, or the hunt had made its two checks. The label is applied and the summary says so. |
+| **whitelisted** | Said of an entity whose value belongs to a whitelist rule in force, or whose routine an analyst approved as known benign. It stays ranked and listed with its numbers; the hunt does not investigate it by itself; an analyst may order that. Never a filter. |
+| **investigation ledger** | Per hunt, every entity a ranking measured or a search was aimed at, with its standing, what was done and its label; `ledger.json` beside the run. Not one of the controller's ledgers (query, evidence, planner), which record steps. |
+| **investigation** | What an analyst orders for one entity of a finished hunt: its latest events' fields, its events per hour and its value counted in other sources. Aggregates only. It counts as one in the ledger when at least one of its searches completed. |
+| **lesson** | How a hunt reached a finding an analyst confirmed: the entity's field and each cited search's shape, never a value. Shown as a hint to later hunts whose brief reads the same way. |
+
 Not to be confused with the model plane's **mode** `lab`, which is about which models may see which data.
 
 ## Monitoring and response

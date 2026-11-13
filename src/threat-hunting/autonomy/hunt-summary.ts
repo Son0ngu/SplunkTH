@@ -16,6 +16,7 @@
  */
 
 import type { EvidenceLedgerEntry, MeasuredObservation, ObservedEntity } from "../types/evidence.ts"
+import type { HuntLesson } from "../analysis/hunt-lessons.ts"
 import type { QueryRecord } from "../types/query.ts"
 import { seedCoverageOf, type SeedCoverage } from "../analysis/lab-coverage.ts"
 import { populationFilter } from "../analysis/observations.ts"
@@ -30,6 +31,8 @@ export interface HuntSearchSummary {
   source: string
   /** What it asked, in words: `count by c_ip within uri_path="/x"`. */
   question: string
+  /** The same with every value left out: `count by c_ip, narrowed to a value of uri_path`. Absent on a summary rebuilt from an older run's trace. */
+  shape?: string
   window: { earliest: string; latest: string }
   status: string
   /** Events the search matched, when it completed. */
@@ -43,6 +46,8 @@ export interface HuntMeasurement {
   searchId: string
   source: string
   question: string
+  /** The question with every value left out; absent on a summary written before shapes were kept. */
+  shape?: string
   window: { earliest: string; latest: string }
   /** The entity's own number in that search: its count, its distinct count, or the raw events read. */
   value: number
@@ -111,6 +116,8 @@ export interface HuntSummary {
     questions?: readonly { id: string; text: string; searches: readonly string[] }[]
     /** Entities set aside as known benign, or checked for a daily routine on an analyst's order, and what was found. */
     routine?: readonly import("../analysis/recurrence.ts").RoutineCheck[]
+    /** Lessons from earlier hunts of the same kind of brief, shown to the planner as hints. */
+    lessons?: readonly HuntLesson[]
     /** What describe aggregates returned: per field, how many values and which lead. */
     profiles?: readonly { of: string; source: string; fields: readonly { field: string; distinct: number; top: readonly string[] }[] }[]
     /** Periods far busier than the median period, and whether a population search looked there. */
@@ -132,7 +139,7 @@ export interface HuntSummary {
      * first, whether or not the planner named them: code's list, not the
      * planner's. A lead for a person, never a verdict.
      */
-    suspects?: readonly { entityId: string; dimensions: readonly string[]; ratioToMedian: number; named: boolean }[]
+    suspects?: readonly { entityId: string; dimensions: readonly string[]; ratioToMedian: number; named: boolean; /** An analyst's label is on it: listed, not investigated by the hunt itself. */ whitelisted?: true }[]
     /**
      * The entities that stood out most, heaviest ratio first, with the source
      * and window of the search that ranked them: where a routine check reads.
@@ -142,6 +149,8 @@ export interface HuntSummary {
       count: number
       ratioToMedian?: number
       shareOfTotal?: number
+      /** The filter those numbers were measured inside; absent when among every entity of the field. */
+      within?: string
       source?: string
       window?: { earliest: string; latest: string }
       /** What earlier hunts knew about it, when anything. */
@@ -157,6 +166,8 @@ export interface HuntSummary {
 }
 
 const MAX_SUMMARY_ENTITIES = 12
+/** Of those, how many are kept for entities measured only inside a filter. */
+const MAX_SUMMARY_ENTITIES_INSIDE = 4
 /** A trace shows the strongest measurements; the data carries every one. */
 const MAX_SUMMARY_LINES = 8
 
@@ -170,11 +181,43 @@ export function searchIds(records: readonly QueryRecord[]): ReadonlyMap<string, 
   return ids
 }
 
+/**
+ * The strongest of a list of entities measured two ways: among every peer of
+ * their field, and inside a filter. Those measured among every peer come
+ * first. Each kind keeps room for itself, so an estate's outliers and a
+ * drill-down's do not crowd each other out of a short list; a kind with fewer
+ * entries leaves its room to the other.
+ */
+export function strongestOfEachKind<T extends { readonly within?: string; readonly count: number; readonly ratioToMedian?: number }>(all: readonly T[], most: number, insideMost: number): T[] {
+  const strongest = (inside: boolean): T[] =>
+    all.filter((entry) => (entry.within !== undefined) === inside).sort((left, right) => (right.ratioToMedian ?? -1) - (left.ratioToMedian ?? -1) || right.count - left.count)
+  const whole = strongest(false)
+  const inside = strongest(true)
+  const insideShare = Math.min(inside.length, Math.max(insideMost, most - whole.length))
+  return [...whole.slice(0, most - insideShare), ...inside.slice(0, insideShare)]
+}
+
 /** What a search asked, in words built from its intent. */
 export function searchQuestion(record: QueryRecord): string {
+  const within = populationFilter(record.intent)
+  return asked(record, within === "" ? "" : ` within ${within}`)
+}
+
+/**
+ * What a search asked with every value left out: the measure, the grouping and
+ * the fields it was narrowed on. A lesson is made of these, so it says how a
+ * finding was reached and never which entity it was.
+ */
+export function searchShape(record: QueryRecord): string {
   const intent = record.intent
-  const within = populationFilter(intent)
-  const scope = within === "" ? "" : ` within ${within}`
+  const fields = (items: readonly string[]): string => [...new Set(items)].join(", ")
+  const narrowed = fields([...(intent.entities ?? []).map((entity) => entity.field), ...(intent.terms ?? []).map((term) => term.origin)])
+  const without = fields((intent.exclude ?? []).map((entity) => entity.field))
+  return asked(record, `${narrowed === "" ? "" : `, narrowed to a value of ${narrowed}`}${without === "" ? "" : `, leaving out a leading ${without}`}`)
+}
+
+function asked(record: QueryRecord, scope: string): string {
+  const intent = record.intent
   if (record.stage !== "AGGREGATION") return `raw events${scope}`
   const by = intent.groupBy.length === 0 ? "" : ` by ${intent.groupBy.join(", ")}`
   const shape = intent.aggregate
@@ -196,6 +239,7 @@ export function searchSummary(record: QueryRecord, id: string): HuntSearchSummar
     kind: record.stage === "AGGREGATION" ? "aggregate" : "evidence",
     source: `${record.intent.indexes[0] ?? ""}/${record.intent.sourcetypes?.[0] ?? ""}`,
     question: searchQuestion(record),
+    shape: searchShape(record),
     window: { earliest: record.window.earliest, latest: record.window.latest },
     status: record.executionStatus,
     ...(record.resultSummary === undefined
@@ -204,11 +248,17 @@ export function searchSummary(record: QueryRecord, id: string): HuntSearchSummar
   }
 }
 
-/** Whether a search was about this entity: narrowed to it, or followed its value. */
+/**
+ * Whether a search was about this entity alone: narrowed to it, or followed
+ * its value. Values of one field, and literals of one origin, are
+ * alternatives in a search: narrowed to several, its events are those of any
+ * of them, and it measured none of them alone.
+ */
 function searchedFor(record: QueryRecord, entity: { field: string; value: string }): boolean {
+  const alone = (values: readonly string[]): boolean => values.length > 0 && values.every((value) => value === entity.value)
   return (
-    (record.intent.entities ?? []).some((own) => own.field === entity.field && own.value === entity.value) ||
-    (record.intent.terms ?? []).some((term) => term.origin === entity.field && term.value === entity.value)
+    alone((record.intent.entities ?? []).filter((own) => own.field === entity.field).map((own) => own.value)) ||
+    alone((record.intent.terms ?? []).filter((term) => term.origin === entity.field).map((term) => term.value))
   )
 }
 
@@ -242,6 +292,7 @@ export function measurementsOf(
       searchId: id,
       source: summary.source,
       question: summary.question,
+      ...(summary.shape === undefined ? {} : { shape: summary.shape }),
       window: summary.window,
       value: row?.count ?? (record.stage === "AGGREGATION" ? events : (record.resultSummary?.returnedRows ?? events)),
       ...(row?.standing?.ratioToMedian === undefined ? {} : { ratioToMedian: row.standing.ratioToMedian }),
@@ -271,6 +322,8 @@ export function buildHuntSummary(input: {
   routine?: NonNullable<HuntSummary["traced"]["routine"]>
   /** Recall labels by entity id, from earlier hunts. */
   recalled?: ReadonlyMap<string, string>
+  /** The lessons from earlier confirmed hunts this hunt was shown. */
+  lessons?: readonly HuntLesson[]
   open: readonly string[]
   /** The literals the hunt started from, and the origin they carry in a search's terms. */
   seeds?: { readonly origin: string; readonly values: readonly string[] }
@@ -280,19 +333,27 @@ export function buildHuntSummary(input: {
   const planned = input.records.filter((record) => ids.has(record.id))
   const instants = input.records.filter(ran).flatMap((record) => [record.window.earliest, record.window.latest]).sort()
 
-  // One line per entity: the strongest standing any aggregate gave it.
+  // One line per entity: the strongest standing an aggregate gave it. A ranking of one field over
+  // everything measures it among all its peers and wins over one made inside a filter, whose
+  // numbers describe that filter; the filter is kept beside them.
   const best = new Map<string, HuntSummary["traced"]["entities"][number]>()
   for (const entry of input.surfaced) {
     const record = input.records.find((candidate) => candidate.id === entry.queryId)
+    const filter = record === undefined ? "" : populationFilter(record.intent)
+    const within = filter !== "" ? filter : (record?.intent.groupBy.length ?? 1) > 1 ? `a ranking by ${record!.intent.groupBy.join(", ")}` : undefined
     for (const entity of entry.entities) {
       const entityId = `${entity.field}:${entity.value}`
       const ratio = entity.standing?.ratioToMedian
       const known = best.get(entityId)
-      if (known !== undefined && (known.ratioToMedian ?? 0) >= (ratio ?? 0)) continue
+      if (known !== undefined) {
+        const weaker = (known.ratioToMedian ?? 0) >= (ratio ?? 0)
+        if (within !== undefined ? known.within === undefined || weaker : known.within === undefined && weaker) continue
+      }
       best.set(entityId, {
         entityId,
         count: entity.count,
         ...(ratio === undefined ? {} : { ratioToMedian: ratio }),
+        ...(within === undefined ? {} : { within }),
         ...(entity.standing === undefined ? {} : { shareOfTotal: entity.standing.shareOfTotal }),
         ...(record === undefined
           ? {}
@@ -335,6 +396,7 @@ export function buildHuntSummary(input: {
       ...(input.questions === undefined || input.questions.length === 0 ? {} : { questions: input.questions }),
       ...(input.profiles === undefined || input.profiles.length === 0 ? {} : { profiles: input.profiles }),
       ...(input.routine === undefined || input.routine.length === 0 ? {} : { routine: input.routine }),
+      ...(input.lessons === undefined || input.lessons.length === 0 ? {} : { lessons: input.lessons }),
       ...suspectsOf(input),
       peaks: input.peaks,
       searches: planned.map((record) => searchSummary(record, ids.get(record.id)!)),
@@ -347,13 +409,10 @@ export function buildHuntSummary(input: {
         ...(observation.measuredField === undefined ? {} : { measuredField: observation.measuredField }),
         ...(observation.within === undefined ? {} : { within: observation.within }),
       })),
-      entities: [...best.values()]
-        .map((entry) => {
-          const history = input.recalled?.get(entry.entityId)
-          return history === undefined ? entry : { ...entry, history }
-        })
-        .sort((left, right) => (right.ratioToMedian ?? 0) - (left.ratioToMedian ?? 0) || right.count - left.count)
-        .slice(0, MAX_SUMMARY_ENTITIES),
+      entities: strongestOfEachKind([...best.values()], MAX_SUMMARY_ENTITIES, MAX_SUMMARY_ENTITIES_INSIDE).map((entry) => {
+        const history = input.recalled?.get(entry.entityId)
+        return history === undefined ? entry : { ...entry, history }
+      }),
       evidence: input.evidence.map((entry) => ({
         id: entry.id,
         stance: entry.stance,
@@ -429,10 +488,12 @@ function suspectsOf(input: {
   readonly observations: readonly MeasuredObservation[]
   readonly claimed?: readonly string[]
   readonly findings?: readonly HuntFinding[]
+  readonly routine?: readonly import("../analysis/recurrence.ts").RoutineCheck[]
 }): { suspects?: NonNullable<HuntSummary["traced"]["suspects"]> } {
   // Rarity is never claimed by a brief, and is always a lead.
   const claimed = new Set([...(input.claimed ?? []), "rarity"])
   const named = new Set((input.findings ?? []).map((finding) => finding.entityId))
+  const labelled = new Set((input.routine ?? []).filter((check) => check.verdict === "known-benign").map((check) => check.entityId))
   const byEntity = new Map<string, { dimensions: Set<string>; ratio: number }>()
   for (const observation of input.observations) {
     if (!claimed.has(observation.dimension) || observation.dimension === "linkage") continue
@@ -443,7 +504,7 @@ function suspectsOf(input: {
     byEntity.set(id, entry)
   }
   const suspects = [...byEntity]
-    .map(([entityId, entry]) => ({ entityId, dimensions: [...entry.dimensions].sort(), ratioToMedian: entry.ratio, named: named.has(entityId) }))
+    .map(([entityId, entry]) => ({ entityId, dimensions: [...entry.dimensions].sort(), ratioToMedian: entry.ratio, named: named.has(entityId), ...(labelled.has(entityId) ? { whitelisted: true as const } : {}) }))
     .sort((left, right) => right.dimensions.length - left.dimensions.length || right.ratioToMedian - left.ratioToMedian)
     .slice(0, MAX_SUSPECTS)
   return suspects.length === 0 ? {} : { suspects }

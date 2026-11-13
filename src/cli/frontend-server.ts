@@ -47,6 +47,7 @@ import { readProposalDocument } from "./proposal-document.ts"
 import { reviewProposal } from "./review-proposal.ts"
 import {
   evidencePlane,
+  huntSearchBudget,
   knowledgePlane,
   readThreatInput,
   runHunt,
@@ -55,7 +56,8 @@ import {
 import { runProgram } from "./program-run.ts"
 import { runBaseline } from "./baseline-run.ts"
 import { runDataAll, runDataCollect } from "./data-collect.ts"
-import { redactSecrets } from "../util/redact.ts"
+import { REDACTED, redactSecrets } from "../util/redact.ts"
+import { modelOptionsFromEnv } from "../providers/deepseek.ts"
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version
 import { capMode, parseApprovalMode, parseMaxApprovalMode } from "../threat-hunting/runtime/approval-mode.ts"
 import { MAX_GRAPH_ENTITIES, buildHuntGraph, entityLimitFrom, versionOf, type HuntGraph } from "../threat-hunting/runtime/hunt-graph.ts"
@@ -94,6 +96,14 @@ import { PostgresHuntRunIndex } from "../threat-hunting/runtime/run-index-store.
 import { PostgresBriefVocabulary, VocabularyDecisionError } from "../threat-hunting/runtime/brief-vocabulary-store.ts"
 import { ObservableSetError, PostgresObservableStore } from "../threat-hunting/runtime/observable-store.ts"
 import { PostgresPocLabStore } from "../threat-hunting/runtime/poc-lab-store.ts"
+import { parseRule, PostgresWhitelistStore, WhitelistError } from "../threat-hunting/runtime/whitelist-store.ts"
+import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry, type WhitelistRule } from "../threat-hunting/analysis/whitelist.ts"
+import { EntityInvestigator, type EntityInvestigation } from "../threat-hunting/runtime/entity-investigator.ts"
+import { redactJson } from "../threat-hunting/runtime/event-store.ts"
+import { isRefusal, trySearchWindow } from "../threat-hunting/planning/search-window.ts"
+import { LEDGER_GROUPS, ledgerView, type LedgerGroup } from "../threat-hunting/runtime/ledger-view.ts"
+import type { HuntLedger, LedgerEntry } from "../threat-hunting/autonomy/hunt-ledger.ts"
+import { lessonSignature, lessonSteps } from "../threat-hunting/analysis/hunt-lessons.ts"
 import { LabGenerationService } from "../threat-hunting/runtime/lab-generation.ts"
 import { parseTarget } from "../threat-hunting/planning/poc-lab.ts"
 import { CVE_ID } from "../threat-hunting/planning/poc-research.ts"
@@ -221,6 +231,8 @@ export async function startFrontendServer(
   // A URL that cannot be read stops the server: a typo must not mean "no database".
   if (databaseUrl !== "") parseDatabaseUrl(databaseUrl)
   const authMode = parseFrontendAuthMode(env["SPLUNKTH_AUTH"])
+  // A hunt's search budget: a value out of range stops the server here, not in the first hunt.
+  huntSearchBudget(env)
   // Lab kits: off unless asked for. A value that is not on or off stops the server.
   const pocLabOn = parseSwitch(env, "SPLUNKTH_POC_LAB")
   const pocLookupOn = parseSwitch(env, "SPLUNKTH_POC_LOOKUP")
@@ -250,6 +262,8 @@ export async function startFrontendServer(
   }
   // Routine behaviour a hunt measured, kept for the next hunts. Without a database, hunts still check, for themselves.
   const knownBenign = databaseUrl === "" ? undefined : new PostgresKnownBenignStore(openedStore, { now: clock })
+  // What analysts say about their own network: named sets of values a hunt labels and does not investigate by itself.
+  const whitelist = databaseUrl === "" ? undefined : new PostgresWhitelistStore(openedStore, { now: clock })
   // What later hunts recall: analysts' answers, other hunts that met an entity, field profiles.
   const memory = databaseUrl === "" ? undefined : new PostgresHuntMemory(openedStore, { now: clock })
   // How briefs are read: approved phrases, kept readings, needs no concept covers.
@@ -312,6 +326,10 @@ export async function startFrontendServer(
       const reservation = reserveProposalPath(proposalsDir, proposalName)
       const lines: string[] = []
       let programExecution: HuntExecution | undefined
+      let ledger: HuntLedger | undefined
+      // What earlier hunts of the same kind of brief measured before an analyst confirmed them. A memory that cannot be read gives none.
+      const kind = run.briefReading === undefined ? undefined : lessonSignature(run.briefReading)
+      const lessons = memory === undefined || kind === undefined ? [] : await memory.lessons(kind, run.runId).catch(() => [])
       try {
         const code = await withThreatFile(run.threat, async (threatPath) => {
           return await runHunt({
@@ -334,8 +352,10 @@ export async function startFrontendServer(
                 signal,
                 actionExecutor,
                 knownBenign,
+                whitelist,
                 memory === undefined ? undefined : { entityHistory: memory.forRun(run.runId), fieldCatalogue: memory },
                 ({ outcome, controller, startedAt, finishedAt }) => {
+                  ledger = outcome.ledger
                   programExecution = executionFromOutcome(outcome, controller, {
                     huntId: run.runId,
                     startedAt,
@@ -346,6 +366,7 @@ export async function startFrontendServer(
               // The brief as read and approved at the plan: what the hunt acts on.
               ...(run.briefReading === undefined ? {} : { briefReading: run.briefReading }),
               ...(run.seeds === undefined ? {} : { seeds: run.seeds }),
+              ...(lessons.length === 0 ? {} : { lessons }),
             },
           })
         })
@@ -355,12 +376,40 @@ export async function startFrontendServer(
           status: huntStatus(lines, code),
           ...(proposal === undefined ? {} : { proposal }),
           ...(programExecution === undefined ? {} : { programExecution }),
+          ...(ledger === undefined ? {} : { ledger }),
         }
       } finally {
         reservation.release()
       }
     },
   })
+  // The label an entity carries now: a whitelist rule its value belongs to, or a routine approved as known benign in its source.
+  // A registry that cannot be read labels nothing here; the label the entity carried in the hunt still shows.
+  // The labels in force now, for a hunt's ledger; undefined when a registry could not be read,
+  // so "no label" is never mistaken for "the labels could not be read".
+  const labelsInForce = async (ledger: HuntLedger): Promise<((entry: LedgerEntry) => string | undefined) | undefined> => {
+    let readable = true
+    const unread = <T>(): T[] => {
+      readable = false
+      return []
+    }
+    const rules = whitelist === undefined ? [] : await whitelist.rules().catch(() => unread<WhitelistRule>())
+    const known = knownBenign === undefined ? [] : (await knownBenign.entries().catch(() => unread<Awaited<ReturnType<KnownBenignRegistry["entries"]>>[number]>())).filter((entry) => entry.state === "approved")
+    if (!readable) return undefined
+    const matcher = new WhitelistMatcher(rules)
+    const addressFields = new Set(ledger.addressFields ?? [])
+    return (entry) => {
+      const rule = matcher.match(entry.value, { holdsAddresses: addressFields.has(entry.field) })
+      if (rule !== undefined) {
+        // A rule written or matched after the hunt was never checked by one of its searches.
+        return `${entry.value} is ${whitelistLabel(rule)}${rule.condition === "isolated" && entry.label === undefined ? ". The rule's isolation was not checked in this hunt" : ""}`
+      }
+      const routine = known.find((candidate) => candidate.source === entry.source && candidate.field === entry.field && candidate.value === entry.value)
+      return routine === undefined ? undefined : `${entry.value} is known benign in ${routine.source}: ${routine.reason}`
+    }
+  }
+  // One investigation of a hunt at a time, and a ceiling on how many a hunt collects: each is up to five searches.
+  const investigating = new Set<string>()
   // The hunt list, paged by the database; the run files stay the record.
   const runIndex = databaseUrl === "" ? undefined : new PostgresHuntRunIndex(openedStore)
   if (runIndex !== undefined) huntJobs.runs.observe((runId, run) => runIndex.follow(runId, run))
@@ -465,7 +514,14 @@ export async function startFrontendServer(
         return
       }
       const policy = policyFor(method, path)
-      if (policy?.capability !== undefined) {
+      // Deny by default: a route the policy table does not name is no route. Every
+      // handler below is reached only through a line of `policyFor`, so a route
+      // added without its capability cannot be served to whoever is signed in.
+      if (policy === undefined) {
+        sendJson(res, 404, { ok: false, error: "unknown API route" })
+        return
+      }
+      if (policy.capability !== undefined) {
         const decision = authorize(principal, policy.capability, policy.resource)
         if (decision.kind !== "allow") {
           sendJson(res, 403, { ok: false, error: "forbidden", capability: policy.capability })
@@ -837,6 +893,41 @@ export async function startFrontendServer(
         sendJson(res, error.status, { ok: false, error: error.message })
       }
       return
+    }
+
+    // Whitelist rules: named sets of values an analyst trusts. A hunt labels their members and does not investigate them by itself.
+    const whitelistDecision = /^\/api\/whitelist\/([^/]+)\/(approve|revoke)$/.exec(path)
+    if (path === "/api/whitelist" || whitelistDecision !== null) {
+      if (whitelist === undefined) {
+        sendJson(res, 503, { ok: false, error: "whitelist rules are kept in the database: set SPLUNKTH_DATABASE_URL" })
+        return
+      }
+      try {
+        if (method === "GET" && path === "/api/whitelist") {
+          sendJson(res, 200, { ok: true, data: (await whitelist.list()) as unknown as Json })
+          return
+        }
+        if (method === "POST" && path === "/api/whitelist") {
+          const created = await whitelist.propose({ ...parseRule(await readJson(req)), by: principal.id })
+          sendJson(res, 201, { ok: true, data: created as unknown as Json })
+          return
+        }
+        if (method === "POST" && whitelistDecision !== null) {
+          const body = await readJson(req)
+          const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
+          const decided = await whitelist.decide(decodeURIComponent(whitelistDecision[1] ?? ""), {
+            decision: whitelistDecision[2] === "approve" ? "approved" : "revoked",
+            by: principal.id,
+            ...(note === undefined ? {} : { note }),
+          })
+          sendJson(res, 200, { ok: true, data: decided as unknown as Json })
+          return
+        }
+      } catch (error) {
+        if (!(error instanceof WhitelistError)) throw error
+        sendJson(res, error.status, { ok: false, error: error.message })
+        return
+      }
     }
 
     if (path.startsWith("/api/admin/")) {
@@ -1339,8 +1430,9 @@ export async function startFrontendServer(
         return
       }
       const events = huntJobs.events.list(runId)
+      const ledger = huntJobs.runs.ledger(runId)
       const file = exportHunt(
-        { run, events, graph: buildHuntGraph(run, events, huntJobs.approvals.forRun(runId)), exportedAt: clock().toISOString() },
+        { run, events, graph: buildHuntGraph(run, events, huntJobs.approvals.forRun(runId)), ...(ledger === undefined ? {} : { ledger }), exportedAt: clock().toISOString() },
         format,
       )
       res.writeHead(200, {
@@ -1458,6 +1550,120 @@ export async function startFrontendServer(
       })
       huntJobs.recordRoutineCheck({ runId, operatorId, check: result.check, searches: result.searches.length })
       sendJson(res, 200, { ok: true, data: result as unknown as Json })
+      return
+    }
+
+    // The investigation ledger of a hunt: every entity it measured or aimed a search at, paged.
+    const huntLedger = /^\/api\/hunts\/([^/]+)\/ledger$/.exec(path)
+    if (method === "GET" && huntLedger !== null) {
+      const runId = decodeURIComponent(huntLedger[1] ?? "")
+      if (huntJobs.runs.get(runId) === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      const ledger = huntJobs.runs.ledger(runId)
+      if (ledger === undefined) {
+        sendJson(res, 409, { ok: false, error: "this run has no investigation ledger: it ended before ledgers were kept, or has not finished" })
+        return
+      }
+      const group = url.searchParams.get("group") ?? undefined
+      if (group !== undefined && !(LEDGER_GROUPS as readonly string[]).includes(group)) {
+        sendJson(res, 400, { ok: false, error: `\`group\` is one of ${LEDGER_GROUPS.join(", ")}` })
+        return
+      }
+      const view = ledgerView({
+        ledger,
+        events: huntJobs.events.list(runId),
+        labelNow: await labelsInForce(ledger),
+        ...(group === undefined ? {} : { group: group as LedgerGroup }),
+        page: Number(url.searchParams.get("page") ?? 1) || 1,
+        pageSize: Number(url.searchParams.get("pageSize") ?? 50) || 50,
+      })
+      sendJson(res, 200, { ok: true, data: view as unknown as Json })
+      return
+    }
+
+    // An analyst orders the investigation of one entity of a finished hunt: aggregates only, built by code.
+    const huntInvestigate = /^\/api\/hunts\/([^/]+)\/investigate$/.exec(path)
+    if (method === "POST" && huntInvestigate !== null) {
+      const body = await readJson(req)
+      const runId = decodeURIComponent(huntInvestigate[1] ?? "")
+      // What an investigation returns is the estate's own values, as the ledger and the events are: starting a
+      // search is not enough to read them. Checked before anything says whether the run or the entity exists.
+      if (authorize(principal, "data.unmask", `hunts/${runId}/investigate`).kind !== "allow") {
+        sendJson(res, 403, { ok: false, error: "forbidden", capability: "data.unmask" })
+        return
+      }
+      const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode, "local-soc")
+      const entityId = requiredString(body["entityId"], "entityId")
+      const run = huntJobs.runs.get(runId)
+      if (run === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      if (run.completedAt === undefined) {
+        sendJson(res, 409, { ok: false, error: "the hunt has not finished" })
+        return
+      }
+      const ledger = huntJobs.runs.ledger(runId)
+      if (ledger === undefined) {
+        sendJson(res, 409, { ok: false, error: "this run has no investigation ledger: it ended before ledgers were kept" })
+        return
+      }
+      const entry = ledger.entries.find((candidate) => candidate.entityId === entityId)
+      if (entry === undefined) {
+        sendJson(res, 404, { ok: false, error: "the hunt did not measure this entity" })
+        return
+      }
+      if (entry.value.includes(REDACTED)) {
+        sendJson(res, 409, { ok: false, error: "this entity's value held a secret, which the ledger does not keep: it cannot be searched for from here" })
+        return
+      }
+      if (investigating.has(runId)) {
+        sendJson(res, 409, { ok: false, error: "an investigation of this hunt is already running" })
+        return
+      }
+      if (huntJobs.events.list(runId).filter((event) => event.type === "entity.investigated").length >= MAX_INVESTIGATIONS_PER_RUN) {
+        sendJson(res, 409, { ok: false, error: `this hunt already holds ${MAX_INVESTIGATIONS_PER_RUN} investigations: start a hunt on what they showed` })
+        return
+      }
+      if (entry.source === undefined || entry.window === undefined) {
+        sendJson(res, 409, { ok: false, error: "no ranking measured this entity in a source: there is no source and period to investigate it in" })
+        return
+      }
+      const window = trySearchWindow(entry.window.earliest, entry.window.latest)
+      if (isRefusal(window)) {
+        sendJson(res, 409, { ok: false, error: `the period the hunt measured this entity in cannot be searched: ${window.refusal}` })
+        return
+      }
+      let splunk: SplunkProvider
+      try {
+        splunk = dependencies?.splunk ?? evidencePlane(env).splunk
+      } catch (error) {
+        sendJson(res, 503, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      const slash = entry.source.indexOf("/")
+      const sourcetype = entry.source.slice(slash + 1)
+      investigating.add(runId)
+      try {
+        // Returned as it is kept: without the secrets a value held.
+        const investigation = redactJson(
+          (await new EntityInvestigator({ provider: splunk, budget: DEFAULT_QUERY_BUDGET, now }).investigate({
+            runId,
+            field: entry.field,
+            value: entry.value,
+            index: entry.source.slice(0, slash),
+            ...(sourcetype === "" ? {} : { sourcetype }),
+            window,
+            otherSources: ledger.sources,
+          })) as unknown as Parameters<typeof redactJson>[0],
+        ) as unknown as EntityInvestigation
+        huntJobs.recordInvestigation({ runId, operatorId, investigation })
+        sendJson(res, 200, { ok: true, data: investigation as unknown as Json })
+      } finally {
+        investigating.delete(runId)
+      }
       return
     }
 
@@ -1859,7 +2065,9 @@ async function statusData(
     .filter((entry) => entry !== "") ?? []
   const endpointConfigured = endpoint !== undefined && endpoint !== ""
   const modelReady = dependencies?.planner !== undefined
-  const modelConfigured = modelReady || (env["DEEPSEEK_API_KEY"]?.trim().length ?? 0) > 0
+  // Read as a hunt reads it: `MODEL_*` (any OpenAI-compatible server) before `DEEPSEEK_*`. A console whose
+  // planner is set through `MODEL_*` alone has a planner, and said otherwise while its hunts ran.
+  const modelConfigured = modelReady || plannerConfigured(env)
 
   let evidence: "ready" | "not-configured" | "misconfigured" | "unreachable"
   if (dependencies?.splunk !== undefined) {
@@ -1909,6 +2117,20 @@ async function rememberVerdicts(memory: PostgresHuntMemory, run: HuntRunRecord, 
       decidedAt: answer.decidedAt,
       ...(answer.note === undefined ? {} : { note: answer.note }),
     })
+    // A confirmed finding teaches how it was reached: the measurements, never the entity's value.
+    const signature = run.briefReading === undefined ? undefined : lessonSignature(run.briefReading)
+    const steps = answer.decision === "confirmed" && signature !== undefined ? lessonSteps(finding) : undefined
+    if (steps !== undefined && signature !== undefined) {
+      await memory.recordLesson({
+        signature,
+        runId: run.runId,
+        title: run.threat.title,
+        entityField: finding.field,
+        steps,
+        decidedBy: answer.decidedBy,
+        at: answer.decidedAt,
+      })
+    }
   }
 }
 
@@ -1919,6 +2141,7 @@ function huntDependencies(
   signal: AbortSignal,
   actionExecutor: ThreatHuntActionBoundary,
   knownBenign: KnownBenignRegistry | undefined,
+  whitelist: WhitelistRegistry | undefined,
   memory: Pick<HuntRunDependencies, "entityHistory" | "fieldCatalogue"> | undefined,
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>,
 ): {
@@ -1929,6 +2152,7 @@ function huntDependencies(
   now: () => Date
   actionExecutor: ThreatHuntActionBoundary
   knownBenign?: KnownBenignRegistry
+  whitelist?: WhitelistRegistry
   entityHistory?: HuntRunDependencies["entityHistory"]
   fieldCatalogue?: HuntRunDependencies["fieldCatalogue"]
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>
@@ -1941,6 +2165,7 @@ function huntDependencies(
     now: dependencies?.now ?? now,
     actionExecutor,
     ...(knownBenign === undefined ? {} : { knownBenign }),
+    ...(whitelist === undefined ? {} : { whitelist }),
     ...(memory?.entityHistory === undefined ? {} : { entityHistory: memory.entityHistory }),
     ...(memory?.fieldCatalogue === undefined ? {} : { fieldCatalogue: memory.fieldCatalogue }),
     onOutcome,
@@ -2002,10 +2227,22 @@ const DEFAULT_PAGE_SIZE = 20
 const MAX_PAGE_SIZE = 100
 /** How many hunts one stop or delete may name. */
 const MAX_BULK_RUNS = 100
+/** How many ordered investigations one hunt keeps: each is up to five searches and one event. */
+const MAX_INVESTIGATIONS_PER_RUN = 200
 
 type ProviderId = "deepseek" | "openai-compatible"
 
 /** A deployment that configured `MODEL_*` means that server unless a request says otherwise. */
+/** Whether the environment names a planner model a hunt could call: a key, or a server of our own that needs none. */
+function plannerConfigured(env: Readonly<Record<string, string | undefined>>): boolean {
+  try {
+    return modelOptionsFromEnv({ ...env }).missing.length === 0
+  } catch {
+    // Settings that cannot be read (extra headers that are not a JSON object) are not a planner a hunt can call.
+    return false
+  }
+}
+
 function defaultProvider(env: Readonly<Record<string, string | undefined>>): ProviderId {
   const set = (name: string): boolean => (env[name] ?? "").trim() !== ""
   return set("MODEL_BASE_URL") || set("MODEL_API_KEY") ? "openai-compatible" : "deepseek"

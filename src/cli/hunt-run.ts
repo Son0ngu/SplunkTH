@@ -52,6 +52,8 @@ import { CachedSplunkProvider, ProviderCache, type FieldCatalogue } from "../thr
 import type { EntityHistory } from "../threat-hunting/autonomy/entity-history.ts"
 import type { JsonValue } from "../types/json.ts"
 import type { KnownBenignRegistry } from "../threat-hunting/analysis/recurrence.ts"
+import type { WhitelistRegistry } from "../threat-hunting/analysis/whitelist.ts"
+import type { HuntLesson } from "../threat-hunting/analysis/hunt-lessons.ts"
 import type { HuntTraceData } from "../threat-hunting/runtime/types.ts"
 import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_PLANNER_BUDGET } from "../threat-hunting/autonomy/budget.ts"
@@ -105,12 +107,16 @@ export interface HuntRunDependencies {
   readonly actionExecutor?: ThreatHuntActionBoundary
   /** Where routine behaviour is kept between hunts; without it a hunt keeps what it measures to itself. */
   readonly knownBenign?: KnownBenignRegistry
+  /** The whitelist rules analysts wrote; without it a hunt labels nothing by rule. */
+  readonly whitelist?: WhitelistRegistry
   /** What earlier hunts know about an entity; shown to the planner as a label. */
   readonly entityHistory?: EntityHistory
   /** The brief as read and approved before the plan; absent, the hunt reads it with the table. */
   readonly briefReading?: BriefReading
   /** Values the hunt starts from (an approved observable set). */
   readonly seeds?: readonly HuntSeed[]
+  /** Lessons from earlier confirmed hunts of the same kind of brief. */
+  readonly lessons?: readonly HuntLesson[]
   /** Field profiles kept between processes, so a hunt does not profile the estate again. */
   readonly fieldCatalogue?: FieldCatalogue
   readonly onOutcome?: (input: {
@@ -493,6 +499,40 @@ function admitted(validation: ValidationResult): AdmissibleValidation | undefine
 
 // ── the command ─────────────────────────────────────────────────────────────
 
+/** The default and the most searches one hunt's planner may order (`SPLUNKTH_HUNT_MAX_SEARCHES`). */
+export const DEFAULT_HUNT_SEARCHES = 15
+export const MAX_HUNT_SEARCHES = 50
+const MIN_HUNT_SEARCHES = 5
+
+/**
+ * The planner's search budget, from one number. Two thirds may be rankings and
+ * a third raw reads (one per entity a conclusion may name); a search takes
+ * about two planner turns (the action, and reading its result); a longer hunt
+ * may open a few more sources. A value that is not a number in range stops the
+ * hunt: a typo must not mean "unlimited".
+ */
+export function huntSearchBudget(env: Readonly<Record<string, string | undefined>>): {
+  maxTotalQueries: number
+  maxAggregateSearches: number
+  maxEvidenceSearches: number
+  maxPlannerTurns: number
+  maxTelemetryVerifications: number
+} {
+  const raw = (env["SPLUNKTH_HUNT_MAX_SEARCHES"] ?? "").trim()
+  const searches = raw === "" ? DEFAULT_HUNT_SEARCHES : Number(raw)
+  if (!Number.isInteger(searches) || searches < MIN_HUNT_SEARCHES || searches > MAX_HUNT_SEARCHES) {
+    throw new Error(`SPLUNKTH_HUNT_MAX_SEARCHES must be a whole number from ${MIN_HUNT_SEARCHES} to ${MAX_HUNT_SEARCHES}`)
+  }
+  return {
+    maxTotalQueries: searches,
+    maxAggregateSearches: Math.ceil((searches * 2) / 3),
+    maxEvidenceSearches: Math.max(3, Math.floor(searches / 3)),
+    maxPlannerTurns: searches * 2,
+    // Opening a source the brief's wording did not point at costs one of these.
+    maxTelemetryVerifications: 6 + Math.floor((searches - DEFAULT_HUNT_SEARCHES) / 10 + (searches < DEFAULT_HUNT_SEARCHES ? 1 : 0)),
+  }
+}
+
 export async function runHunt(options: HuntRunOptions): Promise<number> {
   const env = options.env ?? process.env
   const now = options.dependencies?.now ?? (() => new Date())
@@ -551,13 +591,8 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     // Every search still passes the guard and the SOC approval gate.
     huntBudget: {
       ...DEFAULT_PLANNER_BUDGET,
-      maxPlannerTurns: 30,
-      // Opening a source the brief's wording did not point at costs one of these.
-      maxTelemetryVerifications: 6,
-      maxAggregateSearches: 10,
-      // One raw read per entity a conclusion may name; aggregates cannot use them up.
-      maxEvidenceSearches: 5,
-      maxTotalQueries: 15,
+      // How many searches the planner may order, and what follows from that number.
+      ...huntSearchBudget(options.env ?? process.env),
       // Eight windows of history per sourcetype are read for when it was busy.
       maxActivityProfileSearches: 8,
       // A live model sometimes wraps its JSON in prose; the decoder refuses it
@@ -583,9 +618,11 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       ? {}
       : { actionExecutor: options.dependencies.actionExecutor }),
     ...(options.dependencies?.knownBenign === undefined ? {} : { knownBenign: options.dependencies.knownBenign }),
+    ...(options.dependencies?.whitelist === undefined ? {} : { whitelist: options.dependencies.whitelist }),
     ...(options.dependencies?.entityHistory === undefined ? {} : { entityHistory: options.dependencies.entityHistory }),
     ...(options.dependencies?.briefReading === undefined ? {} : { briefReading: options.dependencies.briefReading }),
     ...(options.dependencies?.seeds === undefined ? {} : { seeds: options.dependencies.seeds }),
+    ...(options.dependencies?.lessons === undefined ? {} : { lessons: options.dependencies.lessons }),
   })
 
   options.write(`threat        ${threat.id} (${threat.kind}) — ${threat.title}`)

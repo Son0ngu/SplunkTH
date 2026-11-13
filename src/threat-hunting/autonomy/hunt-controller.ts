@@ -43,6 +43,8 @@
  * status is settled from evidence and availability by `#settleStatus`.
  */
 
+import { isIP } from "node:net"
+
 import { recallLabel, type EntityHistory } from "./entity-history.ts"
 import {
   actionFingerprint,
@@ -82,6 +84,7 @@ import {
   buildHuntSummary,
   measurementsOf,
   searchIds,
+  strongestOfEachKind,
   searchSummary,
   type HuntFinding,
   type HuntSummary,
@@ -143,6 +146,7 @@ import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
 import {
   MIN_POPULATION,
   activityPeaks,
+  addressScope,
   describedFields,
   type DescribedField,
   observationsFrom,
@@ -175,6 +179,10 @@ import { derived } from "../types/provenance.ts"
 import { ThreatInterpreter } from "../planning/threat-interpreter.ts"
 import type { BriefReading } from "../planning/brief-reading.ts"
 import { SEED_FIELD, type HuntSeed } from "../planning/exploit-observables.ts"
+import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry } from "../analysis/whitelist.ts"
+import { buildHuntLedger, type HuntLedger } from "./hunt-ledger.ts"
+import { lessonLine, MAX_LESSONS, type HuntLesson } from "../analysis/hunt-lessons.ts"
+import { addressPair, IsolationChecker, type IsolationHooks, type IsolationResult, type IsolationSearch } from "./isolation-check.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
 import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
@@ -237,12 +245,16 @@ export interface HuntControllerOptions {
   fieldPreflight?: boolean
   /** Where known benign is kept between hunts. A hunt labels what an analyst approved. Optional. */
   knownBenign?: KnownBenignRegistry
+  /** The whitelist rules analysts wrote. A hunt labels the values that belong to one in force. Optional. */
+  whitelist?: WhitelistRegistry
   /** What earlier hunts know about an entity (analyst answers, other hunts that met it), shown as a label. */
   entityHistory?: EntityHistory
   /** The brief as read and approved before the plan: its concepts, dimensions and side replace the table's. */
   briefReading?: BriefReading
   /** Values the hunt starts from (an approved observable set): candidate entities from the first turn. */
   seeds?: readonly HuntSeed[]
+  /** What earlier hunts of the same kind of brief did to reach a confirmed finding: hints, shown to the planner. */
+  lessons?: readonly HuntLesson[]
   /** Overridable so tests pin short windows. */
   defaultLookbackSeconds?: number
   /** §29: how long a planner call may take before it is a timeout. */
@@ -313,6 +325,8 @@ export interface HuntOutcome {
   maxPlannerStateBytes: number
   /** What the hunt did and found, in numbers read from its own records. */
   summary: HuntSummary
+  /** Every entity the hunt measured or aimed a search at; the summary shows only those that stood out most. */
+  ledger?: HuntLedger
   /** §26: the resolved explainability walk. */
   trace: readonly HuntTraceHop[]
 }
@@ -356,7 +370,7 @@ export class HuntController {
    * audit surface like the ledgers: progress reporting reads it; the planner
    * and the analyzer do not.
    */
-  readonly surfaced: { readonly queryId: string; readonly entities: readonly ObservedEntity[] }[] = []
+  readonly surfaced: { readonly queryId: string; readonly entities: readonly ObservedEntity[]; readonly ranked?: readonly ObservedEntity[] }[] = []
   /** What this run's aggregates measured; the analyzer's measured rule reads it. */
   readonly #observations: MeasuredObservation[] = []
   /** The dimensions a whole-population aggregate has measured, outlier or not. */
@@ -401,9 +415,19 @@ export class HuntController {
   /** Sources the hunt has opened by naming or searching them. */
   readonly #openedSources = new Set<string>()
   readonly #knownBenign: KnownBenignRegistry | undefined
+  readonly #whitelistRegistry: WhitelistRegistry | undefined
+  #whitelist = new WhitelistMatcher([])
+  /** A registry of labels that could not be read: the hunt then labelled nothing from it, and says so. */
+  #labelsUnreadable: string[] = []
+  /** What a search found about each `isolated` rule a member of which the hunt met, by rule and source. */
+  readonly #isolation = new Map<string, IsolationResult>()
+  /** Values an `isolated` rule labelled that its check cannot read (a name, not an address), by rule name. */
+  readonly #unverifiedNames = new Map<string, Set<string>>()
+  #isolationSearches = 0
   readonly #entityHistory: EntityHistory | undefined
   readonly #briefReading: BriefReading | undefined
   readonly #seeds: readonly HuntSeed[]
+  readonly #lessons: readonly HuntLesson[]
   /** The recall label of each entity looked up so far; an id looked up with nothing recalled maps to "". */
   readonly #recall = new Map<string, string>()
   /** Entries in force when the hunt began. */
@@ -456,9 +480,11 @@ export class HuntController {
     this.#questionPlan = options.questionPlan ?? false
     this.#fieldPreflight = options.fieldPreflight ?? false
     this.#knownBenign = options.knownBenign
+    this.#whitelistRegistry = options.whitelist
     this.#entityHistory = options.entityHistory
     this.#briefReading = options.briefReading
     this.#seeds = options.seeds ?? []
+    this.#lessons = (options.lessons ?? []).slice(0, MAX_LESSONS)
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
     this.#now = options.now ?? (() => new Date())
@@ -512,7 +538,27 @@ export class HuntController {
     this.#openedSources.clear()
     this.#routine.clear()
     // A registry that cannot be read leaves the hunt with nothing set aside, not without a hunt.
-    this.#knownEntries = this.#knownBenign === undefined ? [] : await this.#knownBenign.entries().catch(() => [])
+    // A label now stops an automatic investigation, so the hunt says when it could read none.
+    this.#labelsUnreadable = []
+    this.#confirmations.clear()
+    this.#isolation.clear()
+    this.#unverifiedNames.clear()
+    this.#isolationSearches = 0
+    this.#knownEntries =
+      this.#knownBenign === undefined
+        ? []
+        : await this.#knownBenign.entries().catch(() => {
+            this.#labelsUnreadable.push("known benign")
+            return []
+          })
+    this.#whitelist = new WhitelistMatcher(
+      this.#whitelistRegistry === undefined
+        ? []
+        : await this.#whitelistRegistry.rules().catch(() => {
+            this.#labelsUnreadable.push("the whitelist rules")
+            return []
+          }),
+    )
     this.#recall.clear()
     this.#briefWords = words(`${input.title} ${input.text}`)
     this.#fieldProfiles.clear()
@@ -721,6 +767,8 @@ export class HuntController {
           this.#markTermination(recordId, termination)
           break
         }
+        recentActions.push(refusedAction(turn, proposed, shape.violations, allowed))
+        trim(recentActions)
         continue
       }
 
@@ -739,7 +787,7 @@ export class HuntController {
             : [],
         ...(this.#questionPlan ? { plan: { questionIds: this.#questions.map((_, index) => `q${index + 1}`) } } : {}),
         ...(shape.action.type === "CONCLUDE_HUNT"
-          ? this.#measuredEntities(namedFindings(shape.action).map((named) => candidateEntities.get(named.entityId)))
+          ? this.#measuredEntities(namedFindings(shape.action).map((named) => candidateEntities.get(named.entityId)), hypotheses, { knowledge, profile, reconciled })
           : {}),
       })
 
@@ -770,6 +818,8 @@ export class HuntController {
           this.#markTermination(recordId, termination)
           break
         }
+        recentActions.push(refusedAction(turn, shape.action, stateCheck.violations, [shape.action.type]))
+        trim(recentActions)
         continue
       }
 
@@ -1045,7 +1095,8 @@ export class HuntController {
       profiles: this.#profiles,
       routine: [...this.#routine.values()],
       recalled: this.#recalledLabels(),
-      open: this.#openQuestions,
+      ...(this.#lessons.length === 0 ? {} : { lessons: this.#lessons }),
+      open: [...this.#openQuestions, ...this.#labelNotes()],
       ...(this.#seeds.length === 0 ? {} : { seeds: { origin: SEED_FIELD, values: this.#seeds.map((seed) => seed.value) } }),
     })
     return {
@@ -1066,6 +1117,16 @@ export class HuntController {
       reconciliationRecordIds: snapshotIds,
       ...(input.detection !== undefined ? { detection: input.detection } : {}),
       maxPlannerStateBytes: input.maxPlannerStateBytes ?? 0,
+      ledger: buildHuntLedger({
+        records: this.queryLedger.all(),
+        surfaced: this.surfaced,
+        observations: this.#observations,
+        labels: new Map([...this.#routine.values()].filter((check) => check.verdict === "known-benign").map((check) => [check.entityId, check.reason])),
+        holdsAddresses: (field) => this.#holdsAddresses(field),
+        unlabelled: [...this.#isolation.values()].flatMap((result) =>
+          result.status === "broken" ? result.broken.map((member) => ({ value: member.value, reason: `whitelist rule "${result.ruleName}" does not hold for it: ${member.events} event(s) in ${result.source} with an address outside the rule` })) : [],
+        ),
+      }),
       summary,
       trace: [
         { from: "Hypothesis", to: "PlannerAction", ids: plannerRecords.map((record) => record.id) },
@@ -1335,6 +1396,36 @@ export class HuntController {
     const fingerprint = actionFingerprint(action)
     const target = context.hypotheses.find((hypothesis) => hypothesis.id === action.hypothesisId)
     if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
+
+    // A WHITELISTED ENTITY IS LISTED, NOT INVESTIGATED. Narrowing a search to it,
+    // or reading its raw events, is the hunt investigating it by itself; an
+    // analyst orders that from the console. Leaving it out of a ranking is fine.
+    // A seed is a value a person told the hunt to follow, so it is followed.
+    if (!system) {
+      const named = (action.candidateEntityIds ?? [])
+        .map((id) => context.candidateEntities.get(id))
+        .filter((entity): entity is CandidateEntity => entity !== undefined)
+      // A routine was approved in one source: its label stops a search of that source, and no other.
+      let source: string | undefined | null = null
+      const searched = (): string | undefined => {
+        if (source === null) {
+          const requested = action.concepts ?? [this.#surfacingConcept(named)].filter((concept) => concept !== undefined)
+          const mapping = selectConcept(target.behavior, this.#mappingResult(target, context.knowledge, context.profile, context.reconciled).mappings, requested)?.selected
+          source = mapping === undefined ? undefined : `${mapping.index}/${mapping.sourcetype ?? ""}`
+        }
+        return source
+      }
+      const labelled = named
+        .filter((entity) => entity.seed === undefined)
+        .map((entity) => ({ entity, label: this.#labelOf(entity, searched) }))
+        .find((entry) => entry.label !== undefined)
+      if (labelled !== undefined) {
+        const detail =
+          `${labelled.label}. A whitelisted entity stays listed and ranked, and the hunt does not investigate it by itself. ` +
+          `Leave it out with "excludeEntityIds" to see who stands out behind it, or investigate the next entity that stands out.`
+        return { summary: action.objective, outcomeLine: detail, execution: execution("refused", detail, []), fingerprint, hypothesisId: target.id }
+      }
+    }
 
     // The planner's first look at a sourcetype is preceded by the system's own
     // look at WHEN that sourcetype was active, when verification did not run.
@@ -1929,10 +2020,13 @@ export class HuntController {
 
       // A value followed into this telemetry and found there is a measured
       // link between the two sources; followed and not found, the link was
-      // looked for and is not there.
+      // looked for and is not there. Values of one origin are alternatives in
+      // the search: followed together, its events are those of any of them,
+      // and which one is there is not known.
       if (followed.length > 0) {
         this.#measuredDimensions.add("linkage")
-        for (const term of reduced.totalEvents > 0 ? followed : []) {
+        const alone = followed.filter((term) => followed.every((other) => other.origin !== term.origin || other.value === term.value))
+        for (const term of reduced.totalEvents > 0 ? alone : []) {
           const known = this.#observations.some(
             (observation) =>
               observation.dimension === "linkage" &&
@@ -1966,7 +2060,7 @@ export class HuntController {
       if (stage === "AGGREGATION") {
         // §19/§34.C: the aggregate's job is to surface CANDIDATES. It records no
         // evidence entry — an aggregate is prevalence, not a finding.
-        this.surfaced.push({ queryId: recordId, entities: reduced.entities })
+        this.surfaced.push({ queryId: recordId, entities: reduced.entities, ...(reduced.ranked === undefined ? {} : { ranked: reduced.ranked }) })
         // The same shape `observationsFrom` reads: one field, ranked among its peers.
         if (intent.groupBy.length === 1 && !(intent.entities ?? []).some((entity) => entity.field === intent.groupBy[0])) {
           const kind = intent.aggregate?.kind
@@ -1992,10 +2086,28 @@ export class HuntController {
             this.#observations[index] = observation
           }
         }
+        // Ranked inside a filter, or with a second field splitting its count, the numbers
+        // describe that population and not the entity among all its peers: they are kept
+        // with the filter they came from, and give way to a ranking over everything.
+        const filter = populationFilter(intent)
+        const scope = filter !== "" ? filter : intent.groupBy.length > 1 ? `a ranking by ${intent.groupBy.join(", ")}` : undefined
         for (const entity of reduced.entities) {
           const id = `${entity.field}:${entity.value}`
-          if (!context.candidateEntities.has(id)) {
+          const known = context.candidateEntities.get(id)
+          // A leading value of a 100-event sample carries that sample's count and no
+          // standing. The ranking that measures the entity among its peers replaces
+          // it, and a stronger whole-population ranking replaces a weaker one.
+          const measured = entity.standing !== undefined
+          const stronger =
+            known !== undefined &&
+            measured &&
+            (known.standing === undefined ||
+              (scope === undefined && (known.within !== undefined || (entity.standing?.ratioToMedian ?? 0) > (known.standing.ratioToMedian ?? 0))))
+          if (known === undefined || stronger) {
+            const { within: _within, ...kept } = known ?? {}
             context.candidateEntities.set(id, {
+              ...kept,
+              ...(scope === undefined || !measured ? {} : { within: scope }),
               id,
               field: entity.field,
               value: entity.value,
@@ -2023,7 +2135,7 @@ export class HuntController {
         }
         // Routine behaviour: what is already known, then the entities that
         // stand out most, checked by the hunt itself.
-        await this.#applyRoutine(mapping, reduced.entities)
+        await this.#applyRoutine(mapping, reduced.entities, candidate.window, context)
         return {
           summary: action.objective,
           outcomeLine: `${reduced.totalEvents} event(s) across ${reduced.entities.length} candidate entit(ies)`,
@@ -2200,6 +2312,9 @@ export class HuntController {
     lastAssessment: HypothesisAssessment | undefined
   }): PlannerHuntState {
     const entries = this.evidenceLedger.forHypothesis(input.hypotheses[0]!.id)
+    const shown = shownEntities(input.candidateEntities)
+    const candidateIds = new Set(input.candidateEntities.map((entity) => entity.id))
+    const shownObservations = observationsShown(this.#observations, (entityId) => candidateIds.has(entityId))
     return {
       huntId: input.huntId,
       objective: `${input.input.kind}: ${input.input.title}`,
@@ -2261,16 +2376,18 @@ export class HuntController {
               lastVerdictReason: input.lastAssessment.reasoning.slice(0, 500),
             }
           : {}),
-        candidateEntities: input.candidateEntities.map((entity) => {
-          const known = this.#routine.get(entity.id)
+        ...(input.candidateEntities.length > shown.length ? { omittedEntities: input.candidateEntities.length - shown.length } : {}),
+        candidateEntities: shown.map((entity) => {
+          const label = this.#labelOf(entity)
           const history = this.#recall.get(entity.id) ?? ""
           return {
             ...entity,
-            ...(known?.verdict === "known-benign" ? { knownBenign: known.reason } : {}),
+            ...(label === undefined ? {} : { knownBenign: label }),
             ...(history === "" ? {} : { history }),
           }
         }),
-        observations: this.#observations.map((observation) => ({
+        ...(shownObservations.length < this.#observations.length ? { omittedObservations: this.#observations.length - shownObservations.length } : {}),
+        observations: shownObservations.map((observation) => ({
           entityId: `${observation.field}:${observation.value}`,
           dimension: observation.dimension,
           ...(observation.linkedTo === undefined
@@ -2293,10 +2410,12 @@ export class HuntController {
         searches: this.#searches(),
         lastReductionWarnings: this.#lastReductionWarnings,
       },
+      ...(this.#lessons.length === 0 ? {} : { lessons: this.#lessons.map(lessonLine) }),
       unresolvedQuestions: [
         ...input.mappingResult.unmappedConcepts.map((concept) => `${concept.concept}: ${concept.reason}`),
         ...this.#openLeads(),
         ...this.#unansweredQuestions(),
+        ...this.#uninvestigatedOutliers(input.hypotheses, (entityId) => input.candidateEntities.some((entity) => entity.id === entityId)),
         ...this.#dominanceHints(input.candidateEntities),
         // A claim about how much or how varied is open until it is measured
         // against the population; the analyzer supports nothing on it before.
@@ -2428,16 +2547,56 @@ export class HuntController {
   }
 
   /**
-   * Labels what an analyst approved as known benign in this source, and what
-   * an analyst revoked. A label only: the entity is still ranked, analysed and
-   * may be named in a finding. Searches nothing.
+   * Labels what an analyst approved: a value that belongs to a whitelist rule,
+   * or a routine approved as known benign in this source; and what an analyst
+   * revoked. The entity is still ranked and listed with its measurements; the
+   * hunt does not investigate it further by itself. Searches nothing.
    */
-  async #applyRoutine(mapping: TelemetryMapping, entities: readonly ObservedEntity[]): Promise<void> {
+  async #applyRoutine(mapping: TelemetryMapping, entities: readonly ObservedEntity[], window: SearchWindow, context: ApplyContext): Promise<void> {
     const source = `${mapping.index}/${mapping.sourcetype ?? ""}`
     const touched: string[] = []
     for (const entity of entities) {
       const id = `${entity.field}:${entity.value}`
       if (this.#routine.has(id)) continue
+      const rule = this.#whitelist.match(entity.value, { holdsAddresses: this.#holdsAddresses(entity.field) })
+      if (rule !== undefined) {
+        // An `isolated` rule says its members talk only to each other: checked once per rule and source, by a search.
+        if (rule.condition === "isolated") {
+          const key = `${rule.id}\u0000${source}`
+          if (!this.#isolation.has(key)) {
+            // Only a check that searches counts against the cap: one that could not be made costs nothing.
+            const searched = [...this.#isolation.values()].filter((result) => result.searches.length > 0).length
+            const result: IsolationResult =
+              searched >= MAX_ISOLATION_CHECKS
+                ? {
+                    ruleId: rule.id, ruleName: rule.name, source, window: { earliest: window.earliest, latest: window.latest }, status: "unverified", broken: [], searches: [],
+                    reason: `a hunt checks at most ${MAX_ISOLATION_CHECKS} rule-and-source pairs by search`,
+                  }
+                : await new IsolationChecker({ provider: this.#splunk, budget: this.#queryBudget, now: this.#now, hooks: this.#isolationHooks(context.hypotheses[0]?.id ?? "") }).check({
+                    rule,
+                    index: mapping.index,
+                    ...(mapping.sourcetype === undefined ? {} : { sourcetype: mapping.sourcetype }),
+                    fields: addressPair(mapping, context.reconciled.profile.fields),
+                    window,
+                  })
+            this.#isolation.set(key, result)
+            // A member found outside loses a label an earlier ranking gave it, in whatever field that was.
+            for (const [known, check] of this.#routine) {
+              if (check.ruleId === rule.id && result.broken.some((member) => member.value === check.value)) this.#routine.delete(known)
+            }
+          }
+          // A member seen talking outside the set no longer carries the label: it is an entity like any other.
+          if (this.#brokenRule(rule.id, entity.value) !== undefined) continue
+          // The check compares addresses: a member that is a name was not read by it.
+          if (isIP(entity.value) === 0) this.#unverifiedNames.set(rule.name, (this.#unverifiedNames.get(rule.name) ?? new Set<string>()).add(entity.value))
+        }
+        this.#routine.set(id, {
+          entityId: id, field: entity.field, value: entity.value, source, verdict: "known-benign", daysChecked: 0, daysPresent: 0,
+          reason: `${entity.value} is ${whitelistLabel(rule)}. It stays listed and ranked, and the hunt does not investigate it further by itself`,
+          ruleId: rule.id,
+        })
+        continue
+      }
       const entry = this.#knownEntries.find((known) => known.source === source && known.field === entity.field && known.value === entity.value)
       // A proposal nobody approved is not applied.
       if (entry === undefined || entry.state === "proposed") continue
@@ -2454,6 +2613,136 @@ export class HuntController {
       })
     }
     if (touched.length > 0) await this.#knownBenign?.touch(touched).catch(() => undefined)
+  }
+
+  /**
+   * The label an analyst's approval put on an entity: a whitelist rule its
+   * value belongs to, or a routine known benign in its source. A rule covers
+   * the value wherever it is seen, unless a check found it outside the rule's
+   * condition; a routine was approved in one source, so with `searched` (the
+   * source a search is about to read) it labels only there.
+   */
+  #labelOf(entity: { readonly id: string; readonly field: string; readonly value: string }, searched?: () => string | undefined): string | undefined {
+    const check = this.#routine.get(entity.id)
+    if (check?.verdict === "known-benign" && check.ruleId === undefined) {
+      const source = searched?.()
+      return source === undefined || source === check.source ? check.reason : undefined
+    }
+    const rule = this.#whitelist.match(entity.value, { holdsAddresses: this.#holdsAddresses(entity.field) })
+    if (rule === undefined || this.#brokenRule(rule.id, entity.value) !== undefined) return undefined
+    return check?.verdict === "known-benign" ? check.reason : `${entity.value} is ${whitelistLabel(rule)}`
+  }
+
+  /**
+   * Whether the estate's profile shows the field holding addresses: an address
+   * or range of a rule labels only there. A lone `-` is how a log writes "none".
+   */
+  #holdsAddresses(field: string): boolean {
+    return this.#currentProfile.fields.some((profile) => profile.name === field && fieldKind(profile.sampleValues.filter((sample) => sample.trim() !== "-")) === "address")
+  }
+
+  /**
+   * An isolation check's searches are the hunt's own: each is authorised like
+   * any other, stops with the hunt, and is on the query ledger as discovery,
+   * so the trace shows what was asked on a rule's behalf.
+   */
+  #isolationHooks(hypothesisId: string): IsolationHooks {
+    const open = new Map<IsolationSearch, { recordId: string; authorization: Extract<ThreatHuntSearchAuthorization, { kind: "allowed" }> }>()
+    return {
+      before: async (search) => {
+        if (this.#signal.aborted) return "the hunt was cancelled"
+        const recordId = `query-isolation-${(this.#isolationSearches += 1)}`
+        const record = {
+          id: recordId,
+          hypothesisId,
+          intentId: search.intent.id,
+          stage: "DISCOVERY" as const,
+          intent: search.intent,
+          generatedSPL: search.generatedSpl,
+          window: search.window,
+          guardDecision: search.decision,
+          ...(search.decision.rewrittenSpl !== undefined ? { executedSPL: search.decision.rewrittenSpl } : {}),
+          timestamp: this.#timestamp(),
+        }
+        const authorization = await this.#authorizeSearch({
+          runId: this.#currentHuntId,
+          stepId: recordId,
+          operation: "aggregate",
+          indexes: search.intent.indexes,
+          ...(search.intent.sourcetypes === undefined ? {} : { sourcetypes: search.intent.sourcetypes }),
+          lookbackSeconds: search.window.widthSeconds,
+          guardedSpl: search.executedSpl,
+          maxResultRows: this.#queryBudget.maxResultRows,
+          remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+          reason: search.intent.purpose,
+        })
+        if (authorization.kind === "denied") {
+          this.queryLedger.append({ ...record, executionStatus: "not-run" })
+          return `not authorised: ${authorization.reason}`
+        }
+        this.queryLedger.append({ ...record, executionStatus: "pending" })
+        open.set(search, { recordId, authorization })
+        return undefined
+      },
+      after: (search, outcome) => {
+        const known = open.get(search)
+        if (known === undefined) return
+        open.delete(search)
+        this.#completeSearch(known.authorization, outcome.ok ? "completed" : "failed")
+        this.queryLedger.complete?.(
+          known.recordId,
+          outcome.ok
+            ? { executionStatus: search.decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok", resultSummary: { totalEvents: outcome.events ?? 0, returnedRows: outcome.rows ?? 0, elapsedMs: outcome.elapsedMs } }
+            : { executionStatus: "error", failure: { category: "provider-error", recoverable: true, message: outcome.reason ?? "the search did not complete" } },
+        )
+      },
+    }
+  }
+
+  /** The check that found a member of an `isolated` rule talking outside the rule's set, when one did. */
+  #brokenRule(ruleId: string, value: string): IsolationResult | undefined {
+    return [...this.#isolation.values()].find((result) => result.ruleId === ruleId && result.status === "broken" && result.broken.some((member) => member.value === value))
+  }
+
+  /** What the labels left open, for the summary: outliers the hunt did not investigate because they are whitelisted, and a registry it could not read. */
+  #labelNotes(): string[] {
+    const notes: string[] = []
+    // Read from the observation itself: a field name or an address may hold a colon, so an id cannot be split back.
+    const labelled = [
+      ...new Set(
+        this.#observations
+          .filter((observation) => observation.dimension !== "linkage" && this.#labelOf({ id: `${observation.field}:${observation.value}`, field: observation.field, value: observation.value }) !== undefined)
+          .map((observation) => `${observation.field}:${observation.value}`),
+      ),
+    ]
+    if (labelled.length > 0) {
+      notes.push(
+        `${labelled.length} entit${labelled.length === 1 ? "y that stands" : "ies that stand"} out ${labelled.length === 1 ? "is" : "are"} whitelisted and ${labelled.length === 1 ? "was" : "were"} not investigated: ` +
+          `${labelled.slice(0, 5).join(", ")}${labelled.length > 5 ? `, and ${labelled.length - 5} more` : ""}. An analyst can order an investigation from the ledger.`,
+      )
+    }
+    for (const registry of this.#labelsUnreadable) notes.push(`${registry} could not be read: this hunt applied no label from it`)
+    for (const result of this.#isolation.values()) {
+      const period = `${result.window.earliest.slice(0, 16)} to ${result.window.latest.slice(0, 16)}`
+      if (result.status === "broken") {
+        notes.push(
+          `whitelist rule "${result.ruleName}" says its members talk only to each other, and in ${result.source} from ${period} ` +
+            `${result.broken.slice(0, 5).map((member) => `${member.value} (${member.events} event(s))`).join(", ")}${result.broken.length > 5 ? `, and ${result.broken.length - 5} more` : ""} ` +
+            `${result.broken.length === 1 ? "was" : "were"} seen with an address outside the rule: ${result.broken.length === 1 ? "it is" : "they are"} treated as not whitelisted` +
+            (result.partial === true ? ". One direction of the check did not complete: the rule's other members are labelled unverified" : ""),
+        )
+      } else if (result.status === "unverified") {
+        notes.push(`whitelist rule "${result.ruleName}" (isolated) was not checked in ${result.source}: ${result.reason ?? "unknown"}. Its label is applied unverified`)
+      }
+    }
+    for (const [rule, names] of this.#unverifiedNames) {
+      const list = [...names]
+      notes.push(
+        `whitelist rule "${rule}" (isolated) labels ${list.slice(0, 5).join(", ")}${list.length > 5 ? `, and ${list.length - 5} more` : ""} by name: ` +
+          `the isolation check compares addresses and did not read ${list.length === 1 ? "it" : "them"}. The label is applied unverified`,
+      )
+    }
+    return notes
   }
 
   #proposedFindings(): readonly HuntFinding[] {
@@ -2586,7 +2875,9 @@ export class HuntController {
   /** For a conclusion that names entities: the searches that measured each, and which had their raw events read. */
   #measuredEntities(
     entities: readonly (CandidateEntity | undefined)[],
-  ): Pick<StateValidationContext, "entityMeasurements" | "entitiesRead"> {
+    hypotheses: readonly HuntingHypothesis[],
+    estate: { readonly knowledge: EnterpriseKnowledge; readonly profile: SplunkEnvironmentProfile; readonly reconciled: ReconciledEnvironment },
+  ): Pick<StateValidationContext, "entityMeasurements" | "entitiesRead" | "misplacedEntities"> {
     const known = entities.filter((entity): entity is CandidateEntity => entity !== undefined)
     if (known.length === 0) return {}
     const kinds = new Map(this.#searches().map((search) => [search.id, search.kind]))
@@ -2597,7 +2888,26 @@ export class HuntController {
       entityMeasurements[entity.id] = measurements.map((measurement) => measurement.searchId)
       if (measurements.some((measurement) => kinds.get(measurement.searchId) === "evidence")) entitiesRead.push(entity.id)
     }
-    return { entityMeasurements, entitiesRead }
+    // The brief may place the actor inside or outside the estate. An address in a source role on the
+    // other side is somebody else's activity: the analyzer does not let it carry the hypothesis, and a
+    // proposal may not name it either. A value that is no address, or a field in no source role, is never judged.
+    const misplacedEntities: Record<string, string> = {}
+    const hypothesis = hypotheses[0]
+    const scope = hypothesis?.behavior.claimedSourceScope
+    if (hypothesis !== undefined && scope !== undefined) {
+      const sourceFields = new Set(
+        this.#mappingResult(hypothesis, estate.knowledge, estate.profile, estate.reconciled).mappings.flatMap((mapping) =>
+          Object.entries(mapping.fieldMapping).filter(([role]) => role.startsWith("source")).map(([, field]) => field),
+        ),
+      )
+      for (const entity of known) {
+        const placed = sourceFields.has(entity.field) ? addressScope(entity.value) : undefined
+        if (placed !== undefined && placed !== scope) {
+          misplacedEntities[entity.id] = `it is an ${placed} address, and the brief describes an ${scope} source`
+        }
+      }
+    }
+    return { entityMeasurements, entitiesRead, ...(Object.keys(misplacedEntities).length === 0 ? {} : { misplacedEntities }) }
   }
 
   /** The telemetry concept of the latest aggregate that surfaced one of these entities. */
@@ -2781,6 +3091,38 @@ export class HuntController {
       }
     }
     return leads
+  }
+
+  /**
+   * Entities that stand out on a dimension the brief claims and that no search
+   * of the hunt was aimed at: a lead for the planner, strongest first. Advice,
+   * not a rule: it never blocks a conclusion. Whitelisted entities are left out,
+   * since the hunt does not investigate those by itself, and so is a row the
+   * planner cannot name: only a candidate entity can be searched for.
+   */
+  #uninvestigatedOutliers(hypotheses: readonly HuntingHypothesis[], isCandidate: (entityId: string) => boolean): string[] {
+    const claimed = new Set(hypotheses.flatMap((hypothesis) => hypothesis.behavior.claimedDimensions ?? []))
+    // A search that did not run was aimed at nothing.
+    const aimedAt = new Set(
+      this.queryLedger
+        .all()
+        .filter((record) => record.stage !== "DISCOVERY" && (record.executionStatus === "ok" || record.executionStatus === "rewritten"))
+        .flatMap((record) => [...(record.intent.entities ?? []).map((entity) => `${entity.field}:${entity.value}`), ...(record.intent.terms ?? []).map((term) => `${term.origin}:${term.value}`)]),
+    )
+    const strongest = new Map<string, number>()
+    for (const observation of this.#observations) {
+      if (!claimed.has(observation.dimension)) continue
+      const id = `${observation.field}:${observation.value}`
+      if (aimedAt.has(id) || !isCandidate(id) || this.#labelOf({ id, field: observation.field, value: observation.value }) !== undefined) continue
+      strongest.set(id, Math.max(strongest.get(id) ?? 0, observation.ratioToMedian))
+    }
+    if (strongest.size === 0) return []
+    const ranked = [...strongest].sort((left, right) => right[1] - left[1])
+    return [
+      `${ranked.length} entit${ranked.length === 1 ? "y stands" : "ies stand"} out on a claimed dimension and no search has been aimed at ${ranked.length === 1 ? "it" : "them"} yet: ` +
+        `${ranked.slice(0, 3).map(([id, ratio]) => `${id} (${ratio} times the median)`).join(", ")}${ranked.length > 3 ? `, and ${ranked.length - 3} more` : ""}. ` +
+        `Describe or read the strongest before concluding.`,
+    ]
   }
 
   /** What the hunt has been pointed at and has not looked at yet, as the planner reads it. */
@@ -3489,6 +3831,8 @@ interface CandidateEntity {
   count: number
   /** §19: the entity's standing in its own field's distribution, when computed. */
   standing?: ObservedEntity["standing"]
+  /** The filter that standing was measured inside; absent when it is among every entity of the field. */
+  within?: string
   /** Its other numbers from a profile aggregate. */
   measures?: Readonly<Record<string, number | string>>
   /** Where a value the hunt started from came from (an approved observable set). */
@@ -3652,6 +3996,56 @@ function noEventProblem(
 const MAX_SHOWN_PROFILES = 3
 const MAX_DESCRIBED_FIELDS = 30
 const MAX_DESCRIBED_ENTITIES = 30
+/** How many `isolated` whitelist rules one hunt checks, each with two searches of its own. */
+const MAX_ISOLATION_CHECKS = 2
+/** How many measured entities, and how many unmeasured ones, a planner turn is shown. Every entity stays nameable. */
+const MAX_SHOWN_MEASURED = 40
+/** Of those, how many are kept for entities measured only inside a filter. */
+const MAX_SHOWN_MEASURED_INSIDE = 15
+const MAX_SHOWN_UNMEASURED = 20
+
+/**
+ * The entities one planner turn is shown: the values the hunt started from,
+ * then the measured ones, strongest ratio first, then leading values no
+ * ranking has measured yet. A long hunt surfaces hundreds; the rest are counted,
+ * stay valid ids, and are in the ledger.
+ */
+/**
+ * The observations a planner turn is shown, in the order they were measured:
+ * every followed value, the strongest rankings among every peer, and the
+ * strongest made inside a filter, each kind with its own bound so a drill-down
+ * does not crowd out the estate's outliers nor they it. A profile ranks
+ * hundreds of groups on several measures; the ones on rows that are no
+ * candidate entity cannot be acted on, and the weakest of the rest add length
+ * without adding a lead. The ledger keeps them all.
+ */
+export function observationsShown<T extends { readonly field: string; readonly value: string; readonly linkedTo?: string; readonly within?: string; readonly ratioToMedian: number }>(
+  all: readonly T[],
+  isCandidate: (entityId: string) => boolean,
+): T[] {
+  const nameable = all.filter((observation) => observation.linkedTo !== undefined || isCandidate(`${observation.field}:${observation.value}`))
+  const strongest = (inside: boolean, most: number): T[] =>
+    nameable
+      .filter((observation) => observation.linkedTo === undefined && (observation.within !== undefined) === inside)
+      .sort((left, right) => right.ratioToMedian - left.ratioToMedian)
+      .slice(0, most)
+  const kept = new Set([...strongest(false, MAX_SHOWN_OBSERVATIONS.amongAll), ...strongest(true, MAX_SHOWN_OBSERVATIONS.insideFilter)])
+  return nameable.filter((observation) => observation.linkedTo !== undefined || kept.has(observation))
+}
+const MAX_SHOWN_OBSERVATIONS = { amongAll: 40, insideFilter: 20 } as const
+
+export function shownEntities<T extends { readonly seed?: string; readonly count: number; readonly within?: string; readonly standing?: { readonly ratioToMedian?: number } }>(all: readonly T[]): T[] {
+  const seeds = all.filter((entity) => entity.seed !== undefined)
+  // Measured among all their peers before measured inside a filter: the second kind is strong only within
+  // what was filtered. Each kind has room of its own, so a drill-down's entities are shown beside the estate's.
+  const measured = strongestOfEachKind(
+    all.filter((entity) => entity.seed === undefined && entity.standing !== undefined).map((entity) => ({ entity, within: entity.within, count: entity.count, ratioToMedian: entity.standing?.ratioToMedian })),
+    MAX_SHOWN_MEASURED,
+    MAX_SHOWN_MEASURED_INSIDE,
+  ).map((entry) => entry.entity)
+  const unmeasured = all.filter((entity) => entity.seed === undefined && entity.standing === undefined)
+  return [...seeds, ...measured, ...unmeasured.slice(0, MAX_SHOWN_UNMEASURED)]
+}
 const MAX_PROFILED_ENTITIES = 25
 /** A value longer than this is shown cut, and is not offered as an entity. */
 const MAX_SHOWN_VALUE = 120
@@ -3725,6 +4119,34 @@ function recent(
   outcome: string,
 ): PlannerHuntState["recentActions"][number] {
   return { turn, type: "CONCLUDE_HUNT", summary, materialProgress: false, outcome }
+}
+
+/** How much of a refused action the planner is shown back. */
+const MAX_REFUSED_ACTION_CHARS = 640
+
+/**
+ * A refused action as the planner reads it on its next turn: what it sent, and
+ * why that did not run. The planner keeps no memory between calls, so a refusal
+ * it is not shown is an action it sends again.
+ */
+function refusedAction(
+  turn: number,
+  action: unknown,
+  violations: readonly Violation[],
+  /** The types the entry may carry: the action's own once its shape is valid, else the turn's allowed ones. */
+  known: readonly HuntActionType[],
+): PlannerHuntState["recentActions"][number] {
+  const record = isRecordValue(action) ? action : {}
+  // The planner's own reason is the longest field and the one it needs least.
+  const sent = JSON.stringify(isRecordValue(action) ? { ...record, reason: undefined } : action) ?? "nothing"
+  return {
+    turn,
+    // An entry needs a type of the closed set; a reply that named none of them is quoted in the summary.
+    type: known.find((type) => type === record["type"]) ?? "CONCLUDE_HUNT",
+    summary: `REFUSED, not executed. You sent: ${sent.length > MAX_REFUSED_ACTION_CHARS ? `${sent.slice(0, MAX_REFUSED_ACTION_CHARS)}… (cut)` : sent}`,
+    materialProgress: false,
+    outcome: `refused: ${violations.map((violation) => violation.message).join(" ")}`,
+  }
 }
 
 function failureDetail(outcome: PlannerOutcome): string {

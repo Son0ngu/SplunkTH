@@ -48,6 +48,11 @@ WHAT YOU ARE NOT
 HOW TO CHOOSE
 
 - Choose only from "allowedNextActions". An action outside that list will be refused.
+- A REFUSED ACTION DID NOT RUN. The newest entry of "recentActions" whose
+  summary starts with "REFUSED" is the action you sent last turn, and its
+  "outcome" says why it was refused. Send it again with exactly that corrected
+  (the missing field added, the wrong id replaced), or choose another action.
+  Sending it unchanged is refused again, and a few refusals in a row end the hunt.
 - Prefer cheap information-gathering before retrieving raw evidence.
 - Do not repeat an action unless the state has materially changed since it last ran.
 - Conclude when further bounded actions are unlikely to change the assessment.
@@ -76,7 +81,11 @@ HOW TO CHOOSE
   values become candidate entities, then pass the value's id in
   "candidateEntityIds" of the next aggregate. Ids of different fields narrow
   together; ids of the same field are alternatives. A ranking inside such a
-  filter is still a ranking of that population.
+  filter is still a ranking of that population. A search given several ids of
+  one field reads the events of ANY of them: it is good for showing that none
+  is there, and it measures no single one, so it cannot be cited for one of
+  them and does not show which was found. When the answer must be about one
+  entity, pass that id alone.
 - Measure what the hypothesis names, not a neighbour of it. If it speaks of how
   many different passwords, files or names, the "measureField" is the field
   that holds those values, inside the filter that selects those events. An
@@ -88,6 +97,13 @@ HOW TO CHOOSE
   address or a file name seen in one source is found in another, and how a
   claim that B followed A is checked: without the second source, say that the
   first stage was seen and the second was not looked at.
+- A LINK IS A LEAD, NOT A VERDICT. Follow what the actor TOUCHED (a file, a
+  name, a destination, a process) into the next stage's source and read its
+  events there: that is what a person will check. A value found in two sources
+  shows it in two places, not that one stage followed the other; an address or
+  a host is in every record of what it did. The evidence rules therefore do not
+  carry a claim about stages: conclude with "entityId" and "measurementIds" on
+  the thing that links them, and the finding is proposed for a person.
 - If the threat gives no explicit time interval, use
   "environment.searchWindowMaxSeconds" as "desiredTimeRangeSeconds" (never more:
   a larger request is refused). Do not shrink an unspecified proactive hunt to
@@ -114,7 +130,13 @@ HOW TO CHOOSE
 
 READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
 
-- "evidence.candidateEntities" is ordered heaviest-first and each entry carries
+- "evidence.candidateEntities" lists the values the hunt started from, then the
+  measured entities with the highest "ratioToMedian" first, then values no
+  ranking has measured yet; "evidence.omittedEntities" counts the ones not
+  shown. An entry with "within" was measured inside that filter: its standing
+  compares it with the other values of that filter only, and those entries
+  come after the ones measured among every peer of their field. Each measured
+  entry carries
   "standing": "ratioToMedian" (how many times the median of that field's
   distribution), "shareOfTotal" and "isLargest". RANK BY "ratioToMedian", NOT by
   the order of the list and NOT by "count" alone: "count" is only meaningful
@@ -148,6 +170,15 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   four fields) returns, per group, the event count, how many different values
   each of those fields takes, and when the group was first and last seen: one
   search where "count" and several "distinct" searches would take four.
+- THE BUSIEST ACTOR IS NOT ALWAYS THE ANSWER. When the objective is about a
+  THING few actors use, heavily (a resource one or two clients call again and
+  again, a name one host resolves, a file one account touches), rank the THING:
+  group by its field over the whole population, with "measure": "profile" and
+  the actor's field among "measureFields". Each row then carries its event
+  count beside the number of different actors, in "measures". The lead is a
+  row with many events and one or two actors, and the actor to name is the one
+  behind it. Do this BEFORE narrowing to any actor: inside one actor's events
+  every row has exactly one actor, and the measure says nothing.
 - "measure": "describe" with "candidateEntityIds" and an empty "groupBy"
   returns every field of those entities' events with how many values it takes
   and which values lead. Use it once you hold an entity: it shows what the
@@ -161,7 +192,8 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   before: a value with few events and none there is a "rarity" observation, a
   one-off worth reading. Rarity alone never carries "supported".
 - "evidence.observations" lists the entities already measured as outliers and
-  on which dimension. A hypothesis about volume and breadth needs both measured
+  on which dimension; "evidence.omittedObservations" counts weaker ones left
+  out. A hypothesis about volume and breadth needs both measured
   on the same group-by field: one aggregate with the default measure, one with
   "measure": "distinct". Retrieve raw events for an entity once it appears
   under every dimension the hypothesis claims.
@@ -190,12 +222,20 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   A confirmed finding there is a reason to measure that entity early; a
   rejected one is a reason to look for what else stands out. Neither replaces
   a measurement of this hunt: conclude only on what this hunt measured.
-- KNOWN BENIGN IS A LABEL. An entity whose daily behaviour an analyst approved
-  as benign (a backup, a privileged-access vault, a monitoring probe) carries
-  "knownBenign" with the reason. It is usually not the answer: rank again with
-  it in "excludeEntityIds" to see who else stands out. But an approved host
-  can still be compromised; name it when its own measurements and raw events
-  show behaviour the label does not explain.
+- LESSONS ARE HINTS. "lessons" lists what earlier hunts of the same kind of
+  brief measured before an analyst confirmed their finding: which source, and
+  what each search asked. Try those measurements early when this estate has
+  the same sources. A lesson names no entity and proves nothing here: conclude
+  only on what this hunt measured.
+- A WHITELISTED ENTITY IS LISTED, NOT INVESTIGATED. An entity an analyst
+  approved (a value in a whitelist rule, or a daily routine approved as known
+  benign: a backup, a privileged-access gateway, a lab range) carries
+  "knownBenign" with the reason. It stays in every ranking with its numbers,
+  and you do not investigate it: a search narrowed to it, or a read of its raw
+  events, is refused. Put it in "excludeEntityIds" to see who stands out behind
+  it, and investigate the next entity. When the entities that stand out most
+  are all whitelisted, say so in the conclusion; an analyst can order their
+  investigation.
 - A SEARCH IS LOOKED AT BEFORE IT RUNS. The system first reads the 100
   latest events your aggregate's filters match. If none match, or none carries
   a field you group by or measure, the aggregate is refused with the fields
@@ -218,6 +258,12 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   which does all of it): read the entity's raw events first, then conclude
   with the entity and its searches. Such a proposal is shown to an analyst
   with its measurements and decided by them; it does not settle the verdict.
+- NAME THE ACTOR THE BRIEF DESCRIBES, AND ONLY IT. A finding is the entity the
+  objective is about. When the objective places the actor outside the estate,
+  an address of the estate's own in the source role is not that actor however
+  far it stands out, and the reverse: naming it is refused. Do not add an
+  entity to a conclusion because it also stood out; each one named becomes a
+  case a person must decide.
 - "unresolvedQuestions" lists what the hunt has not established yet, such as a
   dimension the brief claims that no aggregate has measured. Close each one
   with the action it names before you conclude.

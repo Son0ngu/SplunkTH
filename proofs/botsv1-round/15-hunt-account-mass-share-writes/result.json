@@ -1,0 +1,177 @@
+{
+ "number": 15,
+ "id": "hunt-account-mass-share-writes",
+ "title": "One account writing to an unusual number of files on a file server",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "bob.smith",
+   "192.168.250.100",
+   "we8105desk"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T21-54-04-951Z-hunt-account-mass-share-writes-mwfikuo5-919e0327",
+ "state": "completed",
+ "status": "supported (concluded) — the planner concluded `supported` on Account_Name:Administrator; the planner proposed `supported` on Account_Name:bob.smith from 3 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+ "verdict": {
+  "status": "supported",
+  "termination": "concluded",
+  "detail": "the planner concluded `supported` on Account_Name:Administrator; the planner proposed `supported` on Account_Name:bob.smith from 3 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+  "analyzerReason": "The distinguishing property of the described behaviour was observed on 1 host(s) (Administrator) at the EVIDENCE stage on WinEventLog: population outlier on breadth: breadth (distinct body) 2699.5 times the median across 250 entities within EventCode=\"5145\"; 1 other value(s) of the same field stand out on breadth and were not read here: bob.smith. This conclusion rests on 10 raw event(s) retrieved for inspection, of which 0 matched a named benign pattern — the counts describe the retrieval, not the strength of the finding."
+ },
+ "statistics": {
+  "plannerTurns": 21,
+  "refusedActions": 0,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 11,
+   "samples": 11,
+   "aggregate": 10,
+   "evidence": 2,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 919069,
+  "rawEventsRead": 20,
+  "sources": [
+   "botsv1/WinEventLog",
+   "botsv1/stream:smb"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "Account_Name:bob.smith",
+   "carriedByEvidence": false
+  },
+  {
+   "entityId": "Account_Name:Administrator",
+   "carriedByEvidence": true
+  }
+ ],
+ "suspects": [
+  "Account_Name:bob.smith",
+  "Account_Name:Administrator"
+ ],
+ "entities": [
+  "EventCode:4703",
+  "dest_ip:192.168.250.20",
+  "EventCode:4689",
+  "EventCode:4688",
+  "dest_ip:192.168.250.100",
+  "EventCode:5145",
+  "EventCode:4634",
+  "EventCode:4624",
+  "Account_Name:bob.smith",
+  "Account_Name:Administrator",
+  "Account_Name:ANONYMOUS LOGON",
+  "Account_Name:WE8105DESK$"
+ ],
+ "open": [],
+ "ledger": {
+  "total": 579,
+  "counts": {
+   "investigated": 5,
+   "whitelisted": 0,
+   "outlier": 20,
+   "measured": 554
+  },
+  "next": [
+   "EventCode:4703",
+   "EventCode:4689",
+   "EventCode:4688"
+  ]
+ },
+ "grade": "PASS",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "EventCode:4703",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 153699,
+     "activeHours": 24,
+     "firstHour": "2016-08-24T00:00:00.000Z",
+     "lastHour": "2016-08-24T23:00:00.000Z",
+     "peakHour": "2016-08-24T23:00:00.000Z",
+     "peakEvents": 6542
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:smb",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "EventCode:4689",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 132499,
+     "activeHours": 24,
+     "firstHour": "2016-08-24T00:00:00.000Z",
+     "lastHour": "2016-08-24T23:00:00.000Z",
+     "peakHour": "2016-08-24T17:00:00.000Z",
+     "peakEvents": 6511
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:smb",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "EventCode:4688",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 132344,
+     "activeHours": 24,
+     "firstHour": "2016-08-24T00:00:00.000Z",
+     "lastHour": "2016-08-24T23:00:00.000Z",
+     "peakHour": "2016-08-24T17:00:00.000Z",
+     "peakEvents": 6504
+    },
+    "presence": [
+     {
+      "source": "botsv1/stream:smb",
+      "events": 0
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 741,
+ "pageErrors": []
+}

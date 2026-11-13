@@ -1,0 +1,200 @@
+{
+ "number": 5,
+ "id": "hunt-webshell-repeated-requests",
+ "title": "External client repeatedly calling one newly placed script on a web server",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "23.22.63.114",
+   "agent.php"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T20-01-59-895Z-hunt-webshell-repeated-requests-mwfekpq1-fbab1b06",
+ "state": "completed",
+ "status": "supported (concluded) — the planner concluded `supported` on c_ip:23.22.63.114",
+ "verdict": {
+  "status": "supported",
+  "termination": "concluded",
+  "detail": "the planner concluded `supported` on c_ip:23.22.63.114",
+  "analyzerReason": "The distinguishing property of the described behaviour was observed on 1 host(s) (23.22.63.114) at the EVIDENCE stage on file creation: measured on linkage and volume: linkage: the value is also present in file creation (4568 event(s)), volume 178.75 times the median across 7 entities within not c_ip=\"40.80.148.42\"; 2 other value(s) of the same field stand out on volume and were not read here: 192.168.250.100, 40.80.148.42. This conclusion rests on 10 raw event(s) retrieved for inspection, of which 0 matched a named benign pattern — the counts describe the retrieval, not the strength of the finding."
+ },
+ "statistics": {
+  "plannerTurns": 16,
+  "refusedActions": 0,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 21,
+   "samples": 9,
+   "aggregate": 9,
+   "evidence": 3,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 870011,
+  "rawEventsRead": 12,
+  "sources": [
+   "botsv1/WinEventLog",
+   "botsv1/iis",
+   "botsv1/stream:http",
+   "botsv1/suricata"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "c_ip:23.22.63.114",
+   "carriedByEvidence": true
+  }
+ ],
+ "suspects": [
+  "uri_path:/joomla/index.php/component/search/",
+  "filename:/joomla/index.php/component/search/",
+  "filename:/joomla/administrator/index.php",
+  "filename:/joomla/index.php",
+  "uri_path:/joomla/administrator/index.php",
+  "c_ip:40.80.148.42",
+  "uri_path:/joomla/index.php",
+  "uri_path:/",
+  "filename:/",
+  "uri_path:/joomla/index.php/component/mailto/"
+ ],
+ "entities": [
+  "uri_path:/joomla/index.php/component/search/",
+  "filename:/joomla/index.php/component/search/",
+  "filename:/joomla/administrator/index.php",
+  "filename:/joomla/index.php",
+  "uri_path:/joomla/administrator/index.php",
+  "c_ip:40.80.148.42",
+  "uri_path:/joomla/index.php",
+  "uri_path:/",
+  "filename:/",
+  "src_ip:23.22.63.114",
+  "src_ip:192.168.250.70",
+  "src_ip:8.8.8.8"
+ ],
+ "open": [
+  "53 entities stand out on a claimed dimension and no search has been aimed at them yet: uri_path:/joomla/index.php/component/search/ (13415 times the median), filename:/joomla/index.php/component/search/ (10991 times the median), filename:/joomla/administrator/index.php (1697 times the median), and 50 more. Describe or read the strongest before concluding.",
+  "filename:/joomla/index.php/component/search/ holds 59% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"filename:/joomla/index.php/component/search/\"] before settling on an entity",
+  "src_ip:23.22.63.114 holds 72% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"src_ip:23.22.63.114\"] before settling on an entity"
+ ],
+ "ledger": {
+  "total": 932,
+  "counts": {
+   "investigated": 3,
+   "whitelisted": 0,
+   "outlier": 55,
+   "measured": 874
+  },
+  "next": [
+   "uri_path:/joomla/index.php/component/search/",
+   "filename:/joomla/index.php/component/search/",
+   "filename:/joomla/administrator/index.php"
+  ]
+ },
+ "grade": "PASS",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "uri_path:/joomla/index.php/component/search/",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 13415,
+     "activeHours": 2,
+     "firstHour": "2016-08-10T21:00:00.000Z",
+     "lastHour": "2016-08-10T22:00:00.000Z",
+     "peakHour": "2016-08-10T22:00:00.000Z",
+     "peakEvents": 8032
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 16919
+     },
+     {
+      "source": "botsv1/suricata",
+      "events": 0
+     },
+     {
+      "source": "botsv1/WinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "filename:/joomla/index.php/component/search/",
+    "searches": [
+     "describe:ok",
+     "activity:failed",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 16919
+     },
+     {
+      "source": "botsv1/stream:http",
+      "events": 16925
+     },
+     {
+      "source": "botsv1/WinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "filename:/joomla/administrator/index.php",
+    "searches": [
+     "describe:ok",
+     "activity:failed",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 1319
+     },
+     {
+      "source": "botsv1/stream:http",
+      "events": 1320
+     },
+     {
+      "source": "botsv1/WinEventLog",
+      "events": 0
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 554,
+ "pageErrors": []
+}

@@ -1,0 +1,150 @@
+{
+ "number": 7,
+ "id": "hunt-dynamic-dns-domain",
+ "title": "Domain under a dynamic DNS provider resolved inside the network",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "jumpingcrab.com",
+   "23.22.63.114",
+   "192.168.250.20",
+   "192.168.250.70"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T20-24-14-394Z-hunt-dynamic-dns-domain-mwffdb9v-17ed0cf3",
+ "state": "completed",
+ "status": "inconclusive (planner-error) — planner failed 4 times consecutively (provider-error: provider-error: the planner provider failed: NETWORK (fetch failed))",
+ "verdict": {
+  "status": "inconclusive",
+  "termination": "planner-error",
+  "detail": "planner failed 4 times consecutively (provider-error: provider-error: the planner provider failed: NETWORK (fetch failed))",
+  "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that. The hypothesis claims linkage; measured for the inspected entities: none; still to measure: linkage."
+ },
+ "statistics": {
+  "plannerTurns": 11,
+  "refusedActions": 0,
+  "plannerFailures": 4,
+  "searches": {
+   "timeProfile": 5,
+   "samples": 3,
+   "aggregate": 4,
+   "evidence": 1,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 730559,
+  "rawEventsRead": 10,
+  "sources": [
+   "botsv1/stream:dns"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [],
+ "suspects": [],
+ "entities": [
+  "query{}:demo-01",
+  "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+  "query{}:EJFDEBFEEBFACACACACACACACACACAAA",
+  "query{}:wpad",
+  "query{}:isatap",
+  "query{}:FHFAEBEECACACACACACACACACACACAAA",
+  "query{}:array405-prod.do.dsp.mp.microsoft.com",
+  "query{}:v10.vortex-win.data.microsoft.com",
+  "query{}:rev2.globalrootservers.net",
+  "query{}:_ldap._tcp.pdc._msdcs.waynecorpinc.local",
+  "query{}:FHEFDJDADEDBFDFCFGCACACACACACACA",
+  "query{}:FHEFDJDADEDBFDFCFGCACACACACACAAA"
+ ],
+ "open": [
+  "question q3 has no search yet: Whether the dynamic DNS name or address seen in DNS is subsequently contacted in network connection records, linking the resolution stage to the connection stage.",
+  "hypothesis-behavior-hunt-dynamic-dns-domain-mwffdb9v: the brief claims one stage is linked to another, and no value has been followed from one telemetry source into another yet (pass an entity id to a search whose \"concepts\" names a different source)"
+ ],
+ "ledger": {
+  "total": 736,
+  "counts": {
+   "investigated": 3,
+   "whitelisted": 0,
+   "outlier": 127,
+   "measured": 606
+  },
+  "next": [
+   "query{}:demo-01",
+   "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+   "query{}:EJFDEBFEEBFACACACACACACACACACAAA"
+  ]
+ },
+ "grade": "UNKNOWN (did not finish)",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": false,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "query{}:demo-01",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 83203,
+     "activeHours": 163,
+     "firstHour": "2016-08-22T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-24T17:00:00.000Z",
+     "peakEvents": 620
+    },
+    "presence": []
+   },
+   {
+    "entityId": "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 14230,
+     "activeHours": 162,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-22T19:00:00.000Z",
+     "peakEvents": 111
+    },
+    "presence": []
+   },
+   {
+    "entityId": "query{}:EJFDEBFEEBFACACACACACACACACACAAA",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 12471,
+     "activeHours": 163,
+     "firstHour": "2016-08-22T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-24T17:00:00.000Z",
+     "peakEvents": 119
+    },
+    "presence": []
+   }
+  ]
+ },
+ "elapsedSeconds": 555,
+ "pageErrors": []
+}

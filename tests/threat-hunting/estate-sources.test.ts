@@ -138,20 +138,20 @@ describe("the estate's own sources", () => {
   it("searches a source no concept names, grouped by one of its fields", async () => {
     const { splunk, planner, outcome } = hunt([VERIFY, aggregate({ concepts: [PROC], groupBy: ["image"] }), INCONCLUSIVE], [BY_IMAGE])
     await outcome
-    assert.match(splunk.seen[0] ?? "", /^search index=web sourcetype=proc:start earliest=\d+ latest=\d+ \| stats count by image \| sort - count$/)
+    assert.match(splunk.seen[0] ?? "", /^search index=web sourcetype=proc:start earliest=\d+ latest=\d+ \| stats count by image \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
     assert.ok(planner.states[2]?.evidence.candidateEntities.some((entity) => entity.id === "image:tool.exe"))
   })
 
   it("a role keeps its field where the sourcetype has a field of the role's name", async () => {
     const { splunk, outcome } = hunt([VERIFY, aggregate({ groupBy: ["source"] }), INCONCLUSIVE], [])
     await outcome
-    assert.match(splunk.seen[0] ?? "", /\| stats count by src_ip \| sort - count$/)
+    assert.match(splunk.seen[0] ?? "", /\| stats count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
   })
 
   it("measures the different values of a field no role names", async () => {
     const { splunk, outcome } = hunt([VERIFY, aggregate({ measure: "distinct", measureField: "form_data" }), INCONCLUSIVE], [])
     await outcome
-    assert.match(splunk.seen[0] ?? "", /\| stats dc\(form_data\) as count by src_ip \| sort - count$/)
+    assert.match(splunk.seen[0] ?? "", /\| stats dc\(form_data\) as count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
   })
 })
 
@@ -301,10 +301,12 @@ describe("a claim that one stage is linked to another", () => {
     return { planner, controller, outcome: controller.run(CHAIN_THREAT) }
   }
 
-  it("is carried by a value found in both sources, once its events there were read", async () => {
-    const { planner, controller, outcome } = chain([verify, byPath, follow, supported], [BY_PATH, started])
+  it("is recorded and may be proposed, and is not carried: a value in two sources shows no order of events", async () => {
+    // The file's path is requested over HTTP and its value is found in process starts, whose events are read.
+    // That is the strongest link this hunt can make, and it still does not say which came first, or on which host.
+    const proposed: HuntAction = { type: "CONCLUDE_HUNT", hypothesisId: CH, conclusion: "supported", reason: "the file is in both sources", entityId: TOOL, measurementIds: ["s1", "s2"] }
+    const { planner, controller, outcome } = chain([verify, byPath, follow, supported, proposed], [BY_PATH, started])
     const result = await outcome
-    assert.equal(result.finalStatus, "supported")
     assert.ok(planner.states[1]?.unresolvedQuestions.some((question) => question.includes("no value has been followed")))
     assert.ok(!planner.states.at(-1)?.unresolvedQuestions.some((question) => question.includes("no value has been followed")))
     // The path ranking also measured /login as the busiest path; that is another fact about another entity.
@@ -312,8 +314,16 @@ describe("a claim that one stage is linked to another", () => {
       { entityId: TOOL, dimension: "linkage", linkedTo: PROC, events: 1 },
     ])
     const entry = controller.evidenceLedger.all()[0]
-    assert.equal(entry?.confidence, 0.6)
-    assert.match(entry?.finding ?? "", /measured on linkage: linkage: the value is also present in proc:start \(1 event\(s\)\)/)
+    assert.equal(entry?.stance, "neutral")
+    assert.match(
+      planner.states.at(-1)?.evidence.lastVerdictReason ?? "",
+      /\/uploads\/tool\.exe is also in proc:start \(1 event\(s\)\)\. A value found in two sources does not show that one stage followed the other, or on which host: this hunt cannot measure that order, so the evidence rules do not carry the claim\. Propose the finding/,
+    )
+    // A bare `supported` is refused; the same conclusion naming the entity and its searches is a proposal a person decides.
+    const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
+    assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
+    assert.equal(result.finalStatus, "inconclusive")
+    assert.deepEqual(result.summary.findings?.map((finding) => [finding.entityId, finding.conclusion, finding.carriedByEvidence]), [[TOOL, "supported", false]])
   })
 
   it("is not carried when the value was followed and is not there", async () => {
@@ -323,6 +333,23 @@ describe("a claim that one stage is linked to another", () => {
     assert.deepEqual(planner.states.at(-1)?.evidence.observations.filter((observation) => observation.dimension === "linkage"), [])
     const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
     assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
+  })
+
+  it("does not say which of two values followed in one search was found: they are alternatives", async () => {
+    // Followed together, the search asks for an event with either path. One event came back, so one of the two is
+    // in process starts and the search cannot say which: neither is recorded as linked, and neither may cite it.
+    const both: HuntAction = { ...follow, candidateEntityIds: [TOOL, "uri_path:/login"] }
+    const either: ScriptedReply = { match: /sourcetype=proc:start \("[^"]+" OR "[^"]+"\).*\| head/, events: started.events ?? [] }
+    const proposed: HuntAction = { type: "CONCLUDE_HUNT", hypothesisId: CH, conclusion: "supported", reason: "the file is in both sources", entityId: TOOL, measurementIds: ["s1", "s2"] }
+    const { planner, controller, outcome } = chain([verify, byPath, both, proposed, inconclusive], [BY_PATH, either])
+    const result = await outcome
+    const read = controller.queryLedger.all().find((record) => record.stage === "EVIDENCE")
+    assert.equal(read?.resultSummary?.totalEvents, 1)
+    assert.deepEqual(planner.states.at(-1)?.evidence.observations.filter((observation) => observation.dimension === "linkage"), [])
+    const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
+    assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
+    assert.match(planner.states.at(-1)?.recentActions.at(-1)?.outcome ?? "", /s2 did not measure `uri_path:\/uploads\/tool\.exe`/)
+    assert.deepEqual(result.summary.findings ?? [], [])
   })
 })
 

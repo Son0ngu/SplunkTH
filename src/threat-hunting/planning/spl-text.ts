@@ -30,9 +30,13 @@
 /**
  * Split SPL into whitespace-separated terms, treating a quoted run as ONE term.
  *
- * Both quote characters are honoured, and they do not nest: SPL has no escaping
- * convention inside a quoted value that this needs to model, and inventing one
- * would be inventing syntax rather than reading it.
+ * Both quote characters are honoured, and they do not nest. Inside a quoted
+ * run a backslash takes the next character with it, as Splunk reads it and as
+ * the one builder writes it (`escapeSplValue`): `"a\"b"` is one value holding
+ * a quote, and `"a\\"` one ending in a backslash. Reading the escaped quote
+ * as the end of the value split a value that holds a quote in two and swallowed
+ * the rest of the search, time bound included, into a run that never closed:
+ * every search naming such a value was refused.
  *
  * An unterminated quote consumes the rest of the string as one term. That is the
  * fail-closed reading — the alternative, treating the opening quote as literal,
@@ -43,10 +47,13 @@ export function termsOutsideQuotes(text: string): readonly string[] {
   const terms: string[] = []
   let current = ""
   let quote: string | undefined
+  let escaped = false
   for (const character of text) {
     if (quote !== undefined) {
       current += character
-      if (character === quote) quote = undefined
+      if (escaped) escaped = false
+      else if (character === "\\") escaped = true
+      else if (character === quote) quote = undefined
       continue
     }
     if (character === '"' || character === "'") {
@@ -84,9 +91,12 @@ export function hasSubsearch(spl: string): boolean {
     // A term is a subsearch if it carries a bracket OUTSIDE any quoted run
     // within it, which is the same question one level down.
     let quote: string | undefined
+    let escaped = false
     for (const character of term) {
       if (quote !== undefined) {
-        if (character === quote) quote = undefined
+        if (escaped) escaped = false
+        else if (character === "\\") escaped = true
+        else if (character === quote) quote = undefined
         continue
       }
       if (character === '"' || character === "'") {

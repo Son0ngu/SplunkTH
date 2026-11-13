@@ -544,17 +544,41 @@ export class EvidenceAnalyzer {
     ) {
       return { indicators: [], identities: [], missing: "" }
     }
+    // A claim that one stage followed another cannot be measured yet. A value found in two sources shows the
+    // value in two places: an address or a host is in every record of what it did, and a file name in two
+    // sources says nothing of which came first, or on which host. Three hunts of one round were carried that
+    // way onto the busiest address and onto servers nobody asked about. So the link is said as what it is,
+    // the evidence rules do not carry the claim, and the planner may propose the finding for a person.
+    if (claimed.includes("linkage")) {
+      const linked = entities.flatMap((entity) =>
+        input.observations!
+          .filter((observation) => observation.dimension === "linkage" && observation.field === entity.field && observation.value === entity.value)
+          .map((link) => `${entity.value} is also in ${link.linkedTo} (${link.measure} event(s))`),
+      )
+      return {
+        indicators: [],
+        identities: [],
+        missing:
+          linked.length === 0
+            ? " The hypothesis claims that one stage followed another, and no value of these events has been found in the next stage's source."
+            : ` ${[...new Set(linked)].join("; ")}. A value found in two sources does not show that one stage followed the other, or on which host: ` +
+              `this hunt cannot measure that order, so the evidence rules do not carry the claim. ` +
+              `Propose the finding with the entity and the searches that measured it; a person decides.`,
+      }
+    }
     const indicators: string[] = []
     const identities: string[] = []
     const seen = new Set<string>()
     // The brief may place the acting source inside or outside the estate. An
     // address in the source role on the other side is somebody else's activity.
     const scope = input.hypothesis.behavior.claimedSourceScope
-    const sourceFields = Object.entries(
-      input.mapping.mappings.find((entry) => entry.concept === input.intent.concept)?.fieldMapping ?? {},
+    // The fields that hold the acting source, in whichever telemetry showed the entity: read in a later
+    // stage's source, an entity is still the actor it was in the first.
+    const sourceFields = input.mapping.mappings.flatMap((entry) =>
+      Object.entries(entry.fieldMapping)
+        .filter(([role]) => role.startsWith("source"))
+        .map(([, field]) => field),
     )
-      .filter(([role]) => role.startsWith("source"))
-      .map(([, field]) => field)
     const misplaced: string[] = []
     for (const entity of entities) {
       const own = input.observations.filter(
@@ -571,23 +595,19 @@ export class EvidenceAnalyzer {
         const best = own
           .filter((observation) => observation.dimension === dimension)
           .sort((left, right) => right.ratioToMedian - left.ratioToMedian)[0]
-        if (dimension === "linkage") {
-          const links = own.filter((observation) => observation.dimension === "linkage")
-          return `linkage: the value is also present in ${links.map((link) => `${link.linkedTo} (${link.measure} event(s))`).join(", ")}`
-        }
         const of = best?.measuredField === undefined ? "" : ` (${dimension === "length" ? "longest" : "distinct"} ${best.measuredField})`
         const within = best?.within === undefined ? "" : ` within ${best.within}`
         return `${dimension}${of} ${best?.ratioToMedian} times the median across ${best?.population} entities${within}`
       })
-      indicators.push(`${claimed.includes("linkage") ? "measured" : "population outlier"} on ${claimed.join(" and ")}: ${clauses.join(", ")}`)
+      indicators.push(`population outlier on ${claimed.join(" and ")}: ${clauses.join(", ")}`)
       identities.push(entity.value)
     }
     if (indicators.length > 0) {
       // The same measures may single out more than one entity. They are named,
       // so a reader does not take the one that was read for the only one.
-      const ranked = claimed.filter((dimension) => dimension !== "linkage")
+      const ranked = claimed
       const peers = new Set<string>()
-      for (const entity of ranked.length === 0 ? [] : entities) {
+      for (const entity of entities) {
         for (const other of input.observations) {
           if (other.field !== entity.field || identities.includes(other.value)) continue
           const all = ranked.every((dimension) =>
