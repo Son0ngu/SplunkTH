@@ -48,6 +48,11 @@ WHAT YOU ARE NOT
 HOW TO CHOOSE
 
 - Choose only from "allowedNextActions". An action outside that list will be refused.
+- A REFUSED ACTION DID NOT RUN. The newest entry of "recentActions" whose
+  summary starts with "REFUSED" is the action you sent last turn, and its
+  "outcome" says why it was refused. Send it again with exactly that corrected
+  (the missing field added, the wrong id replaced), or choose another action.
+  Sending it unchanged is refused again, and a few refusals in a row end the hunt.
 - Prefer cheap information-gathering before retrieving raw evidence.
 - Do not repeat an action unless the state has materially changed since it last ran.
 - Conclude when further bounded actions are unlikely to change the assessment.

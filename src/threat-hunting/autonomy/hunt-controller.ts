@@ -757,6 +757,8 @@ export class HuntController {
           this.#markTermination(recordId, termination)
           break
         }
+        recentActions.push(refusedAction(turn, proposed, shape.violations, allowed))
+        trim(recentActions)
         continue
       }
 
@@ -806,6 +808,8 @@ export class HuntController {
           this.#markTermination(recordId, termination)
           break
         }
+        recentActions.push(refusedAction(turn, shape.action, stateCheck.violations, [shape.action.type]))
+        trim(recentActions)
         continue
       }
 
@@ -3924,6 +3928,34 @@ function recent(
   outcome: string,
 ): PlannerHuntState["recentActions"][number] {
   return { turn, type: "CONCLUDE_HUNT", summary, materialProgress: false, outcome }
+}
+
+/** How much of a refused action the planner is shown back. */
+const MAX_REFUSED_ACTION_CHARS = 640
+
+/**
+ * A refused action as the planner reads it on its next turn: what it sent, and
+ * why that did not run. The planner keeps no memory between calls, so a refusal
+ * it is not shown is an action it sends again.
+ */
+function refusedAction(
+  turn: number,
+  action: unknown,
+  violations: readonly Violation[],
+  /** The types the entry may carry: the action's own once its shape is valid, else the turn's allowed ones. */
+  known: readonly HuntActionType[],
+): PlannerHuntState["recentActions"][number] {
+  const record = isRecordValue(action) ? action : {}
+  // The planner's own reason is the longest field and the one it needs least.
+  const sent = JSON.stringify(isRecordValue(action) ? { ...record, reason: undefined } : action) ?? "nothing"
+  return {
+    turn,
+    // An entry needs a type of the closed set; a reply that named none of them is quoted in the summary.
+    type: known.find((type) => type === record["type"]) ?? "CONCLUDE_HUNT",
+    summary: `REFUSED, not executed. You sent: ${sent.length > MAX_REFUSED_ACTION_CHARS ? `${sent.slice(0, MAX_REFUSED_ACTION_CHARS)}… (cut)` : sent}`,
+    materialProgress: false,
+    outcome: `refused: ${violations.map((violation) => violation.message).join(" ")}`,
+  }
 }
 
 function failureDetail(outcome: PlannerOutcome): string {
