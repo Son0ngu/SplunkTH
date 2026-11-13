@@ -79,11 +79,11 @@ describe("a measurement made inside a filter", () => {
     const planner = new RecordingPlanner(new FakeHuntPlanner(script))
     const controller = new HuntController({ knowledge: webKnowledge(), splunk: new ScriptedSplunkProvider(webEstate(), [INSIDE, EVERY_PATH, RANKING]), planner, queryBudget: DEFAULT_HUNT_BUDGET, now: WEB_NOW })
     const outcome = await controller.run(WEB_SCAN_THREAT)
-    return { ledger: outcome.ledger!, shown: planner.states.at(-1)!.evidence.candidateEntities }
+    return { ledger: outcome.ledger!, shown: planner.states.at(-1)!.evidence.candidateEntities, summarised: outcome.summary.traced.entities }
   }
 
   it("is kept with its filter, and ranks behind what was measured among every peer", async () => {
-    const { ledger, shown } = await run([SCRIPT[0]!, SCRIPT[1]!, narrowed, SCRIPT[3]!])
+    const { ledger, shown, summarised } = await run([SCRIPT[0]!, SCRIPT[1]!, narrowed, SCRIPT[3]!])
     const admin = ledger.entries.find((entry) => entry.entityId === "uri_path:/admin")
     // 5,000 against the median of the seven paths of that one source: 20.
     assert.equal(admin?.ratioToMedian, 250)
@@ -96,10 +96,15 @@ describe("a measurement made inside a filter", () => {
     const candidate = shown.find((entity) => entity.id === "uri_path:/admin")
     assert.equal(candidate?.within, `src_ip="${LOUD}"`)
     assert.ok(shown.findIndex((entity) => entity.id === "uri_path:/admin") > shown.findIndex((entity) => entity.id === "src_ip:198.51.100.11"))
+    // The summary's own list says the same: the loudest source leads it, and the path carries its filter.
+    assert.equal(summarised[0]?.entityId, `src_ip:${LOUD}`)
+    assert.equal(summarised.find((entity) => entity.entityId === "uri_path:/admin")?.within, `src_ip="${LOUD}"`)
   })
 
   it("gives way to a ranking over everything, whatever the two ratios", async () => {
-    const { ledger, shown } = await run([SCRIPT[0]!, SCRIPT[1]!, narrowed, everyPath, SCRIPT[3]!])
+    const { ledger, shown, summarised } = await run([SCRIPT[0]!, SCRIPT[1]!, narrowed, everyPath, SCRIPT[3]!])
+    // Among every path it is ordinary, so the summary's short list no longer carries it as the filter's outlier.
+    assert.equal(summarised.some((entity) => entity.entityId === "uri_path:/admin" && entity.within !== undefined), false)
     const admin = ledger.entries.find((entry) => entry.entityId === "uri_path:/admin")
     // 5,100 against the median of the seven busiest paths of the estate: 2,200.
     assert.equal(admin?.ratioToMedian, 2.32)

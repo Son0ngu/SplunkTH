@@ -84,6 +84,7 @@ import {
   buildHuntSummary,
   measurementsOf,
   searchIds,
+  strongestOfEachKind,
   searchSummary,
   type HuntFinding,
   type HuntSummary,
@@ -3974,6 +3975,8 @@ const MAX_DESCRIBED_ENTITIES = 30
 const MAX_ISOLATION_CHECKS = 2
 /** How many measured entities, and how many unmeasured ones, a planner turn is shown. Every entity stays nameable. */
 const MAX_SHOWN_MEASURED = 40
+/** Of those, how many are kept for entities measured only inside a filter. */
+const MAX_SHOWN_MEASURED_INSIDE = 15
 const MAX_SHOWN_UNMEASURED = 20
 
 /**
@@ -4008,17 +4011,15 @@ const MAX_SHOWN_OBSERVATIONS = { amongAll: 40, insideFilter: 20 } as const
 
 export function shownEntities<T extends { readonly seed?: string; readonly count: number; readonly within?: string; readonly standing?: { readonly ratioToMedian?: number } }>(all: readonly T[]): T[] {
   const seeds = all.filter((entity) => entity.seed !== undefined)
-  // Measured among all their peers before measured inside a filter: the second kind is strong only within what was filtered.
-  const measured = all
-    .filter((entity) => entity.seed === undefined && entity.standing !== undefined)
-    .sort(
-      (left, right) =>
-        Number(left.within !== undefined) - Number(right.within !== undefined) ||
-        (right.standing?.ratioToMedian ?? -1) - (left.standing?.ratioToMedian ?? -1) ||
-        right.count - left.count,
-    )
+  // Measured among all their peers before measured inside a filter: the second kind is strong only within
+  // what was filtered. Each kind has room of its own, so a drill-down's entities are shown beside the estate's.
+  const measured = strongestOfEachKind(
+    all.filter((entity) => entity.seed === undefined && entity.standing !== undefined).map((entity) => ({ entity, within: entity.within, count: entity.count, ratioToMedian: entity.standing?.ratioToMedian })),
+    MAX_SHOWN_MEASURED,
+    MAX_SHOWN_MEASURED_INSIDE,
+  ).map((entry) => entry.entity)
   const unmeasured = all.filter((entity) => entity.seed === undefined && entity.standing === undefined)
-  return [...seeds, ...measured.slice(0, MAX_SHOWN_MEASURED), ...unmeasured.slice(0, MAX_SHOWN_UNMEASURED)]
+  return [...seeds, ...measured, ...unmeasured.slice(0, MAX_SHOWN_UNMEASURED)]
 }
 const MAX_PROFILED_ENTITIES = 25
 /** A value longer than this is shown cut, and is not offered as an entity. */

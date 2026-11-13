@@ -149,6 +149,8 @@ export interface HuntSummary {
       count: number
       ratioToMedian?: number
       shareOfTotal?: number
+      /** The filter those numbers were measured inside; absent when among every entity of the field. */
+      within?: string
       source?: string
       window?: { earliest: string; latest: string }
       /** What earlier hunts knew about it, when anything. */
@@ -164,6 +166,8 @@ export interface HuntSummary {
 }
 
 const MAX_SUMMARY_ENTITIES = 12
+/** Of those, how many are kept for entities measured only inside a filter. */
+const MAX_SUMMARY_ENTITIES_INSIDE = 4
 /** A trace shows the strongest measurements; the data carries every one. */
 const MAX_SUMMARY_LINES = 8
 
@@ -175,6 +179,22 @@ export function searchIds(records: readonly QueryRecord[]): ReadonlyMap<string, 
     ids.set(record.id, `s${ids.size + 1}`)
   }
   return ids
+}
+
+/**
+ * The strongest of a list of entities measured two ways: among every peer of
+ * their field, and inside a filter. Those measured among every peer come
+ * first. Each kind keeps room for itself, so an estate's outliers and a
+ * drill-down's do not crowd each other out of a short list; a kind with fewer
+ * entries leaves its room to the other.
+ */
+export function strongestOfEachKind<T extends { readonly within?: string; readonly count: number; readonly ratioToMedian?: number }>(all: readonly T[], most: number, insideMost: number): T[] {
+  const strongest = (inside: boolean): T[] =>
+    all.filter((entry) => (entry.within !== undefined) === inside).sort((left, right) => (right.ratioToMedian ?? -1) - (left.ratioToMedian ?? -1) || right.count - left.count)
+  const whole = strongest(false)
+  const inside = strongest(true)
+  const insideShare = Math.min(inside.length, Math.max(insideMost, most - whole.length))
+  return [...whole.slice(0, most - insideShare), ...inside.slice(0, insideShare)]
 }
 
 /** What a search asked, in words built from its intent. */
@@ -307,19 +327,27 @@ export function buildHuntSummary(input: {
   const planned = input.records.filter((record) => ids.has(record.id))
   const instants = input.records.filter(ran).flatMap((record) => [record.window.earliest, record.window.latest]).sort()
 
-  // One line per entity: the strongest standing any aggregate gave it.
+  // One line per entity: the strongest standing an aggregate gave it. A ranking of one field over
+  // everything measures it among all its peers and wins over one made inside a filter, whose
+  // numbers describe that filter; the filter is kept beside them.
   const best = new Map<string, HuntSummary["traced"]["entities"][number]>()
   for (const entry of input.surfaced) {
     const record = input.records.find((candidate) => candidate.id === entry.queryId)
+    const filter = record === undefined ? "" : populationFilter(record.intent)
+    const within = filter !== "" ? filter : (record?.intent.groupBy.length ?? 1) > 1 ? `a ranking by ${record!.intent.groupBy.join(", ")}` : undefined
     for (const entity of entry.entities) {
       const entityId = `${entity.field}:${entity.value}`
       const ratio = entity.standing?.ratioToMedian
       const known = best.get(entityId)
-      if (known !== undefined && (known.ratioToMedian ?? 0) >= (ratio ?? 0)) continue
+      if (known !== undefined) {
+        const weaker = (known.ratioToMedian ?? 0) >= (ratio ?? 0)
+        if (within !== undefined ? known.within === undefined || weaker : known.within === undefined && weaker) continue
+      }
       best.set(entityId, {
         entityId,
         count: entity.count,
         ...(ratio === undefined ? {} : { ratioToMedian: ratio }),
+        ...(within === undefined ? {} : { within }),
         ...(entity.standing === undefined ? {} : { shareOfTotal: entity.standing.shareOfTotal }),
         ...(record === undefined
           ? {}
@@ -375,13 +403,10 @@ export function buildHuntSummary(input: {
         ...(observation.measuredField === undefined ? {} : { measuredField: observation.measuredField }),
         ...(observation.within === undefined ? {} : { within: observation.within }),
       })),
-      entities: [...best.values()]
-        .map((entry) => {
-          const history = input.recalled?.get(entry.entityId)
-          return history === undefined ? entry : { ...entry, history }
-        })
-        .sort((left, right) => (right.ratioToMedian ?? 0) - (left.ratioToMedian ?? 0) || right.count - left.count)
-        .slice(0, MAX_SUMMARY_ENTITIES),
+      entities: strongestOfEachKind([...best.values()], MAX_SUMMARY_ENTITIES, MAX_SUMMARY_ENTITIES_INSIDE).map((entry) => {
+        const history = input.recalled?.get(entry.entityId)
+        return history === undefined ? entry : { ...entry, history }
+      }),
       evidence: input.evidence.map((entry) => ({
         id: entry.id,
         stance: entry.stance,

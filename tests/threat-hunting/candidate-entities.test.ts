@@ -9,6 +9,7 @@ import { describe, it } from "node:test"
 
 import type { HuntAction } from "../../src/threat-hunting/autonomy/actions.ts"
 import { HuntController, observationsShown, shownEntities } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
+import { strongestOfEachKind } from "../../src/threat-hunting/autonomy/hunt-summary.ts"
 import type { PlannerCandidateEntity } from "../../src/threat-hunting/autonomy/planner-state.ts"
 import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
 import { RecordingPlanner } from "../support/recording-planner.ts"
@@ -70,6 +71,25 @@ describe("the entities a planner turn is shown", () => {
     assert.equal(shown.filter((item) => item.id.startsWith("m")).length, 40)
     assert.equal(shown.filter((item) => item.id.startsWith("u")).length, 20)
     assert.equal(all.length - shown.length, 15)
+  })
+})
+
+describe("a short list of entities measured two ways", () => {
+  const whole = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `w${index}`, count: 100, ratioToMedian: 500 - index }))
+  const inside = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `i${index}`, count: 100, ratioToMedian: 9_000 - index, within: 'src_ip="203.0.113.7"' }))
+  const kinds = (list: readonly { id: string }[]) => [list.filter((entry) => entry.id.startsWith("w")).length, list.filter((entry) => entry.id.startsWith("i")).length]
+
+  it("keeps room for each kind, those measured among every peer first, however large a filter's ratios are", () => {
+    const shown = strongestOfEachKind([...inside(30), ...whole(50)], 40, 15)
+    assert.deepEqual(kinds(shown), [25, 15])
+    assert.equal(shown[0]?.id, "w0")
+    assert.equal(shown[25]?.id, "i0")
+  })
+
+  it("gives a kind's unused room to the other", () => {
+    assert.deepEqual(kinds(strongestOfEachKind([...inside(30), ...whole(10)], 40, 15)), [10, 30])
+    assert.deepEqual(kinds(strongestOfEachKind([...inside(3), ...whole(50)], 40, 15)), [37, 3])
+    assert.deepEqual(kinds(strongestOfEachKind([...inside(2), ...whole(4)], 40, 15)), [4, 2])
   })
 })
 

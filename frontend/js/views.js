@@ -390,7 +390,8 @@ function huntSummary(run, onDecide, onCheckRoutine) {
             : h("div", {}, h("span", { class: "cell-wrap code" }, entry.entityId), h("span", { class: "cell-wrap small muted" }, `Earlier: ${entry.history}`)),
           routineCell(entry, list(traced.routine).find((check) => check.entityId === entry.entityId), onCheckRoutine),
           countText(entry.count),
-          ratioText(entry.ratioToMedian),
+          // Measured inside a filter, the ratio compares it with that filter's values only.
+          entry.within === undefined ? ratioText(entry.ratioToMedian) : h("div", {}, ratioText(entry.ratioToMedian), h("div", { class: "cell-wrap small muted" }, `inside ${entry.within}`)),
           entry.shareOfTotal === undefined ? "—" : entry.shareOfTotal > 0 && entry.shareOfTotal < 0.01 ? "<1%" : `${Math.round(entry.shareOfTotal * 100)}%`,
         ]),
         { scroll: true, empty: "No aggregate surfaced an entity." },
