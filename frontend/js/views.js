@@ -22,6 +22,7 @@ import {
   table,
   tile,
   toast,
+  wrapTile,
 } from "./ui.js"
 
 function formData(form) {
@@ -656,6 +657,7 @@ export async function overview() {
       "Your threat hunting posture, at a glance.",
       "A live view of agent runs, runtime planes and decisions. Every number below comes from the local API and durable artifacts—not sample dashboard data.",
       h("a", { class: "btn btn-primary", href: "#/hunts" }, "Start an agent hunt"),
+      { hero: true },
     ),
     metricCard("MVP readiness", ready ? "READY" : "SETUP", `Evidence ${s.evidence ?? "unknown"} · Model ${s.model ?? "unknown"}`, "R", ready ? "mint" : "amber"),
     metricCard("Agent runs", String(recent.length), "Durable local run artifacts", "A", "blue"),
@@ -786,7 +788,8 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         get(`/api/hunts/${encodeURIComponent(selectedRunId)}`),
         get(`/api/hunts/${encodeURIComponent(selectedRunId)}/events`),
       ])
-  const container = h("div", { class: "stack span-all" })
+  // Its children are tiles of the page's bento themselves.
+  const container = h("div", { class: "contents" })
   container.append(
     pageIntro(
       "Autonomous investigation",
@@ -805,7 +808,7 @@ export async function hunts(_segments, params = new URLSearchParams()) {
   }, modeCeiling)
   const form = h(
     "form",
-    { class: "tile tile--wide hunt-composer", onSubmit: (event) => void submit(event) },
+    { class: "tile tile--full hunt-composer", onSubmit: (event) => void submit(event) },
     h("div", { class: "tile-head" }, h("div", {}, h("div", { class: "tile-label" }, "Hunt brief"), h("h3", {}, "What should the agent investigate?"))),
     h(
       "div", { class: "form-row" },
@@ -843,9 +846,10 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     h("div", { class: "form-actions form-actions--split" }, h("p", { class: "hint" }, "Live evidence only · bounded queries · no auto-deploy"), h("button", { class: "btn-primary", type: "submit" }, "Start agent hunt")),
   )
   makeCollapsible(form, { label: "hunt brief" })
+  // A section of the page, not a tile: what it holds are tiles.
   const result = h(
     "section",
-    { class: "tile", id: "hunt-result" },
+    { class: "run-workspace", id: "hunt-result" },
     h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, "Run workspace")),
     emptyState("Agent idle", "The live execution trace and verdict will appear here."),
   )
@@ -1018,6 +1022,9 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         shown.traceNote,
         shown.trace.node,
       )
+      // The run's state and its trace are tiles of their own, around the summary's tiles.
+      wrapTile(shown.head, shown.summary)
+      wrapTile(shown.hunt.nextElementSibling, shown.traceNote, shown.trace.node)
       graph.show(runId)
     }
 
@@ -1683,7 +1690,7 @@ export async function program() {
     metricCard("Gaps", gapTotal, sentenceCase(gapBreakdown || "Derived register"), "G", Number(gapTotal) > 0 ? "amber" : "mint"),
     metricCard("Environment-limited", `${m.environmentLimited ?? 0}%`, "Hunts stopped by an insufficient environment", "L", (m.environmentLimited ?? 0) > 0 ? "amber" : "slate"),
     tile({
-      span: "8",
+      span: "12",
       label: "Gap register",
       body: p.gaps.length === 0
         ? emptyState("No gaps recorded", "Telemetry and coverage gaps appear here once a recorded hunt is limited by the environment.")
@@ -1696,7 +1703,7 @@ export async function program() {
     p.report === "" && p.caveats.length === 0 && storePath === ""
       ? null
       : tile({
-          span: "12",
+          span: "8",
           label: "Report",
           body: h(
             "div",
