@@ -198,6 +198,11 @@ export interface ReducedEvidence {
   topValues: readonly ValueCount[]
   distributions: readonly Distribution[]
   entities: readonly ObservedEntity[]
+  /**
+   * Every value of the fields a ranking grouped by, with its standing: the
+   * rows `entities` leaves out as well. What the investigation ledger keeps.
+   */
+  ranked?: readonly ObservedEntity[]
   representativeSamples: readonly EvidenceSample[]
   warnings: readonly ReductionWarning[]
   /** How much was dropped, so "nothing found" is distinguishable from "all cut". */

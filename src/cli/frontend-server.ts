@@ -95,7 +95,11 @@ import { PostgresBriefVocabulary, VocabularyDecisionError } from "../threat-hunt
 import { ObservableSetError, PostgresObservableStore } from "../threat-hunting/runtime/observable-store.ts"
 import { PostgresPocLabStore } from "../threat-hunting/runtime/poc-lab-store.ts"
 import { parseRule, PostgresWhitelistStore, WhitelistError } from "../threat-hunting/runtime/whitelist-store.ts"
-import type { WhitelistRegistry } from "../threat-hunting/analysis/whitelist.ts"
+import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry } from "../threat-hunting/analysis/whitelist.ts"
+import { EntityInvestigator } from "../threat-hunting/runtime/entity-investigator.ts"
+import { isRefusal, trySearchWindow } from "../threat-hunting/planning/search-window.ts"
+import { LEDGER_GROUPS, ledgerView, type LedgerGroup } from "../threat-hunting/runtime/ledger-view.ts"
+import type { HuntLedger, LedgerEntry } from "../threat-hunting/autonomy/hunt-ledger.ts"
 import { LabGenerationService } from "../threat-hunting/runtime/lab-generation.ts"
 import { parseTarget } from "../threat-hunting/planning/poc-lab.ts"
 import { CVE_ID } from "../threat-hunting/planning/poc-research.ts"
@@ -316,6 +320,7 @@ export async function startFrontendServer(
       const reservation = reserveProposalPath(proposalsDir, proposalName)
       const lines: string[] = []
       let programExecution: HuntExecution | undefined
+      let ledger: HuntLedger | undefined
       try {
         const code = await withThreatFile(run.threat, async (threatPath) => {
           return await runHunt({
@@ -341,6 +346,7 @@ export async function startFrontendServer(
                 whitelist,
                 memory === undefined ? undefined : { entityHistory: memory.forRun(run.runId), fieldCatalogue: memory },
                 ({ outcome, controller, startedAt, finishedAt }) => {
+                  ledger = outcome.ledger
                   programExecution = executionFromOutcome(outcome, controller, {
                     huntId: run.runId,
                     startedAt,
@@ -360,12 +366,25 @@ export async function startFrontendServer(
           status: huntStatus(lines, code),
           ...(proposal === undefined ? {} : { proposal }),
           ...(programExecution === undefined ? {} : { programExecution }),
+          ...(ledger === undefined ? {} : { ledger }),
         }
       } finally {
         reservation.release()
       }
     },
   })
+  // The label an entity carries now: a whitelist rule its value belongs to, or a routine approved as known benign in its source.
+  // A registry that cannot be read labels nothing here; the label the entity carried in the hunt still shows.
+  const labelsInForce = async (): Promise<(entry: LedgerEntry) => string | undefined> => {
+    const matcher = new WhitelistMatcher(whitelist === undefined ? [] : await whitelist.rules().catch(() => []))
+    const known = knownBenign === undefined ? [] : (await knownBenign.entries().catch(() => [])).filter((entry) => entry.state === "approved")
+    return (entry) => {
+      const rule = matcher.match(entry.value)
+      if (rule !== undefined) return `${entry.value} is ${whitelistLabel(rule)}`
+      const routine = known.find((candidate) => candidate.source === entry.source && candidate.field === entry.field && candidate.value === entry.value)
+      return routine === undefined ? undefined : `${entry.value} is known benign in ${routine.source}: ${routine.reason}`
+    }
+  }
   // The hunt list, paged by the database; the run files stay the record.
   const runIndex = databaseUrl === "" ? undefined : new PostgresHuntRunIndex(openedStore)
   if (runIndex !== undefined) huntJobs.runs.observe((runId, run) => runIndex.follow(runId, run))
@@ -1498,6 +1517,94 @@ export async function startFrontendServer(
       })
       huntJobs.recordRoutineCheck({ runId, operatorId, check: result.check, searches: result.searches.length })
       sendJson(res, 200, { ok: true, data: result as unknown as Json })
+      return
+    }
+
+    // The investigation ledger of a hunt: every entity it measured or aimed a search at, paged.
+    const huntLedger = /^\/api\/hunts\/([^/]+)\/ledger$/.exec(path)
+    if (method === "GET" && huntLedger !== null) {
+      const runId = decodeURIComponent(huntLedger[1] ?? "")
+      if (huntJobs.runs.get(runId) === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      const ledger = huntJobs.runs.ledger(runId)
+      if (ledger === undefined) {
+        sendJson(res, 409, { ok: false, error: "this run has no investigation ledger: it ended before ledgers were kept, or has not finished" })
+        return
+      }
+      const group = url.searchParams.get("group") ?? undefined
+      if (group !== undefined && !(LEDGER_GROUPS as readonly string[]).includes(group)) {
+        sendJson(res, 400, { ok: false, error: `\`group\` is one of ${LEDGER_GROUPS.join(", ")}` })
+        return
+      }
+      const view = ledgerView({
+        ledger,
+        events: huntJobs.events.list(runId),
+        labelNow: await labelsInForce(),
+        ...(group === undefined ? {} : { group: group as LedgerGroup }),
+        page: Number(url.searchParams.get("page") ?? 1) || 1,
+        pageSize: Number(url.searchParams.get("pageSize") ?? 50) || 50,
+      })
+      sendJson(res, 200, { ok: true, data: view as unknown as Json })
+      return
+    }
+
+    // An analyst orders the investigation of one entity of a finished hunt: aggregates only, built by code.
+    const huntInvestigate = /^\/api\/hunts\/([^/]+)\/investigate$/.exec(path)
+    if (method === "POST" && huntInvestigate !== null) {
+      const body = await readJson(req)
+      const runId = decodeURIComponent(huntInvestigate[1] ?? "")
+      const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode, "local-soc")
+      const entityId = requiredString(body["entityId"], "entityId")
+      const run = huntJobs.runs.get(runId)
+      if (run === undefined) {
+        sendJson(res, 404, { ok: false, error: "no such hunt run" })
+        return
+      }
+      if (run.completedAt === undefined) {
+        sendJson(res, 409, { ok: false, error: "the hunt has not finished" })
+        return
+      }
+      const ledger = huntJobs.runs.ledger(runId)
+      if (ledger === undefined) {
+        sendJson(res, 409, { ok: false, error: "this run has no investigation ledger: it ended before ledgers were kept" })
+        return
+      }
+      const entry = ledger.entries.find((candidate) => candidate.entityId === entityId)
+      if (entry === undefined) {
+        sendJson(res, 404, { ok: false, error: "the hunt did not measure this entity" })
+        return
+      }
+      if (entry.source === undefined || entry.window === undefined) {
+        sendJson(res, 409, { ok: false, error: "no ranking measured this entity in a source: there is no source and period to investigate it in" })
+        return
+      }
+      const window = trySearchWindow(entry.window.earliest, entry.window.latest)
+      if (isRefusal(window)) {
+        sendJson(res, 409, { ok: false, error: `the period the hunt measured this entity in cannot be searched: ${window.refusal}` })
+        return
+      }
+      let splunk: SplunkProvider
+      try {
+        splunk = dependencies?.splunk ?? evidencePlane(env).splunk
+      } catch (error) {
+        sendJson(res, 503, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      const slash = entry.source.indexOf("/")
+      const sourcetype = entry.source.slice(slash + 1)
+      const investigation = await new EntityInvestigator({ provider: splunk, budget: DEFAULT_QUERY_BUDGET, now }).investigate({
+        runId,
+        field: entry.field,
+        value: entry.value,
+        index: entry.source.slice(0, slash),
+        ...(sourcetype === "" ? {} : { sourcetype }),
+        window,
+        otherSources: ledger.sources,
+      })
+      huntJobs.recordInvestigation({ runId, operatorId, investigation })
+      sendJson(res, 200, { ok: true, data: investigation as unknown as Json })
       return
     }
 

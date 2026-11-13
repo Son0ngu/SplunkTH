@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs"
+import type { HuntLedger } from "../autonomy/hunt-ledger.ts"
 import { join } from "node:path"
 
 import type { HuntExecution } from "../types/program.ts"
@@ -79,6 +80,21 @@ export class HuntRunStore {
 
   #programPath(runId: string): string {
     return childPath(this.runDirectory(runId), "program-execution.json")
+  }
+
+  #ledgerPath(runId: string): string {
+    return childPath(this.runDirectory(runId), "ledger.json")
+  }
+
+  /** Keeps a hunt's investigation ledger beside its run: written once, when the hunt ends. */
+  writeLedger(runId: string, ledger: HuntLedger): void {
+    writeJsonAtomic(this.#ledgerPath(runId), ledger)
+  }
+
+  /** The ledger a hunt left, or undefined for a run that ended before ledgers were kept. */
+  ledger(runId: string): HuntLedger | undefined {
+    const path = this.#ledgerPath(runId)
+    return existsSync(path) ? (readJsonFile(path) as unknown as HuntLedger) : undefined
   }
 
   /** Keeps a hunt's program execution beside its run; the run records only that it exists. */

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto"
+import type { HuntLedger } from "../autonomy/hunt-ledger.ts"
+import type { EntityInvestigation } from "./entity-investigator.ts"
 
 import type { JsonValue } from "../../types/json.ts"
 import { redactSecrets } from "../../util/redact.ts"
@@ -48,6 +50,8 @@ export interface HuntJobRunnerResult {
   readonly status: string
   readonly proposal?: string
   readonly programExecution?: HuntExecution
+  /** Every entity the hunt measured or aimed a search at: kept beside the run. */
+  readonly ledger?: HuntLedger
 }
 
 export type HuntJobRunner = (input: HuntJobRunnerInput) => Promise<HuntJobRunnerResult>
@@ -466,6 +470,20 @@ export class HuntJobService {
   }
 
   /**
+   * Records the investigation an analyst ordered for one entity of a finished
+   * hunt. The ledger then shows it; the verdict is not changed by it.
+   */
+  recordInvestigation(input: { runId: string; operatorId: string; investigation: EntityInvestigation }): void {
+    const run = this.runs.get(input.runId)
+    if (run === undefined) throw new Error(`no such hunt run: ${input.runId}`)
+    this.#emit(run.runId, "entity.investigated", {
+      kind: "investigation",
+      operatorId: input.operatorId,
+      investigation: input.investigation as unknown as JsonValue,
+    })
+  }
+
+  /**
    * Deletes a finished hunt and its records. A hunt still running, or waiting
    * for a decision, is stopped first: deleting it would leave a worker writing
    * into nothing.
@@ -569,6 +587,7 @@ export class HuntJobService {
       const state: HuntRunState = result.proposal === undefined ? "completed" : "awaiting-proposal-review"
       // The bundle runs to megabytes: kept beside the run so listing runs never parses it.
       if (result.programExecution !== undefined) this.runs.writeProgramExecution(runId, result.programExecution)
+      if (result.ledger !== undefined) this.runs.writeLedger(runId, result.ledger)
       this.#transition(run, state, result.status, {
         completedAt: this.#now(),
         exitCode: result.exitCode,

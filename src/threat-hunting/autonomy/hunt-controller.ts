@@ -176,6 +176,7 @@ import { ThreatInterpreter } from "../planning/threat-interpreter.ts"
 import type { BriefReading } from "../planning/brief-reading.ts"
 import { SEED_FIELD, type HuntSeed } from "../planning/exploit-observables.ts"
 import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry } from "../analysis/whitelist.ts"
+import { buildHuntLedger, type HuntLedger } from "./hunt-ledger.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
 import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
@@ -316,6 +317,8 @@ export interface HuntOutcome {
   maxPlannerStateBytes: number
   /** What the hunt did and found, in numbers read from its own records. */
   summary: HuntSummary
+  /** Every entity the hunt measured or aimed a search at; the summary shows only those that stood out most. */
+  ledger?: HuntLedger
   /** §26: the resolved explainability walk. */
   trace: readonly HuntTraceHop[]
 }
@@ -359,7 +362,7 @@ export class HuntController {
    * audit surface like the ledgers: progress reporting reads it; the planner
    * and the analyzer do not.
    */
-  readonly surfaced: { readonly queryId: string; readonly entities: readonly ObservedEntity[] }[] = []
+  readonly surfaced: { readonly queryId: string; readonly entities: readonly ObservedEntity[]; readonly ranked?: readonly ObservedEntity[] }[] = []
   /** What this run's aggregates measured; the analyzer's measured rule reads it. */
   readonly #observations: MeasuredObservation[] = []
   /** The dimensions a whole-population aggregate has measured, outlier or not. */
@@ -1090,6 +1093,12 @@ export class HuntController {
       reconciliationRecordIds: snapshotIds,
       ...(input.detection !== undefined ? { detection: input.detection } : {}),
       maxPlannerStateBytes: input.maxPlannerStateBytes ?? 0,
+      ledger: buildHuntLedger({
+        records: this.queryLedger.all(),
+        surfaced: this.surfaced,
+        observations: this.#observations,
+        labels: new Map([...this.#routine.values()].filter((check) => check.verdict === "known-benign").map((check) => [check.entityId, check.reason])),
+      }),
       summary,
       trace: [
         { from: "Hypothesis", to: "PlannerAction", ids: plannerRecords.map((record) => record.id) },
@@ -2008,7 +2017,7 @@ export class HuntController {
       if (stage === "AGGREGATION") {
         // §19/§34.C: the aggregate's job is to surface CANDIDATES. It records no
         // evidence entry — an aggregate is prevalence, not a finding.
-        this.surfaced.push({ queryId: recordId, entities: reduced.entities })
+        this.surfaced.push({ queryId: recordId, entities: reduced.entities, ...(reduced.ranked === undefined ? {} : { ranked: reduced.ranked }) })
         // The same shape `observationsFrom` reads: one field, ranked among its peers.
         if (intent.groupBy.length === 1 && !(intent.entities ?? []).some((entity) => entity.field === intent.groupBy[0])) {
           const kind = intent.aggregate?.kind

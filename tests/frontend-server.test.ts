@@ -1080,6 +1080,37 @@ describe("frontend server — hunt summary and the proposed finding", () => {
     })
   })
 
+  test("a finished hunt keeps a ledger of what it measured, and investigates one entity on the analyst's order", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = encodeURIComponent(String(artifact.runId))
+      const ledger = await call(server.url, `/api/hunts/${runId}/ledger`)
+      assert.equal(ledger.status, 200, ledger.text)
+      const page = ledger.json.data as Record<string, any>
+      assert.ok(page.total > 0, "the hunt measured no entity")
+      assert.equal(page.rows.length, Math.min(page.total, 50))
+      assert.equal(Object.values(page.counts as Record<string, number>).reduce((sum, count) => sum + count, 0), page.total)
+      assert.equal((await call(server.url, `/api/hunts/${runId}/ledger?group=unknown`)).status, 400)
+      assert.equal((await call(server.url, "/api/hunts/no-such-run/ledger")).status, 404)
+
+      const order = (entityId: string) => call(server.url, `/api/hunts/${runId}/investigate`, { method: "POST", body: { entityId, operatorId: "analyst-1" } })
+      assert.equal((await order("src_ip:10.9.9.9")).status, 404)
+      const target = (page.rows as Record<string, any>[]).find((row) => row.source !== undefined)
+      assert.notEqual(target, undefined, "no ranked entity to investigate")
+      const investigated = await order(String(target!.entityId))
+      assert.equal(investigated.status, 200, investigated.text)
+      const result = investigated.json.data as Record<string, any>
+      assert.equal(result.entityId, target!.entityId)
+      assert.deepEqual((result.searches as Record<string, any>[]).slice(0, 2).map((search) => search.step), ["describe", "activity"])
+      // The ledger now reads the entity as investigated, by whom.
+      const after = (await call(server.url, `/api/hunts/${runId}/ledger?group=investigated&pageSize=200`)).json.data as Record<string, any>
+      const row = (after.rows as Record<string, any>[]).find((entry) => entry.entityId === target!.entityId)
+      assert.equal(row?.investigations.at(-1)?.by, "analyst-1")
+      const events = (await call(server.url, `/api/hunts/${runId}/events`)).json.data as Record<string, any>[]
+      assert.equal(events.filter((entry) => entry.type === "entity.investigated").length, 1)
+    })
+  })
+
   test("records an answer per finding when the hunt proposed several", async () => {
     await withServer(async (server, stateRoot) => {
       const { artifact } = await startHunt(server.url, body)

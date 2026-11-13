@@ -229,6 +229,7 @@ export class ResultReducer {
 
     // ── entities ────────────────────────────────────────────────────────────
     const entities: ObservedEntity[] = []
+    const everyRow: ObservedEntity[] = []
     const entityFields = [
       ...new Set([...(context.entityFields ?? []), ...ENTITY_FIELDS]),
     ]
@@ -257,21 +258,22 @@ export class ResultReducer {
       const outlier = (count: number): boolean => stats.median > 0 && stats.distinctValues >= 3 && round2(count / stats.median) >= OUTLIER_RATIO
       let keep = Math.min(ranked.length, HEAD_ENTITIES)
       while (keep < Math.min(ranked.length, MAX_RANKED_ENTITIES) && outlier(ranked[keep]!.count)) keep += 1
-      for (const entry of ranked.slice(0, keep)) {
-        entities.push({
-          field,
-          value: entry.value,
-          count: entry.count,
-          standing: {
-            shareOfTotal: stats.total === 0 ? 0 : round4(entry.count / stats.total),
-            distinctValues: stats.distinctValues,
-            isLargest: stats.largest !== undefined && entry.count >= stats.largest,
-            ...(stats.median > 0 && stats.distinctValues >= 3
-              ? { ratioToMedian: round2(entry.count / stats.median) }
-              : {}),
-          },
-        })
-      }
+      const standingOf = (entry: ValueCount): ObservedEntity => ({
+        field,
+        value: entry.value,
+        count: entry.count,
+        standing: {
+          shareOfTotal: stats.total === 0 ? 0 : round4(entry.count / stats.total),
+          distinctValues: stats.distinctValues,
+          isLargest: stats.largest !== undefined && entry.count >= stats.largest,
+          ...(stats.median > 0 && stats.distinctValues >= 3
+            ? { ratioToMedian: round2(entry.count / stats.median) }
+            : {}),
+        },
+      })
+      for (const entry of ranked.slice(0, keep)) entities.push(standingOf(entry))
+      // Every row of a field the search grouped by, for the ledger: who ranked behind the entities.
+      if ((context.entityFields ?? []).includes(field)) for (const entry of ranked) everyRow.push(standingOf(entry))
     }
 
     // ── samples: SPREAD, not first-N ─────────────────────────────────────────
@@ -310,6 +312,7 @@ export class ResultReducer {
       topValues,
       distributions,
       entities,
+      ...(everyRow.length > entities.length ? { ranked: everyRow } : {}),
       representativeSamples: samples,
       warnings,
       reduction: {

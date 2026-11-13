@@ -154,6 +154,7 @@ export type HuntEventType =
   | "program.recorded"
   | "finding.decided"
   | "routine.checked"
+  | "entity.investigated"
   | "run.summarized"
   | "run.concluded"
   | "run.failed"
