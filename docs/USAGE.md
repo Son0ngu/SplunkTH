@@ -502,8 +502,12 @@ change to the code: the agent reads the field names and chooses.
   aggregate and passing its id in `candidateEntityIds`. A ranking inside such a
   filter is still a ranking, and the observation records the filter. An
   entity first measured inside a filter carries that filter (`within`) beside
-  its numbers, is listed after the entities measured among all their peers,
-  and takes the whole-population measurement as soon as one exists.
+  its numbers, and takes the whole-population measurement as soon as one
+  exists. In the planner's list and in the summary's *Entities that stood
+  out*, entities measured among all their peers come first and those measured
+  inside a filter after them; each kind keeps room of its own (25 and 15 of
+  the planner's 40, 8 and 4 of the summary's 12), so a drill-down's entities
+  and the estate's outliers do not crowd each other out.
 - A value that holds `*` is not narrowed to, left out or followed: a search
   reads `*` as a wildcard and has no way to escape it, so the search would
   count other values too. The action is refused with that reason. A value that
