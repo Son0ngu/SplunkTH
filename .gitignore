@@ -70,3 +70,9 @@ Start.md
 # Private SOC runbooks: read for their investigation moves, never committed.
 /Investigate.docx
 /Cloud investigate_fixed.docx
+
+# ─────────────────────────────────────────────────────────────
+# Proofs — screenshots of live checks. The index and the results
+# are kept in the repository; the images stay beside it.
+# ─────────────────────────────────────────────────────────────
+proofs/**/*.png

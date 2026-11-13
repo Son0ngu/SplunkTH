@@ -25,13 +25,18 @@ function section(id, label, badge, ...body) {
   return makeCollapsible(node, { label }).node
 }
 
-/** One investigation an analyst ordered: what the entity's events carry, when it was active, where else its value appears. */
-function investigationDetail(investigation) {
+/**
+ * One investigation an analyst ordered: what the entity's events carry, when
+ * it was active, where else its value appears. It folds open under the table,
+ * at the block's width: inside a row it would widen the entity's column and
+ * push the rest of the row out of view.
+ */
+function investigationDetail(entityId, investigation) {
   const failed = (investigation.searches ?? []).filter((search) => search.status !== "ok")
   return h(
     "details",
     { class: "ledger-detail" },
-    h("summary", { class: "small" }, `Investigated ${day(investigation.at)} by ${investigation.by || "an analyst"} · ${investigation.source}`),
+    h("summary", { class: "small" }, h("span", { class: "code" }, entityId), ` · investigated ${day(investigation.at)} by ${investigation.by || "an analyst"} · ${investigation.source}`),
     investigation.activity === undefined
       ? h("p", { class: "small muted" }, "Activity: the search did not complete, so nothing is known about its hours.")
       : investigation.activity.events === 0
@@ -107,7 +112,12 @@ export function ledgerBlock(runId) {
   }
 
   const row = (entry) => [
-    h("div", {}, h("span", { class: "cell-wrap code" }, entry.entityId), ...(entry.investigations ?? []).map(investigationDetail)),
+    h(
+      "div",
+      {},
+      h("span", { class: "cell-wrap code" }, entry.entityId),
+      (entry.investigations ?? []).length === 0 ? null : h("div", { class: "small muted" }, `${entry.investigations.length} investigation(s) ordered since: below the table`),
+    ),
     entry.searchId === undefined
       ? h("span", { class: "small muted" }, "no ranking held it")
       : h(
@@ -138,6 +148,12 @@ export function ledgerBlock(runId) {
     ),
   ]
 
+  /** The investigations ordered since the hunt for the entities on this page, each folding open at the block's width. */
+  const ordered = (rows) => {
+    const details = rows.flatMap((entry) => (entry.investigations ?? []).map((investigation) => investigationDetail(entry.entityId, investigation)))
+    return details.length === 0 ? null : h("div", { class: "stack ledger-ordered" }, h("div", { class: "tile-label" }, `Investigations ordered since the hunt · ${details.length} on this page`), ...details)
+  }
+
   const render = (view) => {
     const pages = Math.max(1, Math.ceil(view.total / view.pageSize))
     const all = GROUP_ORDER.reduce((sum, name) => sum + (view.counts[name] ?? 0), 0)
@@ -161,6 +177,7 @@ export function ledgerBlock(runId) {
       ),
       view.omitted > 0 ? h("p", { class: "small muted" }, `${number(view.omitted)} more entities were measured than the ledger keeps.`) : null,
       table(["Entity", "Measured", "Group", "Label", "The hunt itself", ""], view.rows.map(row), { scroll: true, empty: "No entity in this group." }),
+      ordered(view.rows),
       pages <= 1
         ? null
         : h(
