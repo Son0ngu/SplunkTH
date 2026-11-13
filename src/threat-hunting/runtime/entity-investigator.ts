@@ -19,7 +19,7 @@ import { fieldKind } from "../planning/field-kinds.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
 import { INDEXED_SOURCETYPE_FIELD, SplOptimizer } from "../planning/spl-optimizer.ts"
 import { PLATFORM_FIELDS } from "../planning/telemetry-mapper.ts"
-import { guardedSearch, type SplunkProvider } from "../splunk/splunk-provider.ts"
+import { accountsForEmptyResult, guardedSearch, type SplunkProvider } from "../splunk/splunk-provider.ts"
 import { live } from "../types/provenance.ts"
 import type { QueryBudget, QueryIntent, SearchWindow } from "../types/query.ts"
 import type { SplunkEnvironmentProfile, TelemetryMapping } from "../types/telemetry.ts"
@@ -125,6 +125,19 @@ export class EntityInvestigator {
       requiredFields: [request.field],
     })
 
+    // The hourly count also asks for the value as text, which lets the index skip most events. A value the
+    // events carry only as a search-time field then reads as no activity, while the sample above shows
+    // events of it: that is no reading, not an entity without an hour.
+    let activity = hourly
+    if (hourly !== undefined && hourly.length === 0 && (described?.length ?? 0) > 0) {
+      const index = searches.findLastIndex((search) => search.step === "activity")
+      const ran = searches[index]
+      if (ran !== undefined) {
+        searches[index] = { step: ran.step, spl: ran.spl, status: "failed", reason: "no event carries the value as text, though the sample shows events of it: the hourly count could not be read this way" }
+      }
+      activity = undefined
+    }
+
     const presence: { source: string; events?: number }[] = []
     const key = (source: { index: string; sourcetype?: string }): string => `${source.index}/${source.sourcetype ?? ""}`
     for (const other of request.otherSources.filter((source) => key(source) !== key(own)).slice(0, MAX_PRESENCE_SOURCES)) {
@@ -132,7 +145,7 @@ export class EntityInvestigator {
         purpose: `events of ${key(other)} that carry ${request.value}`,
         terms: [{ origin: request.field, value: request.value }],
       })
-      // A search that completed and returned no row matched nothing: zero, which is an answer. One that did not complete has none.
+      // A search the server says matched nothing counted zero, which is an answer. One that did not complete has none.
       const counted = rows === undefined ? undefined : rows.length === 0 ? 0 : Number(rows[0]?.["count"])
       presence.push({ source: key(other), ...(counted === undefined || !Number.isFinite(counted) ? {} : { events: counted }) })
     }
@@ -144,7 +157,7 @@ export class EntityInvestigator {
       source: key(own),
       window: { earliest: request.window.earliest, latest: request.window.latest },
       ...(fields === undefined ? {} : { fields }),
-      ...activityOf(hourly),
+      ...activityOf(activity),
       presence,
       searches,
     }
@@ -211,9 +224,11 @@ export class EntityInvestigator {
       }
       spl = decision.rewrittenSpl ?? candidate.spl
       const result = await this.#provider.runAggregateSearch(guardedSearch(spl, this.#budget, decision, candidate.window))
-      // A search that did not finish read part of the period: its rows are not an answer.
-      if (result.meta.outcome !== "complete" && result.meta.outcome !== "no-data") {
-        searches.push({ step, ...label, spl, status: "failed", reason: `the search ended ${result.meta.outcome}` })
+      // A search that did not finish read part of the period: its rows are not an answer. Nor is an
+      // empty result the server does not account for: only "this window held nothing" is a zero.
+      const outcome = result.meta.outcome
+      if ((outcome !== "complete" && outcome !== "no-data") || (result.rows.length === 0 && !accountsForEmptyResult(outcome, 0))) {
+        searches.push({ step, ...label, spl, status: "failed", reason: `the search ended ${outcome}${result.rows.length === 0 ? " with no rows" : ""}` })
         return undefined
       }
       searches.push({ step, ...label, spl, status: "ok", events: result.meta.totalEvents })

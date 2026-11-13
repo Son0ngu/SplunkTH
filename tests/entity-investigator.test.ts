@@ -56,6 +56,26 @@ describe("an entity's investigation", () => {
     assert.deepEqual(investigation.presence, [{ source: "net/fw:traffic", events: 0 }, { source: "host/proc:start", events: 0 }])
   })
 
+  it("does not read an empty hourly count as no activity when the sample shows events of the entity", async () => {
+    // The hourly search also asks for the value as text; here the events carry it only as an extracted field.
+    const investigation = await investigate([DESCRIBE, FIREWALL]).result
+    assert.equal(investigation.activity, undefined)
+    const hourly = investigation.searches.find((search) => search.step === "activity")
+    assert.equal(hourly?.status, "failed")
+    assert.match(hourly?.reason ?? "", /no event carries the value as text, though the sample shows events of it/)
+    // With no sample to contradict it, an empty hourly count is what it says: no event in the period.
+    const quiet = await investigate([]).result
+    assert.deepEqual(quiet.activity, { events: 0, activeHours: 0, firstHour: "", lastHour: "", peakHour: "", peakEvents: 0 })
+    assert.equal(quiet.searches.find((search) => search.step === "activity")?.status, "ok")
+  })
+
+  it("does not read a result the server left unaccounted for as zero", async () => {
+    // "Complete" with no rows is not the server saying the window held nothing.
+    const investigation = await investigate([DESCRIBE, HOURLY, { match: /index=net sourcetype=fw:traffic/, rows: [], outcome: "complete" }]).result
+    assert.deepEqual(investigation.presence[0], { source: "net/fw:traffic" })
+    assert.match(investigation.searches.find((search) => search.source === "net/fw:traffic")?.reason ?? "", /ended complete with no rows/)
+  })
+
   it("reports a step that did not complete as that, and keeps the others", async () => {
     const { result } = investigate([{ match: /fieldsummary/, error: "the search head is busy" }, HOURLY, FIREWALL])
     const investigation = await result
