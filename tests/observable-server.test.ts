@@ -52,7 +52,7 @@ async function withServer<T>(run: (server: RunningFrontendServer) => Promise<T>,
       splunk: new FakeSplunkProvider(),
       knowledge: new FakeKnowledgeProvider(),
       planner: new FakeHuntPlanner([]),
-      ...(options.model === undefined ? {} : { briefModel: options.model }),
+      ...(options.model === undefined ? {} : { pocModel: options.model }),
     },
   })
   try {
@@ -145,7 +145,7 @@ describe("observable sets in the console", { skip: NEEDS_DATABASE }, () => {
       withServer(async (server) => {
         const refused = await call(server.url, "/api/observables", { method: "POST", body: { title: "t", sourceKind: "poc", text: WRITEUP } })
         assert.equal(refused.status, 503)
-        assert.match(String(refused.json["error"]), /STRONG_MODEL_BASE_URL/)
+        assert.match(String(refused.json["error"]), /POC_MODEL_BASE_URL/)
       }, { env: { SPLUNKTH_DATABASE_URL: url } }),
     )
   })

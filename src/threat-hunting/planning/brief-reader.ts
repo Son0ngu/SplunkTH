@@ -175,26 +175,45 @@ export const BRIEF_READER_CONTRACT = [
   "unsupported: what the brief needs searched that no concept covers (for example running out of memory). Do not force it onto a concept.",
 ].join("\n")
 
-/** The reading model from `STRONG_MODEL_*`; undefined when no base URL is set. */
-export function briefModelFromEnv(
+/** A reading model from `<prefix>_MODEL_*`; undefined when no base URL is set. */
+export function readingModelFromEnv(
   env: Readonly<Record<string, string | undefined>>,
+  prefix: string,
   fetchImpl?: typeof fetch,
 ): BriefModel | undefined {
-  const baseUrl = env["STRONG_MODEL_BASE_URL"]?.trim()
+  const baseUrl = env[`${prefix}_MODEL_BASE_URL`]?.trim()
   if (baseUrl === undefined || baseUrl === "") return undefined
-  const name = env["STRONG_MODEL_NAME"]?.trim()
-  if (name === undefined || name === "") throw new Error("STRONG_MODEL_NAME is required when STRONG_MODEL_BASE_URL is set")
+  const name = env[`${prefix}_MODEL_NAME`]?.trim()
+  if (name === undefined || name === "") throw new Error(`${prefix}_MODEL_NAME is required when ${prefix}_MODEL_BASE_URL is set`)
   let provider: Provider
   try {
     provider = createProvider({
       id: "openai-compatible",
-      env: { MODEL_BASE_URL: baseUrl, MODEL_NAME: name, MODEL_API_KEY: env["STRONG_MODEL_API_KEY"], MODEL_HEADERS: env["STRONG_MODEL_HEADERS"] },
+      env: { MODEL_BASE_URL: baseUrl, MODEL_NAME: name, MODEL_API_KEY: env[`${prefix}_MODEL_API_KEY`], MODEL_HEADERS: env[`${prefix}_MODEL_HEADERS`] },
       ...(fetchImpl === undefined ? {} : { fetchImpl }),
     })
   } catch (error) {
-    throw new Error((error instanceof Error ? error.message : String(error)).replace(/\bMODEL_/g, "STRONG_MODEL_"))
+    throw new Error((error instanceof Error ? error.message : String(error)).replace(/\bMODEL_/g, `${prefix}_MODEL_`))
   }
   return new ProviderBriefModel(provider, name)
+}
+
+/** The model that reads briefs, from `STRONG_MODEL_*`. */
+export function briefModelFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  fetchImpl?: typeof fetch,
+): BriefModel | undefined {
+  return readingModelFromEnv(env, "STRONG", fetchImpl)
+}
+
+/** The model that reads advisories and PoCs, from `POC_MODEL_*`, falling back to `STRONG_MODEL_*`. */
+export function pocModelFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  fetchImpl?: typeof fetch,
+): BriefModel | undefined {
+  return (env["POC_MODEL_BASE_URL"]?.trim() ?? "") !== ""
+    ? readingModelFromEnv(env, "POC", fetchImpl)
+    : readingModelFromEnv(env, "STRONG", fetchImpl)
 }
 
 /** A `BriefModel` over any OpenAI-compatible provider. */

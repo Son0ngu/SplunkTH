@@ -25,6 +25,7 @@ Copy `.env.example` to `.env`. `.env` is git-ignored.
 | `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` | no | Any OpenAI-compatible server (vLLM, llama.cpp, Ollama, a hosted API). Each takes precedence over its `DEEPSEEK_*` counterpart; a base URL without a key is a local server. Setting the URL or the key makes the console use provider `openai-compatible` |
 | `MODEL_HEADERS` | no | Extra request headers some gateways require (a session or client id), as a JSON object of strings, for example `{"x-opencode-session":"splunkth-planner"}`. `Authorization` is refused: the key goes in `MODEL_API_KEY` |
 | `STRONG_MODEL_BASE_URL`, `STRONG_MODEL_NAME`, `STRONG_MODEL_API_KEY`, `STRONG_MODEL_HEADERS` | no | The model that reads a brief the keyword table and the approved phrases leave unread ([How a brief is read](#how-a-brief-is-read)). Any OpenAI-compatible server; `STRONG_MODEL_NAME` is required with the URL. Unset, briefs are read without a model |
+| `POC_MODEL_BASE_URL`, `POC_MODEL_NAME`, `POC_MODEL_API_KEY`, `POC_MODEL_HEADERS` | no | The model that reads advisories and PoCs into observables ([Exploit intel](#exploit-intel)). Its own OpenAI-compatible server, so it can differ from the brief reader; unset, it falls back to `STRONG_MODEL_*` |
 | `MODEL_STRUCTURED_OUTPUT` | no | `off` (default), `json_object` or `json_schema`: constrain the planner's reply on a server that supports it ([Limits of one hunt](#limits-of-one-hunt)) |
 | `SPLUNKTH_MAX_APPROVAL_MODE` | no | Highest approval mode allowed: `manual`, `plan` or `auto` (default `auto`). A value that is not a mode stops the server |
 | `SPLUNK_MCP_ENDPOINT` | yes | Splunk MCP URL. `http://` only for loopback; remote must be `https://` |
@@ -659,7 +660,7 @@ JSON, capped at 1 MiB.
 | `GET`, `POST /api/admin/roles`; `POST /api/admin/roles/:id/delete` | List, create or change, and delete roles (`admin.platform`) |
 | `GET /api/observables` | Observable sets, newest first, and `readingModel` (`intel.read`); `503` without a database |
 | `GET /api/observables/:id` | One set with its masked source text (`intel.read`) |
-| `POST /api/observables` | Read a source: `{ title, sourceKind: advisory \| writeup \| report \| patch \| poc, text }` (at most 40,000 characters). `201` with the new set; `200` and `reused: true` for a source read before; `502` when the reading model fails; `503` without a reading model (`intel.manage`) |
+| `POST /api/observables` | Read a source: `{ title, sourceKind: advisory \| writeup \| report \| patch \| poc, text }` (at most 40,000 characters). `201` with the new set; `200` and `reused: true` for a source read before; `502` when the reading model fails; `503` without a reading model (`POC_MODEL_*` or `STRONG_MODEL_*`) (`intel.manage`) |
 | `POST /api/observables/:id/approve`, `…/reject` | `{ kept?: [positions], note? }`; once only, `409` after; an approved set keeps at least one value (`intel.manage`) |
 | `POST /api/observables/:id/hunt` | Start a hunt from an approved set: `{ approvalMode? }`; `202` with the run, which carries `seeds` and its `briefReading` (`hunt.start`) |
 | `POST /api/observables/:id/lab` | A person's lab replay: `{ result: caught \| missed, runId?, note? }`, approved sets only (`intel.manage`) |
