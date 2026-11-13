@@ -152,3 +152,21 @@ describe("SplOptimizer — a ranking carries its whole population", () => {
     assert.throws(() => spl({ groupBy: ["population_size"] }), /the search writes a column of that name/)
   })
 })
+
+describe("SplOptimizer — a value a search would read as a wildcard", () => {
+  const ranking = (extra: Partial<QueryIntent>): QueryIntent => ({ ...intent(), stage: "AGGREGATION", groupBy: ["host_name"], requiredFields: ["host_name"], ...extra })
+  const build = (extra: Partial<QueryIntent>) => () => new SplOptimizer().optimize(ranking(extra), MAPPING, ENVIRONMENT)
+
+  test("is not narrowed to, left out or followed: the search would mean something else", () => {
+    // Narrowed to `*` it would count every value; left out, it would empty the ranking behind it.
+    assert.throws(build({ entities: [{ field: "process_name", value: "*" }] }), /a value of process_name holds "\*", which a search reads as a wildcard/)
+    assert.throws(build({ exclude: [{ field: "process_name", value: "del *.tmp" }] }), /cannot be narrowed to, left out or followed exactly/)
+    assert.throws(build({ terms: [{ origin: "file_name", value: "a*b" }] }), /a value of file_name holds "\*"/)
+  })
+
+  test("leaves every other value as it was written", () => {
+    const spl = build({ entities: [{ field: "process_name", value: "cmd.exe /c dir C:\\Users" }], exclude: [{ field: "host_name", value: "web-01" }] })().spl
+    assert.ok(spl.includes('process_name="cmd.exe /c dir C:\\\\Users"'), spl)
+    assert.ok(spl.includes('NOT host_name="web-01"'), spl)
+  })
+})

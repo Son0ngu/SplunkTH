@@ -485,9 +485,26 @@ export function entityClauses(
     byField.set(entity.field, values)
   }
   return [...byField].map(([field, values]) => {
-    const terms = values.map((value) => `${field}="${escapeSplValue(value)}"`)
+    const terms = values.map((value) => `${field}="${exactValue(value, field)}"`)
     return terms.length === 1 ? terms[0]! : `(${terms.join(" OR ")})`
   })
+}
+
+/**
+ * An observed value as a search can match it exactly. A search reads `*` in a
+ * value as a wildcard and has no way to escape it: narrowed to such a value it
+ * would count other values too, and left out it would empty the ranking behind
+ * it. Neither is the question that was asked, so the search is not built.
+ *
+ * shortcut: such a value cannot be narrowed to, left out or followed. Upgrade
+ * to an exact `where` after the search when hunts need to drill into values
+ * that hold `*` (command lines).
+ */
+function exactValue(value: string, where: string): string {
+  if (value.includes("*")) {
+    throw new Error(`a value of ${where} holds "*", which a search reads as a wildcard: it cannot be narrowed to, left out or followed exactly. Read it in a ranking by ${where} instead`)
+  }
+  return escapeSplValue(value)
 }
 
 /**
@@ -517,8 +534,8 @@ export function termClauses(terms: QueryIntent["terms"]): string[] {
     if (!values.includes(term.value)) values.push(term.value)
     byOrigin.set(term.origin, values)
   }
-  return [...byOrigin.values()].map((values) => {
-    const quoted = values.map((value) => `"${escapeSplValue(value)}"`)
+  return [...byOrigin].map(([origin, values]) => {
+    const quoted = values.map((value) => `"${exactValue(value, origin)}"`)
     return quoted.length === 1 ? quoted[0]! : `(${quoted.join(" OR ")})`
   })
 }
@@ -552,7 +569,7 @@ function timelineSpl(
     // summaries cannot filter on, so this reads events: the value is also
     // given as a quoted term, which lets the index lexicon skip most of them.
     const head = [`index=${mapping.index}`, ...(mapping.sourcetype === undefined ? [] : [`sourcetype=${mapping.sourcetype}`])]
-    const literals = [...new Set(entities.map((entity) => entity.value))].map((value) => `"${escapeSplValue(value)}"`)
+    const literals = [...new Set(entities.map((entity) => entity.value))].map((value) => `"${exactValue(value, "the entity")}"`)
     return `search ${[...head, ...entityClauses(entities), ...literals, renderWindow(window)].join(" ")} | bin _time span=${spanSeconds}s | stats count by _time`
   }
   const terms = [`index=${mapping.index}`]

@@ -28,6 +28,7 @@ import { describe, it } from "node:test"
 
 import { QueryGuard } from "../../src/threat-hunting/planning/query-guard.ts"
 import { SplOptimizer } from "../../src/threat-hunting/planning/spl-optimizer.ts"
+import { hasSubsearch, termsOutsideQuotes } from "../../src/threat-hunting/planning/spl-text.ts"
 import {
   epochSecondsOf,
   isoOf,
@@ -464,5 +465,44 @@ describe("a 30-day default is CLAMPED at generation, never denied", () => {
     // type's constructor throws — so nothing can have reached the provider.
     assert.throws(() => guardedSearch(requested, BUDGET, decision, window), /DENIED/)
     assert.equal(provider.executedSearches.length, 0)
+  })
+})
+
+// ── a value that holds a quote ──────────────────────────────────────────────
+
+describe("the term reader and a value that holds a quote or a backslash", () => {
+  it("reads a value with an escaped quote as one term, and the time bound after it as terms", () => {
+    assert.deepEqual(termsOutsideQuotes('search ua="Mozilla\\"x" earliest=1 latest=2 | stats count'), ["search", 'ua="Mozilla\\"x"', "earliest=1", "latest=2", "|", "stats", "count"])
+    // A value ending in a backslash: the escaped backslash does not escape the closing quote.
+    assert.deepEqual(termsOutsideQuotes('path="C:\\\\" earliest=1'), ['path="C:\\\\"', "earliest=1"])
+    // An unterminated value still takes the rest with it: nothing inside it becomes a term.
+    assert.deepEqual(termsOutsideQuotes('ua="open earliest=1 | delete'), ['ua="open earliest=1 | delete'])
+  })
+
+  it("finds a subsearch after such a value, and none inside it", () => {
+    assert.equal(hasSubsearch('search ua="a\\"[x]" earliest=1'), false)
+    assert.equal(hasSubsearch('search ua="a\\"b" [search index=other] earliest=1'), true)
+  })
+
+  it("allows the search the builder writes for an entity whose value holds a quote, with its time bound read", () => {
+    const window = windowFrom(BOTS_FIRST, DAY)
+    const narrowed = intentFor(window, { entities: [{ field: "host_name", value: 'web"01\\' }] })
+    const mapping: TelemetryMapping = {
+      id: "mapping-time",
+      hypothesisId: "hypothesis-time",
+      observable: "process creation",
+      concept: "process creation",
+      index: "endpoint",
+      sourcetype: "acme:process",
+      fieldMapping: { host: "host_name" },
+      confidence: 1,
+      provenance: derived("test", 0.5),
+      verification: "verified",
+      reason: "test fixture",
+    }
+    const candidate = new SplOptimizer().optimize(narrowed, mapping, environment())
+    assert.ok(candidate.spl.includes('host_name="web\\"01\\\\"'), candidate.spl)
+    const decision = guard.evaluate(candidate, narrowed, BUDGET, environment())
+    assert.equal(decision.status, "ALLOW", decision.reasons.map((reason) => reason.message).join("; "))
   })
 })
