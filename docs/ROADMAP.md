@@ -51,7 +51,13 @@ little.
 |---|---|
 | The model measures a neighbour of what the brief asks | A hunt about password diversity ranks path variety and names the scanner |
 | A small population cannot be ranked | With fewer than five actors the evidence rules carry nothing; the result rests on an analyst |
-| The model provider is unreliable | Failures and empty replies end runs; local models are untested at scale |
+| The model provider is unreliable | Empty replies were the output limit being spent on reasoning (found in TH8: the limit is now 16,384 tokens and an empty reply says how it ended), and are asked for again inside the call. Network failures of a third-party proxy still end runs; local models are untested at scale |
+| A population whose median is 1 | Where most groups have one event, anything with ten is ten times the median. Each ranking keeps its 25 strongest as entities and the ledger keeps the rest; a robust statistic (a percentile, a deviation from the median) is not built |
+| The planner names more entities than the brief asks for | Each named entity is a proposal a person decides. A finding on an address on the other side of the estate than the brief places the actor is refused; one on an attribute of the actor (a path, a header) is not |
+| A name in a whitelist rule matches in any field | An address or range labels only address fields. An account or host name labels the same text wherever it appears, a field a client writes freely included; rules whose members name a field role are not built |
+| A whitelist rule's isolation is checked in one window | Once per rule and source, over the window of the ranking that first met a member, and for address members only. Everything else is labelled *unverified*, by name |
+| A clipped result is not reported as `partial` | The MCP client's check for the server's "limit reached" note never matches (a multi-line flag is missing; older than TH8). Rankings carry their population's own statistics and the rarity check compares the row count with the cap, so nothing reads a clipped result as complete today; turning the flag on needs each consumer reviewed (a sample of fields, a detection backtest) |
+| A value that holds `*` | It cannot be narrowed to, left out or followed: a search reads `*` as a wildcard. Command lines are the usual case; an exact `where` after the search is the upgrade |
 | Multi-stage briefs need several sources in order | No ordered timeline per host yet; linkage by a shared value is too easy to satisfy |
 | Fields with special names | Values inside JSON objects (`answers{}.name`) are reachable only when discovery lists them |
 | No detection for most concepts | The builder produces few field-bearing rules outside process telemetry |
@@ -71,15 +77,26 @@ An aggregate shape for "A then B on the same host": first time per host and
 stage across two sources, so chains (upload then execution, document then
 script, lookup then download) are measured, not inferred.
 
-### 3. Small populations
+### 3. Small populations and robust statistics
 
 Compare an actor with its own history (another period of the same source) when
-there are too few peers, so a lone brute-force source can be measured.
+there are too few peers, so a lone brute-force source can be measured. For a
+population whose median is 1, rank on a percentile or a deviation from the
+median beside the ratio.
+
+### 3a. Whitelist rules that name a role
+
+Members with a field role (an account, a host, a destination), rules about
+sessions that start at a privileged-access gateway, and a rule that covers one
+behaviour of a host (a destination, an endpoint, hours) and not the host.
 
 ### 4. Model resilience and choice
 
-Retry with backoff on provider failure, record latency per turn, and run the
-evaluation against a local model to see what it can carry.
+Done in TH8: an empty reply is asked for again inside the call's deadline, the
+output limit leaves room for reasoning, and an action the code refuses is shown
+to the planner on its next turn (before, it was not, and the planner sent the
+same action again). Still to do: backoff on network failure, latency per turn
+in the summary, and the evaluation against a local model.
 
 ### 5. Telemetry catalogue
 
