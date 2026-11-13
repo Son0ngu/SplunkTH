@@ -23,7 +23,7 @@
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
-import { randomBytes, timingSafeEqual } from "node:crypto"
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import {
   closeSync,
   existsSync,
@@ -89,6 +89,23 @@ import { KnownBenignDecisionError, PostgresKnownBenignStore } from "../threat-hu
 import { RoutineChecker } from "../threat-hunting/runtime/routine-checker.ts"
 import { PostgresHuntMemory } from "../threat-hunting/runtime/hunt-memory-store.ts"
 import { PostgresHuntRunIndex } from "../threat-hunting/runtime/run-index-store.ts"
+import { PostgresBriefVocabulary, VocabularyDecisionError } from "../threat-hunting/runtime/brief-vocabulary-store.ts"
+import { ObservableSetError, PostgresObservableStore } from "../threat-hunting/runtime/observable-store.ts"
+import { huntFromObservables, SOURCE_KINDS, type SourceKind } from "../threat-hunting/planning/exploit-observables.ts"
+import { readExploitSource } from "../threat-hunting/planning/exploit-reader.ts"
+import { normaliseBrief } from "../threat-hunting/planning/threat-interpreter.ts"
+import { briefDigest, briefModelFromEnv, readBrief, usedVocabulary, type BriefModel } from "../threat-hunting/planning/brief-reader.ts"
+import {
+  analystReading,
+  BRIEF_CONCEPTS,
+  BRIEF_DIMENSIONS,
+  BRIEF_SCOPES,
+  emptyReading,
+  needsModel,
+  readDeterministic,
+  type BriefReading,
+  type VocabularyEntry,
+} from "../threat-hunting/planning/brief-reading.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../threat-hunting/hunt-orchestrator.ts"
 import type { KnownBenignRegistry } from "../threat-hunting/analysis/recurrence.ts"
 import { CAPABILITIES, CAPABILITY_INFO } from "../access/roles.ts"
@@ -98,6 +115,8 @@ export interface FrontendDependencies {
   readonly knowledge?: KnowledgeProvider
   readonly planner?: HuntPlanner
   readonly now?: () => Date
+  /** The model that reads briefs; absent, it comes from `STRONG_MODEL_*`. */
+  readonly briefModel?: BriefModel
 }
 
 export interface FrontendServerOptions {
@@ -212,6 +231,16 @@ export async function startFrontendServer(
   const knownBenign = databaseUrl === "" ? undefined : new PostgresKnownBenignStore(openedStore, { now: clock })
   // What later hunts recall: analysts' answers, other hunts that met an entity, field profiles.
   const memory = databaseUrl === "" ? undefined : new PostgresHuntMemory(openedStore, { now: clock })
+  // How briefs are read: approved phrases, kept readings, needs no concept covers.
+  const vocabulary = databaseUrl === "" ? undefined : new PostgresBriefVocabulary(openedStore, { now: clock })
+  // What advisories, writeups and PoCs say exploitation leaves in logs.
+  const observableSets = databaseUrl === "" ? undefined : new PostgresObservableStore(openedStore, { now: clock })
+  const briefModel = dependencies?.briefModel ?? briefModelFromEnv(env)
+  // The approved phrases, held here so a brief they read is read at once; refreshed on each decision.
+  let approvedVocabulary: readonly VocabularyEntry[] = []
+  const refreshVocabulary = async (): Promise<void> => {
+    if (vocabulary !== undefined) approvedVocabulary = await vocabulary.approved().catch(() => approvedVocabulary)
+  }
   await consoleRoles?.ensureBuiltIns()
   const huntJobs = new HuntJobService({
     rootDirectory: stateRoot,
@@ -219,6 +248,26 @@ export async function startFrontendServer(
     planIndexes,
     now: clock,
     maxApprovalMode,
+    // Every brief is read before its plan, so the plan shows what the hunt will act on. The table
+    // and the approved phrases answer at once; only a brief they leave unread waits, and only for a model.
+    briefReader: (run, signal) => {
+      const first = readDeterministic(`${run.threat.title}\n${run.threat.text}`, approvedVocabulary)
+      if (!needsModel(first) || briefModel === undefined) {
+        if (vocabulary !== undefined) {
+          const used = usedVocabulary(first, approvedVocabulary)
+          void vocabulary.recordReading(run.runId, briefDigest(run.threat), first).catch(() => undefined)
+          if (used.length > 0) void vocabulary.used(used).catch(() => undefined)
+        }
+        return first
+      }
+      return readBrief({
+        threat: run.threat,
+        runId: run.runId,
+        signal,
+        ...(vocabulary === undefined ? {} : { memory: vocabulary }),
+        ...(briefModel === undefined ? {} : { model: briefModel }),
+      })
+    },
     runner: async ({ run, signal, actionExecutor, write }) => {
       const proposalName = `${safeId(run.threat.id)}.json`
       const reservation = reserveProposalPath(proposalsDir, proposalName)
@@ -238,22 +287,27 @@ export async function startFrontendServer(
               lines.push(line)
               write(line, data)
             },
-            dependencies: huntDependencies(
-              dependencies,
-              now,
-              env,
-              signal,
-              actionExecutor,
-              knownBenign,
-              memory === undefined ? undefined : { entityHistory: memory.forRun(run.runId), fieldCatalogue: memory },
-              ({ outcome, controller, startedAt, finishedAt }) => {
-                programExecution = executionFromOutcome(outcome, controller, {
-                  huntId: run.runId,
-                  startedAt,
-                  finishedAt,
-                })
-              },
-            ),
+            dependencies: {
+              ...huntDependencies(
+                dependencies,
+                now,
+                env,
+                signal,
+                actionExecutor,
+                knownBenign,
+                memory === undefined ? undefined : { entityHistory: memory.forRun(run.runId), fieldCatalogue: memory },
+                ({ outcome, controller, startedAt, finishedAt }) => {
+                  programExecution = executionFromOutcome(outcome, controller, {
+                    huntId: run.runId,
+                    startedAt,
+                    finishedAt,
+                  })
+                },
+              ),
+              // The brief as read and approved at the plan: what the hunt acts on.
+              ...(run.briefReading === undefined ? {} : { briefReading: run.briefReading }),
+              ...(run.seeds === undefined ? {} : { seeds: run.seeds }),
+            },
           })
         })
         const proposal = readableProposalName(reservation.path)
@@ -398,6 +452,163 @@ export async function startFrontendServer(
     if (method === "GET" && path === "/api/status") {
       sendJson(res, 200, { ok: true, data: await statusData(env, token, dependencies) })
       return
+    }
+
+    if (path === "/api/vocabulary" || path === "/api/vocabulary/needs" || path.startsWith("/api/vocabulary/")) {
+      if (vocabulary === undefined) {
+        sendJson(res, 503, { ok: false, error: "the brief vocabulary is kept in the database: set SPLUNKTH_DATABASE_URL" })
+        return
+      }
+      if (method === "GET" && path === "/api/vocabulary") {
+        sendJson(res, 200, { ok: true, data: (await vocabulary.list()) as unknown as Json, readingModel: briefModel !== undefined })
+        return
+      }
+      if (method === "GET" && path === "/api/vocabulary/needs") {
+        sendJson(res, 200, { ok: true, data: (await vocabulary.needs()) as unknown as Json })
+        return
+      }
+      const phraseDecision = /^\/api\/vocabulary\/([^/]+)\/(approve|reject)$/.exec(path)
+      if (method === "POST" && phraseDecision !== null) {
+        const body = await readJson(req)
+        const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
+        try {
+          const entry = await vocabulary.decide(decodeURIComponent(phraseDecision[1] ?? ""), {
+            decision: phraseDecision[2] === "approve" ? "approved" : "rejected",
+            by: principal.id,
+            ...(note === undefined ? {} : { note }),
+          })
+          await refreshVocabulary()
+          sendJson(res, 200, { ok: true, data: entry as unknown as Json })
+        } catch (error) {
+          if (!(error instanceof VocabularyDecisionError)) throw error
+          sendJson(res, error.status, { ok: false, error: error.message })
+        }
+        return
+      }
+    }
+
+    if (path === "/api/observables" || path.startsWith("/api/observables/")) {
+      if (observableSets === undefined) {
+        sendJson(res, 503, { ok: false, error: "observable sets are kept in the database: set SPLUNKTH_DATABASE_URL" })
+        return
+      }
+      try {
+        if (method === "GET" && path === "/api/observables") {
+          sendJson(res, 200, { ok: true, data: (await observableSets.list()) as unknown as Json, readingModel: briefModel !== undefined })
+          return
+        }
+        if (method === "POST" && path === "/api/observables") {
+          const body = await readJson(req)
+          const title = requiredString(body["title"], "title").slice(0, 160)
+          const sourceKind = body["sourceKind"]
+          if (!(SOURCE_KINDS as readonly unknown[]).includes(sourceKind)) {
+            throw new RequestBodyError(`\`sourceKind\` must be one of ${SOURCE_KINDS.join(", ")}`)
+          }
+          const source = requiredString(body["text"], "text")
+          const digest = createHash("sha256").update(normaliseBrief(source)).digest("hex")
+          // The same source read again: the set it already made, no second model call.
+          const known = await observableSets.bySource(digest)
+          if (known !== undefined) {
+            sendJson(res, 200, { ok: true, data: known as unknown as Json, reused: true })
+            return
+          }
+          if (briefModel === undefined) {
+            sendJson(res, 503, { ok: false, error: "no reading model is configured: set STRONG_MODEL_BASE_URL and STRONG_MODEL_NAME" })
+            return
+          }
+          const read = await readExploitSource({ text: source, model: briefModel })
+          if (!read.ok) {
+            sendJson(res, 502, { ok: false, error: read.reason })
+            return
+          }
+          const created = await observableSets.create({
+            title,
+            sourceKind: sourceKind as SourceKind,
+            sourceDigest: digest,
+            maskedSource: read.maskedSource,
+            cveIds: read.cveIds,
+            summary: read.summary,
+            model: briefModel.name,
+            observables: read.observables,
+            createdBy: principal.id,
+          })
+          sendJson(res, 201, { ok: true, data: created as unknown as Json })
+          return
+        }
+        const setRoute = /^\/api\/observables\/([^/]+)(?:\/(approve|reject|hunt|lab))?$/.exec(path)
+        if (setRoute !== null) {
+          const id = decodeURIComponent(setRoute[1] ?? "")
+          const action = setRoute[2]
+          if (method === "GET" && action === undefined) {
+            sendJson(res, 200, { ok: true, data: (await observableSets.get(id)) as unknown as Json })
+            return
+          }
+          if (method === "POST" && (action === "approve" || action === "reject")) {
+            const body = await readJson(req)
+            const kept = body["kept"]
+            if (kept !== undefined && !(Array.isArray(kept) && kept.every((entry) => Number.isInteger(entry)))) {
+              throw new RequestBodyError("`kept` is a list of observable positions")
+            }
+            const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
+            const decided = await observableSets.decide(id, {
+              decision: action === "approve" ? "approved" : "rejected",
+              by: principal.id,
+              ...(kept === undefined ? {} : { kept: kept as number[] }),
+              ...(note === undefined ? {} : { note }),
+            })
+            sendJson(res, 200, { ok: true, data: decided as unknown as Json })
+            return
+          }
+          if (method === "POST" && action === "hunt") {
+            const body = await readJson(req)
+            const set = await observableSets.get(id)
+            const observables = set.observables.filter((observable) => observable.kept)
+            if (set.state !== "approved" || observables.length === 0) {
+              sendJson(res, 409, { ok: false, error: "a hunt starts only from an approved set with at least one observable kept" })
+              return
+            }
+            const approvalMode = body["approvalMode"] === undefined ? undefined : parseApprovalMode(body["approvalMode"])
+            if (body["approvalMode"] !== undefined && approvalMode === undefined) throw new RequestBodyError("`approvalMode` must be manual, plan or auto")
+            const refusal = approvalMode === undefined ? undefined : modeRefusal(approvalMode)
+            if (refusal !== undefined) {
+              sendJson(res, 403, { ok: false, error: refusal })
+              return
+            }
+            const planned = huntFromObservables({ setId: set.id, title: set.title, cveIds: set.cveIds, observables })
+            const run = huntJobs.submit({
+              threat: planned.threat,
+              startedBy: principal.id,
+              planner: defaultProvider(env),
+              briefReading: planned.reading,
+              seeds: planned.seeds,
+              ...(approvalMode === undefined ? {} : { approvalMode }),
+            })
+            await observableSets.recordHunt(set.id, run.runId)
+            sendJson(res, 202, { ok: true, data: publicRun(run) })
+            return
+          }
+          if (method === "POST" && action === "lab") {
+            const body = await readJson(req)
+            const result = body["result"]
+            if (result !== "caught" && result !== "missed") throw new RequestBodyError("`result` must be caught or missed")
+            const runId = typeof body["runId"] === "string" && body["runId"].trim() !== "" ? body["runId"].trim() : undefined
+            if (runId !== undefined && huntJobs.runs.get(runId) === undefined) throw new RequestBodyError("`runId` names no hunt run")
+            const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
+            const recorded = await observableSets.recordLab(id, {
+              result,
+              by: principal.id,
+              ...(runId === undefined ? {} : { runId }),
+              ...(note === undefined ? {} : { note }),
+            })
+            sendJson(res, 200, { ok: true, data: recorded as unknown as Json })
+            return
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof ObservableSetError)) throw error
+        sendJson(res, error.status, { ok: false, error: error.message })
+        return
+      }
     }
 
     if (method === "GET" && path === "/api/known-benign") {
@@ -1107,6 +1318,8 @@ export async function startFrontendServer(
       sendJson(res, 200, {
         ok: true,
         data: huntJobs.approvals.list(status ?? undefined),
+        // What a plan's brief reading may be changed to: the closed lists the server checks against.
+        briefLists: { concepts: [...BRIEF_CONCEPTS], dimensions: [...BRIEF_DIMENSIONS], scopes: [...BRIEF_SCOPES] },
       })
       return
     }
@@ -1127,12 +1340,19 @@ export async function startFrontendServer(
       const body = await readJson(req)
       const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode)
       const decision = parseApprovalDecision({ ...body, operatorId }, req.headers["idempotency-key"], clock)
+      const approvalId = decodeURIComponent(approvalDecision[1] ?? "")
+      // A plan approved with the brief read differently: values from the lists only.
+      const briefReading = editedReading(body["briefReading"], huntJobs.approvals.getById(approvalId)?.runId)
       try {
         const run = await huntJobs.decideApproval({
-          approvalId: decodeURIComponent(approvalDecision[1] ?? ""),
+          approvalId,
           expectedRevision: requiredNumber(body["expectedRevision"], "expectedRevision"),
           decision,
+          ...(briefReading === undefined ? {} : { briefReading }),
         })
+        if (briefReading !== undefined && vocabulary !== undefined) {
+          await vocabulary.recordEdit(run.runId, briefDigest(run.threat), briefReading, operatorId).catch(() => undefined)
+        }
         sendJson(res, 200, { ok: true, data: run })
       } catch (error) {
         if (error instanceof StaleRunRevisionError) {
@@ -1185,6 +1405,7 @@ export async function startFrontendServer(
   const address = server.address()
   const port = typeof address === "object" && address !== null ? address.port : (options.port ?? DEFAULT_PORT)
   const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
+  await refreshVocabulary()
   huntJobs.recover()
   await runIndex?.sync(huntJobs.runs.list(Number.MAX_SAFE_INTEGER))
   // Answers given before the database kept them: written once, idempotently, in the background.
@@ -1252,6 +1473,26 @@ export async function startFrontendServer(
         error: `the cross-hunt graph is unavailable: ${error instanceof Error ? error.message : String(error)}`,
       })
       return undefined
+    }
+  }
+
+  /** The analyst's reading sent with a plan approval, checked against the lists; undefined when none was sent. */
+  function editedReading(raw: unknown, runId: string | undefined): BriefReading | undefined {
+    if (raw === undefined || raw === null) return undefined
+    const strings = (value: unknown): string[] | undefined =>
+      Array.isArray(value) && value.every((entry) => typeof entry === "string") ? (value as string[]) : undefined
+    const record = typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
+    const concepts = strings(record?.["concepts"])
+    const dimensions = strings(record?.["dimensions"])
+    const scope = record?.["scope"]
+    if (concepts === undefined || dimensions === undefined || (scope !== undefined && scope !== null && typeof scope !== "string")) {
+      throw new RequestBodyError("`briefReading` is { concepts: string[], dimensions: string[], scope?: string | null }")
+    }
+    const previous = (runId === undefined ? undefined : huntJobs.runs.get(runId)?.briefReading) ?? emptyReading()
+    try {
+      return analystReading(previous, { concepts, dimensions, ...(scope === undefined ? {} : { scope: scope as string | null }) })
+    } catch (error) {
+      throw new RequestBodyError(error instanceof Error ? error.message : String(error))
     }
   }
 

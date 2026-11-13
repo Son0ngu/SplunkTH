@@ -58,6 +58,9 @@ Thumbs.db
 scratch/
 *.local
 
+# Local coding-agent sessions, locks and learned workspace state
+.claude/
+
 # Local frontend state (proposals and program store)
 .splunkth/
 

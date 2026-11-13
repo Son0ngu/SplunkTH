@@ -229,6 +229,10 @@ export class SplOptimizer {
     for (const clause of entityClauses(intent.entities)) terms.push(clause)
     for (const clause of termClauses(intent.terms)) terms.push(clause)
     for (const clause of entityClauses(intent.exclude)) terms.push(`NOT ${clause}`)
+    for (const field of intent.present ?? []) {
+      if (!FIELD_NAME.test(field)) throw new Error(`not a field name: ${field}`)
+      terms.push(`${field}=*`)
+    }
 
     terms.push(renderWindow(window))
     const head = `search ${terms.join(" ")}`
@@ -482,6 +486,8 @@ export function entityClauses(
 
 /** The field a sample adds: the sourcetype's name in the index summaries, which a search-time rename hides. */
 export const INDEXED_SOURCETYPE_FIELD = "indexed_sourcetype"
+/** A field name a presence filter may render bare (`name=*`); anything else would be SPL syntax. */
+const FIELD_NAME = /^[A-Za-z_][\w.:-]*$/
 
 /** How many leading values of each field a describe aggregate returns. */
 export const DESCRIBE_TOP_VALUES = 5

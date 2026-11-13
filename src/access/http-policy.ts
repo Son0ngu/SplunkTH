@@ -12,6 +12,11 @@ export function policyFor(method: string, path: string): HttpPolicy | undefined 
   if (method === "POST" && (path === "/api/auth/login" || path === "/api/auth/logout" || path === "/api/auth/password")) return { resource: "session" }
   // Accounts and roles: who may do what.
   if (/^\/api\/admin\/(?:users|roles)(?:\/[^/]+(?:\/delete)?)?$/.test(path)) return { capability: "admin.platform", resource: "access" }
+  if (method === "GET" && (path === "/api/observables" || /^\/api\/observables\/[^/]+$/.test(path))) return { capability: "intel.read", resource: "observables" }
+  if (method === "POST" && /^\/api\/observables\/[^/]+\/hunt$/.test(path)) return { capability: "hunt.start", resource: path.slice(5) }
+  if (method === "POST" && (path === "/api/observables" || /^\/api\/observables\/[^/]+\/(?:approve|reject|lab)$/.test(path))) return { capability: "intel.manage", resource: path.slice(5) }
+  if (method === "GET" && (path === "/api/vocabulary" || path === "/api/vocabulary/needs")) return { capability: "hunt.read", resource: "vocabulary" }
+  if (method === "POST" && /^\/api\/vocabulary\/[^/]+\/(?:approve|reject)$/.test(path)) return { capability: "soc.manage", resource: path.slice(5) }
   if (method === "GET" && path === "/api/known-benign") return { capability: "hunt.read", resource: "known-benign" }
   if (method === "POST" && /^\/api\/known-benign\/[^/]+\/(?:approve|revoke)$/.test(path)) return { capability: "soc.manage", resource: path.slice(5) }
   if (method === "GET" && path === "/api/data/all") return { capability: "data.read", resource: "estate" }

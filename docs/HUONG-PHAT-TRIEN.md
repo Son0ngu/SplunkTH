@@ -559,7 +559,13 @@ vá (ví dụ 0,1).
 Mỗi exposure finding mức Ưu tiên trở lên tự sinh bốn việc:
 
 1. Một **threat brief** hỏi "lỗ hổng này đã bị khai thác ở đây chưa", chạy qua
-   động cơ hunt hiện có.
+   động cơ hunt hiện có. Khi analyst có sẵn advisory, writeup, report, bản vá
+   hoặc PoC công khai, trang **Exploit intel** đã làm được phần này (đã có):
+   model đọc văn bản đã che dữ liệu, chỉ trỏ vào các giá trị có nguyên văn trong
+   văn bản (đường dẫn, tham số, user agent, chuỗi payload, tiến trình, file),
+   analyst giữ hoặc bỏ từng giá trị rồi duyệt, hunt bắt đầu từ các giá trị đó
+   như entity `observable:<giá trị>`. PoC không bao giờ được chạy trong hệ
+   thống; một người chạy lại PoC trong lab và ghi lại hunt có bắt được không.
 2. Một **đề xuất detection** nếu hunt cho thấy có telemetry phù hợp.
 3. Một **thông báo cho chủ tài sản** kèm hạn xử lý.
 4. Một lần **kiểm tra lại sau khi vá** để đóng finding.

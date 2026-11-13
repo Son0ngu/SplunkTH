@@ -173,6 +173,8 @@ import type { DetectionCandidate } from "../types/detection.ts"
 import { derived } from "../types/provenance.ts"
 
 import { ThreatInterpreter } from "../planning/threat-interpreter.ts"
+import type { BriefReading } from "../planning/brief-reading.ts"
+import { SEED_FIELD, type HuntSeed } from "../planning/exploit-observables.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
 import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
@@ -237,6 +239,10 @@ export interface HuntControllerOptions {
   knownBenign?: KnownBenignRegistry
   /** What earlier hunts know about an entity (analyst answers, other hunts that met it), shown as a label. */
   entityHistory?: EntityHistory
+  /** The brief as read and approved before the plan: its concepts, dimensions and side replace the table's. */
+  briefReading?: BriefReading
+  /** Values the hunt starts from (an approved observable set): candidate entities from the first turn. */
+  seeds?: readonly HuntSeed[]
   /** Overridable so tests pin short windows. */
   defaultLookbackSeconds?: number
   /** §29: how long a planner call may take before it is a timeout. */
@@ -380,6 +386,8 @@ export class HuntController {
   readonly #fieldPreflight: boolean
   /** Samples read before aggregates, by source, window and filters; null when the sample did not complete. */
   readonly #samples = new Map<string, readonly DescribedField[] | null>()
+  /** Whether events carrying fields a sample missed were found in the window, by sample and fields. */
+  readonly #confirmations = new Map<string, boolean>()
   /** Per source, the names the index summaries know it by, when a sample showed they differ. */
   readonly #indexedNames = new Map<string, readonly string[]>()
   /** The hunt plan's questions, in the planner's words; `q<n>` is entry n-1. */
@@ -394,6 +402,8 @@ export class HuntController {
   readonly #openedSources = new Set<string>()
   readonly #knownBenign: KnownBenignRegistry | undefined
   readonly #entityHistory: EntityHistory | undefined
+  readonly #briefReading: BriefReading | undefined
+  readonly #seeds: readonly HuntSeed[]
   /** The recall label of each entity looked up so far; an id looked up with nothing recalled maps to "". */
   readonly #recall = new Map<string, string>()
   /** Entries in force when the hunt began. */
@@ -447,6 +457,8 @@ export class HuntController {
     this.#fieldPreflight = options.fieldPreflight ?? false
     this.#knownBenign = options.knownBenign
     this.#entityHistory = options.entityHistory
+    this.#briefReading = options.briefReading
+    this.#seeds = options.seeds ?? []
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
     this.#now = options.now ?? (() => new Date())
@@ -508,7 +520,7 @@ export class HuntController {
     this.#currentHuntId = huntId
 
     // ── 1. interpret + first hypothesis (deterministic, not planner-driven) ──
-    const behavior = this.interpreter.interpret(input)
+    const behavior = this.interpreter.interpret(input, this.#briefReading)
     const hypotheses: HuntingHypothesis[] = [this.hypothesisBuilder.build(input, behavior)]
     // §15: the baseline the FIRST turn's progress is measured against. Captured
     // here, before any turn runs, because a baseline taken after the turn would
@@ -516,6 +528,11 @@ export class HuntController {
     const transitions: HypothesisTransition[] = []
     const priorStatements = new Map<string, string[]>()
     const candidateEntities = new Map<string, CandidateEntity>()
+    // An observable's value is no field of any source: it is followed as a literal wherever it is searched.
+    for (const seed of this.#seeds) {
+      const id = `${SEED_FIELD}:${seed.value}`
+      if (!candidateEntities.has(id)) candidateEntities.set(id, { id, field: SEED_FIELD, value: seed.value, count: 0, seed: seed.label })
+    }
     const rejectedConclusions: { conclusion: HuntConclusion; reason: string }[] = []
     const recentActions: PlannerHuntState["recentActions"][number][] = []
 
@@ -1304,8 +1321,11 @@ export class HuntController {
     context: ApplyContext,
     /** Set by `#profileActivity`: the search is the system's own time profile, not a planner action. */
     timeline?: { readonly spanSeconds: number; readonly offsetSeconds: number; readonly into: ActivityBucket[] },
-    /** Set by the preflight and the time profile: a sample of the action's events, read into `into`. */
-    sample?: { readonly into: DescribedField[] },
+    /**
+     * Set by the preflight and the time profile: a sample of the action's events, read into `into`.
+     * With `present`, one event that carries those fields, anywhere in the window.
+     */
+    sample?: { readonly into: DescribedField[]; readonly present?: readonly string[] },
     /** Set by a rare aggregate: the values of its group-by field seen in the window before, read into `into`. */
     baseline?: { readonly into: Set<string> },
   ): Promise<AppliedAction> {
@@ -1395,7 +1415,7 @@ export class HuntController {
       timeline !== undefined
         ? { kind: "timeline", spanSeconds: timeline.spanSeconds }
         : sample !== undefined
-          ? { kind: "describe", sample: PREFLIGHT_SAMPLE }
+          ? { kind: "describe", sample: sample.present === undefined ? PREFLIGHT_SAMPLE : 1 }
           : undefined
     if (!system && action.type === "RUN_AGGREGATE_SEARCH" && action.measure !== undefined && action.measure !== "count") {
       // A measured field is named in the concept's language and translated
@@ -1507,6 +1527,7 @@ export class HuntController {
       ...(ownEntities.length > 0 ? { entities: ownEntities } : {}),
       ...(followed.length > 0 ? { terms: followed } : {}),
       ...(excluded.length > 0 ? { exclude: excluded.map((entity) => ({ field: entity.field, value: entity.value })) } : {}),
+      ...(sample?.present === undefined ? {} : { present: sample.present }),
       ...(timeline !== undefined && (this.#indexedNames.get(`${mapping.index}/${mapping.sourcetype ?? ""}`) ?? []).length > 0
         ? { indexedSourcetypes: this.#indexedNames.get(`${mapping.index}/${mapping.sourcetype ?? ""}`)! }
         : {}),
@@ -1631,7 +1652,22 @@ export class HuntController {
         // a method, a path, an event code the planner has not ranked yet.
         if (sampled !== null) offerLeadingValues(sampled, new Set(Object.values(mapping.fieldMapping)), context.candidateEntities)
       }
-      const problem = sampled === null ? undefined : preflightProblem(sampled, intent.requiredFields, mapping.concept, candidate.window)
+      let problem = sampled === null ? undefined : noEventProblem(sampled, mapping.concept, candidate.window)
+      // A field none of the newest events carries may still sit in older ones: one event that
+      // carries it, anywhere in the window, settles it before the aggregate is refused.
+      const missing = sampled === null || problem !== undefined ? [] : missingFields(sampled, intent.requiredFields)
+      if (missing.length > 0) {
+        const confirmKey = JSON.stringify([sampleKey, missing])
+        let confirmed = this.#confirmations.get(confirmKey)
+        if (confirmed === undefined) {
+          const into: DescribedField[] = []
+          const read = await this.#runSearch(action, stage, context, undefined, { into, present: missing })
+          // A check that did not complete says nothing: the aggregate runs as it would have.
+          confirmed = read.execution.status !== "ok" || sampleSize(into) > 0
+          this.#confirmations.set(confirmKey, confirmed)
+        }
+        problem = confirmed ? undefined : absentProblem(sampled ?? [], missing, mapping.concept, candidate.window)
+      }
       if (problem !== undefined) {
         this.#budget.refundSearch("aggregate")
         return {
@@ -3454,6 +3490,8 @@ interface CandidateEntity {
   standing?: ObservedEntity["standing"]
   /** Its other numbers from a profile aggregate. */
   measures?: Readonly<Record<string, number | string>>
+  /** Where a value the hunt started from came from (an approved observable set). */
+  seed?: string
 }
 
 interface Facts {
@@ -3559,40 +3597,54 @@ const PREFLIGHT_SAMPLE = 100
 /** How many fields a refusal names, most common first. */
 const MAX_NAMED_SAMPLE_FIELDS = 12
 
+/** The required fields no event of a sample carries. */
+function missingFields(sample: readonly DescribedField[], required: readonly string[]): string[] {
+  const carried = new Set(sample.filter((field) => field.events > 0).map((field) => field.field))
+  return [...new Set(required)].filter((field) => !carried.has(field))
+}
+
+/** The refusal once a search for events carrying the fields found none in the whole window. */
+function absentProblem(
+  sample: readonly DescribedField[],
+  missing: readonly string[],
+  concept: string,
+  window: { readonly earliest: string; readonly latest: string },
+): string {
+  const span = `${window.earliest.slice(0, 16)} to ${window.latest.slice(0, 16)}`
+  return (
+    `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} in no event of ${concept} this search matches from ${span}. ` +
+    `The latest ones carry: ${carriedNames(sample)}. Measure a field they carry, or look in another window.`
+  )
+}
+
+/** The fields a sample's events carry, most common first, as the planner is shown them. */
+function carriedNames(sample: readonly DescribedField[]): string {
+  const named = sample
+    .filter((field) => field.events > 0 && field.field !== INDEXED_SOURCETYPE_FIELD && !PLATFORM_FIELDS.test(field.field))
+    .sort((left, right) => right.events - left.events || left.field.localeCompare(right.field))
+    .slice(0, MAX_NAMED_SAMPLE_FIELDS)
+    .map((field) => `${field.field} (${field.events})`)
+  return named.join(", ") || "no field"
+}
+
 /** Events in a sample: every event carries the field the sample adds. */
 function sampleSize(fields: readonly DescribedField[]): number {
   return fields.reduce((most, field) => Math.max(most, field.events), 0)
 }
 
 /**
- * Why an aggregate is not worth running, read from a sample of the events its
- * filters match; undefined when it is. A field missing from the sample may
- * still sit in older events, so the refusal says how many events were read
- * and what they carry, and the planner can narrow to the events it wants.
+ * Why an aggregate is not worth running, from a sample of the events its
+ * filters match: none matches at all. Exact, since the sample is the newest
+ * matching events and holds none only when the window holds none.
  */
-function preflightProblem(
+function noEventProblem(
   sample: readonly DescribedField[],
-  required: readonly string[],
   concept: string,
   window: { readonly earliest: string; readonly latest: string },
 ): string | undefined {
-  const size = sampleSize(sample)
+  if (sampleSize(sample) > 0) return undefined
   const span = `${window.earliest.slice(0, 16)} to ${window.latest.slice(0, 16)}`
-  if (size === 0) {
-    return `no event of ${concept} matches this search's filters from ${span}: there is nothing to measure there. Check the values it narrows to, or look in another window.`
-  }
-  const carried = new Set(sample.filter((field) => field.events > 0).map((field) => field.field))
-  const missing = [...new Set(required)].filter((field) => !carried.has(field))
-  if (missing.length === 0) return undefined
-  const named = sample
-    .filter((field) => field.events > 0 && field.field !== INDEXED_SOURCETYPE_FIELD && !PLATFORM_FIELDS.test(field.field))
-    .sort((left, right) => right.events - left.events || left.field.localeCompare(right.field))
-    .slice(0, MAX_NAMED_SAMPLE_FIELDS)
-    .map((field) => `${field.field} (${field.events})`)
-  return (
-    `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} in none of the ${size} latest event(s) this search matches (${span}). ` +
-    `They carry: ${named.join(", ") || "no field"}. Measure a field they carry, or narrow to the events that carry ${missing.length === 1 ? "it" : "them"}.`
-  )
+  return `no event of ${concept} matches this search's filters from ${span}: there is nothing to measure there. Check the values it narrows to, or look in another window.`
 }
 
 /** The planner sees the newest few describe results; older ones stay in the summary. */

@@ -4,6 +4,8 @@ import type { JsonValue } from "../../types/json.ts"
 import { redactSecrets } from "../../util/redact.ts"
 import type { ThreatInput } from "../types/threat.ts"
 import type { HuntExecution } from "../types/program.ts"
+import type { BriefReading } from "../planning/brief-reading.ts"
+import type { HuntSeed } from "../planning/exploit-observables.ts"
 import { analyseSpl } from "../../permissions/spl-risk.ts"
 import { autoAccept, capMode } from "./approval-mode.ts"
 import { digestJson } from "./digest.ts"
@@ -58,6 +60,11 @@ export interface HuntJobServiceOptions {
   readonly now?: () => Date
   /** The deployment's ceiling: a mode above it is refused, and never acted on. */
   readonly maxApprovalMode?: HuntApprovalMode
+  /**
+   * Reads a submitted brief before its plan is asked for (`planning/brief-reader.ts`).
+   * Absent, the plan is asked for at once and the hunt reads the brief with the table.
+   */
+  readonly briefReader?: (run: HuntRunRecord, signal: AbortSignal) => BriefReading | Promise<BriefReading>
 }
 
 export interface SubmitHuntInput {
@@ -67,12 +74,18 @@ export interface SubmitHuntInput {
   readonly noExclusionsJustification?: string
   /** Absent means `manual`. The person in `startedBy` answers for what the mode accepts. */
   readonly approvalMode?: HuntApprovalMode
+  /** A reading the brief already has (a hunt written by code from an approved set): no reader is asked. */
+  readonly briefReading?: BriefReading
+  /** Values the hunt starts from. */
+  readonly seeds?: readonly HuntSeed[]
 }
 
 export interface DecideHuntApprovalInput {
   readonly approvalId: string
   readonly expectedRevision: number
   readonly decision: HuntApprovalDecision
+  /** A plan approved with the brief read differently: the analyst's reading, already checked against the lists. */
+  readonly briefReading?: BriefReading
 }
 
 type ApprovalWaiter = (decision: HuntApprovalDecision) => void
@@ -95,6 +108,8 @@ export class HuntJobService {
   readonly checkpoints: HuntCheckpointStore
   readonly #options: HuntJobServiceOptions
   readonly #active = new Map<string, { controller: AbortController; promise: Promise<void> }>()
+  /** Briefs being read before their plan, by run. */
+  readonly #reading = new Map<string, { controller: AbortController; promise: Promise<void> }>()
   readonly #waiters = new Map<string, ApprovalWaiter>()
   #closing = false
 
@@ -121,6 +136,7 @@ export class HuntJobService {
       ...(input.approvalMode === undefined
         ? {}
         : { approvalMode: input.approvalMode, approvalModeSetBy: input.startedBy }),
+      ...(input.seeds === undefined ? {} : { seeds: input.seeds }),
       startedAt: now,
       state: "queued",
       status: "queued — preparing a reviewable hunt plan",
@@ -130,8 +146,55 @@ export class HuntJobService {
       title: input.threat.title,
       startedBy: input.startedBy,
     })
-    run = this.#requestPlanApproval(run)
-    return this.#acceptPendingAutomatically(run) ?? run
+    return this.#readThenPlan(run, input.briefReading)
+  }
+
+  /**
+   * Reads the brief, keeps the reading on the run, then asks for the plan. A
+   * reader that answers at once is applied at once; one that must wait (a model,
+   * the database) leaves the run queued and asks for the plan when it answers.
+   * A reader that fails leaves no reading (the hunt reads the brief with the
+   * table, as before); a run cancelled meanwhile stays cancelled.
+   */
+  #readThenPlan(current: HuntRunRecord, given?: BriefReading): HuntRunRecord {
+    const reader = this.#options.briefReader
+    const plan = (run: HuntRunRecord, reading: BriefReading | undefined): HuntRunRecord => {
+      if (reading !== undefined) {
+        run = this.runs.update(run.runId, run.revision, (value) => ({ ...value, briefReading: reading, updatedAt: this.#now() }))
+        this.#emit(run.runId, "brief.read", reading as unknown as JsonValue)
+      }
+      run = this.#requestPlanApproval(run)
+      return this.#acceptPendingAutomatically(run) ?? run
+    }
+    if (given !== undefined) return plan(current, given)
+    if (reader === undefined) return plan(current, undefined)
+    if (this.#reading.has(current.runId)) return current
+    const controller = new AbortController()
+    let answer: BriefReading | Promise<BriefReading> | undefined
+    try {
+      answer = reader(current, controller.signal)
+    } catch {
+      answer = undefined
+    }
+    if (!(answer instanceof Promise)) return plan(current, answer)
+    const waiting = this.runs.update(current.runId, current.revision, (value) => ({ ...value, status: "queued — reading the brief", updatedAt: this.#now() }))
+    const promise = answer
+      .catch(() => undefined)
+      .then((reading) => {
+        if (this.#closing || controller.signal.aborted) return
+        const run = this.runs.get(current.runId)
+        if (run === undefined || run.state !== "queued" || run.pendingApprovalId !== undefined) return
+        plan(run, reading)
+      })
+      .catch(() => {})
+      .finally(() => this.#reading.delete(current.runId))
+    this.#reading.set(current.runId, { controller, promise })
+    return waiting
+  }
+
+  /** Resolves once every brief being read has been read (or given up). */
+  async briefsRead(): Promise<void> {
+    await Promise.allSettled([...this.#reading.values()].map((entry) => entry.promise))
   }
 
   /**
@@ -171,7 +234,7 @@ export class HuntJobService {
     if (run.revision !== input.expectedRevision) {
       throw new StaleRunRevisionError(input.expectedRevision, run.revision)
     }
-    return this.#applyDecision(run, approval, input.decision)
+    return this.#applyDecision(run, approval, input.decision, input.briefReading)
   }
 
   /** Records one decision, a person's or the approval mode's, and moves the hunt on. */
@@ -179,6 +242,7 @@ export class HuntJobService {
     current: HuntRunRecord,
     approval: HuntApprovalRequest,
     decision: HuntApprovalDecision,
+    briefReading?: BriefReading,
   ): HuntRunRecord {
     let run = current
     const decided = this.approvals.decide(
@@ -197,6 +261,10 @@ export class HuntJobService {
 
     if (approval.kind === "hunt-plan") {
       if (decided.status === "approved") {
+        if (briefReading !== undefined) {
+          run = this.runs.update(run.runId, run.revision, (value) => ({ ...value, briefReading, updatedAt: this.#now() }))
+          this.#emit(run.runId, "brief.edited", { operatorId: decision.operatorId, reading: briefReading as unknown as JsonValue })
+        }
         run = this.#transition(run, "queued", "plan approved — hunt queued", {
           pendingApprovalId: undefined,
         })
@@ -251,6 +319,7 @@ export class HuntJobService {
     }
     const active = this.#active.get(runId)
     active?.controller.abort()
+    this.#reading.get(runId)?.controller.abort()
     if (current.pendingApprovalId !== undefined) {
       const approval = this.approvals.get(runId, current.pendingApprovalId)
       if (approval?.status === "pending") this.approvals.supersede(runId, current.pendingApprovalId)
@@ -418,6 +487,10 @@ export class HuntJobService {
           .forRun(run.runId)
           .some((approval) => approval.kind === "hunt-plan" && approval.status === "approved")
         if (approved) this.start(run.runId)
+        // Stopped while its brief was being read: read it again.
+        else if (run.state === "queued" && run.pendingApprovalId === undefined && this.approvals.forRun(run.runId).length === 0) {
+          this.#readThenPlan(run)
+        }
       }
       if (["awaiting-evidence-approval", "awaiting-scope-approval"].includes(run.state) && run.pendingApprovalId !== undefined) {
         const approval = this.approvals.get(run.runId, run.pendingApprovalId)
@@ -434,6 +507,7 @@ export class HuntJobService {
   async close(): Promise<void> {
     this.#closing = true
     for (const active of this.#active.values()) active.controller.abort()
+    for (const reading of this.#reading.values()) reading.controller.abort()
     for (const [approvalId, waiter] of this.#waiters) {
       waiter({
         kind: "deny",
@@ -443,7 +517,7 @@ export class HuntJobService {
         idempotencyKey: `shutdown-${approvalId}`,
       })
     }
-    await Promise.allSettled([...this.#active.values()].map((entry) => entry.promise))
+    await Promise.allSettled([...this.#active.values(), ...this.#reading.values()].map((entry) => entry.promise))
   }
 
   async #execute(runId: string, controller: AbortController): Promise<void> {
@@ -707,6 +781,7 @@ export class HuntJobService {
       threat: next.threat as unknown as JsonValue,
       indexes: [...indexes],
       planner: next.planner,
+      ...(next.briefReading === undefined ? {} : { briefReading: next.briefReading as unknown as JsonValue }),
       authority: ["metadata", "aggregate", "evidence-with-separate-approval"],
       ...(socContext === undefined ? {} : { socContext }),
     })

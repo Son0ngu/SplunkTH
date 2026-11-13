@@ -126,6 +126,12 @@ export interface QueryIntent {
    */
   exclude?: readonly { readonly field: string; readonly value: string }[]
   /**
+   * Fields every matched event must carry (`field=*`). How the read before an
+   * aggregate confirms that a field missing from its sample is in no event of
+   * the window, rather than only in none of the newest ones.
+   */
+  present?: readonly string[]
+  /**
    * For a timeline only: the names the index summaries know this sourcetype
    * by, when a search-time rename makes them differ from `sourcetypes`.
    * Learned from a sample's `indexed_sourcetype`, never configured.

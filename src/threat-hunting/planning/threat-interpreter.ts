@@ -38,9 +38,10 @@ import type {
   ThreatInput,
 } from "../types/threat.ts"
 import { userFact } from "../types/provenance.ts"
+import type { BriefReading } from "./brief-reading.ts"
 
 /** Concepts the mapper and the fake environment's vocabulary agree on. */
-const CONCEPT = {
+export const CONCEPT = {
   processCreation: "process creation",
   networkConnection: "network connection",
   httpRequest: "http request",
@@ -164,6 +165,49 @@ const ENTITY_PATTERNS: readonly { pattern: RegExp; type: string; role: BehaviorE
   { pattern: /\bscheduled task\b/i, type: "scheduled-task", role: "target" },
 ]
 
+/** A brief in the form every reader matches against: lowercase, NFC, one space between words. */
+export function normaliseBrief(text: string): string {
+  return text.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim()
+}
+
+/**
+ * What the built-in table reads, each item with the words that matched. The
+ * same matches `interpret` uses, so the reading shown to an analyst is the one
+ * the hunt acts on.
+ */
+export function tableReading(normalised: string): {
+  readonly concepts: readonly { readonly value: string; readonly quote: string }[]
+  readonly dimensions: readonly { readonly value: "volume" | "breadth" | "linkage" | "length"; readonly quote: string }[]
+  readonly scope?: { readonly value: "external" | "internal"; readonly quote: string }
+} {
+  const first = <T extends { pattern: RegExp }>(signals: readonly T[]) =>
+    signals.flatMap((signal) => {
+      const match = signal.pattern.exec(normalised)
+      return match === null ? [] : [{ signal, quote: match[0] }]
+    })
+  const concepts = new Map<string, string>()
+  for (const { signal, quote } of first(SIGNALS)) if (!concepts.has(signal.concept)) concepts.set(signal.concept, quote)
+  const scopes = first(SOURCE_SCOPE_SIGNALS)
+  return {
+    concepts: [...concepts].map(([value, quote]) => ({ value, quote })),
+    dimensions: first(DIMENSION_SIGNALS).map(({ signal, quote }) => ({ value: signal.dimension, quote })),
+    // A brief naming both sides has placed the source nowhere.
+    ...(scopes.length === 1 ? { scope: { value: scopes[0]!.signal.scope, quote: scopes[0]!.quote } } : {}),
+  }
+}
+
+/** The surface a concept belongs to, for a concept a reader found that no table signal did. */
+const SURFACE_OF: Readonly<Record<string, Signal["surface"]>> = {
+  [CONCEPT.processCreation]: "process",
+  [CONCEPT.networkConnection]: "network",
+  [CONCEPT.httpRequest]: "network",
+  [CONCEPT.payloadDownload]: "network",
+  [CONCEPT.fileCreation]: "file",
+  [CONCEPT.authentication]: "auth",
+  [CONCEPT.credentialAccess]: "auth",
+  [CONCEPT.accountModification]: "auth",
+}
+
 /** Imperative action descriptions, in the order they are reported. */
 const SENTENCE_SPLIT = /(?<=[.;!?])\s+|\n+/
 
@@ -175,12 +219,28 @@ export class ThreatInterpreter {
    * supplied. That is the §5 constraint expressed as a type rather than as a
    * rule someone has to remember.
    */
-  interpret(input: ThreatInput): ThreatBehavior {
+  interpret(input: ThreatInput, reading?: BriefReading): ThreatBehavior {
     const text = `${input.title}\n${input.text}`
     // One space between words: a brief wraps its lines wherever it likes.
     const haystack = text.toLowerCase().replace(/\s+/g, " ")
 
-    const matched = SIGNALS.filter((signal) => signal.pattern.test(haystack))
+    const tableMatched = SIGNALS.filter((signal) => signal.pattern.test(haystack))
+    // An approved reading decides the concepts: one the table missed joins its surface,
+    // one the analyst removed leaves it.
+    const matched =
+      reading === undefined
+        ? tableMatched
+        : [
+            ...tableMatched.filter((signal) => reading.concepts.some((concept) => concept.value === signal.concept)),
+            ...reading.concepts
+              .filter((concept) => !tableMatched.some((signal) => signal.concept === concept.value) && SURFACE_OF[concept.value] !== undefined)
+              .map((concept): Signal => ({
+                pattern: /$^/,
+                concept: concept.value,
+                surface: SURFACE_OF[concept.value]!,
+                evidence: `read by ${concept.origin}: "${concept.quote}"`,
+              })),
+          ]
 
     const process = this.#processBehavior(matched)
     const network = this.#networkBehavior(matched)
@@ -204,11 +264,14 @@ export class ThreatInterpreter {
       authentication,
       file,
       requiredTelemetryConcepts,
-      claimedDimensions: DIMENSION_SIGNALS.filter((signal) => signal.pattern.test(haystack))
-        .map((signal) => signal.dimension)
-        .sort(),
-      ...claimedSourceScope(haystack),
-      uncertainty: this.#uncertainty(input, matched, entities),
+      claimedDimensions:
+        reading === undefined
+          ? DIMENSION_SIGNALS.filter((signal) => signal.pattern.test(haystack))
+              .map((signal) => signal.dimension)
+              .sort()
+          : [...new Set(reading.dimensions.map((dimension) => dimension.value))].sort(),
+      ...(reading === undefined ? claimedSourceScope(haystack) : reading.scope === undefined ? {} : { claimedSourceScope: reading.scope.value }),
+      uncertainty: [...this.#uncertainty(input, matched, entities), ...(reading?.uncertainty ?? [])],
       provenance: userFact(`threat-input:${input.id}`),
     }
   }

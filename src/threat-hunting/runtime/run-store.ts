@@ -32,6 +32,7 @@ export interface CreateHuntRunInput {
   readonly noExclusionsJustification?: string
   readonly approvalMode?: HuntApprovalMode
   readonly approvalModeSetBy?: string
+  readonly seeds?: HuntRunRecord["seeds"]
   readonly startedAt: string
   readonly state?: HuntRunState
   readonly status?: string
@@ -118,6 +119,7 @@ export class HuntRunStore {
         : { noExclusionsJustification: input.noExclusionsJustification }),
       ...(input.approvalMode === undefined ? {} : { approvalMode: input.approvalMode }),
       ...(input.approvalModeSetBy === undefined ? {} : { approvalModeSetBy: input.approvalModeSetBy }),
+      ...(input.seeds === undefined || input.seeds.length === 0 ? {} : { seeds: input.seeds }),
       state,
       status: input.status ?? state,
       startedAt: input.startedAt,

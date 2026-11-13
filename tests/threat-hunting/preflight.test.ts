@@ -6,6 +6,7 @@
  *
  * Fixture: the web estate. A sample of its events carries src_ip, uri_path and
  * method, but no user_agent. Its index summaries know it as "web:access:raw".
+ * Whether older events carry user_agent is what each test's confirming reply says.
  */
 
 import assert from "node:assert/strict"
@@ -42,6 +43,13 @@ const EMPTY_NARROWED: ScriptedReply = { match: new RegExp(`src_ip="10\\.0\\.0\\.
 const SAMPLE: ScriptedReply = { match: new RegExp(` ${ESCAPED_TAIL}$`), rows: SAMPLE_ROWS }
 const BY_SOURCE: ScriptedReply = { match: /\| stats (count|dc\(uri_path\) as count) by src_ip/, rows: [{ src_ip: "203.0.113.7", count: 21_000 }, ...[5, 6, 7, 8, 9].map((host) => ({ src_ip: `10.0.0.${host}`, count: 300 }))] }
 
+/** The search that settles a field the sample missed: one event of the window that carries it. */
+const CONFIRM_TAIL = "user_agent=* earliest="
+const CONFIRMED: ScriptedReply = {
+  match: /user_agent=\* earliest=\d+ latest=\d+ \| head 1 \|/,
+  rows: [field("user_agent", 1, [{ value: "sqlmap/1.4", count: 1 }]), field("indexed_sourcetype", 1, [{ value: "web:access:raw", count: 1 }])],
+}
+
 const VERIFY: HuntAction = { type: "VERIFY_TELEMETRY", hypothesisId: H, concepts: ["http request"], reason: "confirm HTTP telemetry" }
 const aggregate = (patch: Partial<Extract<HuntAction, { type: "RUN_AGGREGATE_SEARCH" }>> = {}): HuntAction => ({
   type: "RUN_AGGREGATE_SEARCH", hypothesisId: H, objective: "rank sources", concepts: ["http request"], desiredTimeRangeSeconds: WEEK, groupBy: ["source"], reason: "rank", ...patch,
@@ -75,17 +83,36 @@ describe("the read before an aggregate", () => {
     assert.equal(sampleRecord?.stage, "DISCOVERY")
     assert.equal(result.summary.statistics.searches.samples, 1)
     assert.equal(result.summary.statistics.searches.aggregate, 2)
+    // The sample carried every field: nothing to confirm.
+    assert.ok(!splunk.seen.some((spl) => spl.includes("| head 1 |")))
   })
 
-  it("refuses an aggregate measuring a field no sampled event carries, names what they carry, and gives the search back", async () => {
+  it("refuses an aggregate measuring a field no event of the window carries, once one search for it finds none, names what they carry, and gives the search back", async () => {
     const { splunk, planner, controller, outcome } = hunt([VERIFY, aggregate({ measure: "distinct", measureField: "user_agent" }), INCONCLUSIVE])
     await outcome
+    assert.equal(splunk.seen.filter((spl) => spl.includes(CONFIRM_TAIL) && spl.includes("| head 1 |")).length, 1)
     assert.ok(!splunk.seen.some((spl) => spl.includes("dc(user_agent)")))
     const detail = refusals(controller).find((line) => line.includes("user_agent")) ?? ""
-    assert.match(detail, /^user_agent is in none of the 100 latest event\(s\) this search matches/)
-    assert.match(detail, /They carry: method \(100\), src_ip \(100\), uri_path \(100\)\. Measure a field they carry, or narrow to the events that carry it\./)
+    assert.match(detail, /^user_agent is in no event of http request this search matches from \S+ to \S+\. /)
+    assert.match(detail, /The latest ones carry: method \(100\), src_ip \(100\), uri_path \(100\)\. Measure a field they carry, or look in another window\./)
     assert.doesNotMatch(detail, /indexed_sourcetype/)
     assert.equal(planner.states.at(-1)?.budgetRemaining.aggregateSearchesRemaining, DEFAULT_PLANNER_BUDGET.maxAggregateSearches)
+  })
+
+  it("runs the aggregate when the newest events lack its field but an older one carries it", async () => {
+    const { splunk, controller, outcome } = hunt([VERIFY, aggregate({ measure: "distinct", measureField: "user_agent" }), INCONCLUSIVE], { replies: [CONFIRMED, EMPTY_NARROWED, SAMPLE, BY_SOURCE] })
+    const result = await outcome
+    assert.ok(splunk.seen.some((spl) => spl.includes("| stats dc(user_agent) as count by src_ip")))
+    assert.ok(!refusals(controller).some((line) => line.includes("user_agent")))
+    // The sample and the confirming read are both the system's discovery.
+    assert.equal(result.summary.statistics.searches.samples, 2)
+  })
+
+  it("runs the aggregate when the confirming search fails: a failed read says nothing", async () => {
+    const failing: ScriptedReply = { match: CONFIRMED.match, error: "search head unavailable" }
+    const { splunk, outcome } = hunt([VERIFY, aggregate({ measure: "distinct", measureField: "user_agent" }), INCONCLUSIVE], { replies: [failing, EMPTY_NARROWED, SAMPLE, BY_SOURCE] })
+    await outcome
+    assert.ok(splunk.seen.some((spl) => spl.includes("| stats dc(user_agent) as count by src_ip")))
   })
 
   it("refuses an aggregate whose filters match no event, without running it", async () => {
@@ -94,6 +121,8 @@ describe("the read before an aggregate", () => {
     await outcome
     assert.ok(!splunk.seen.some((spl) => spl.includes('src_ip="10.0.0.5"') && spl.includes("| stats count by uri_path")))
     assert.ok(refusals(controller).some((line) => /^no event of http request matches this search's filters from .*: there is nothing to measure there/.test(line)))
+    // No matching event at all is exact: nothing to confirm.
+    assert.ok(!splunk.seen.some((spl) => spl.includes("| head 1 |")))
   })
 
   it("is off unless asked for", async () => {

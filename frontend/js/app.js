@@ -8,6 +8,8 @@ import {
   hunts,
   knownBenign,
   notFound,
+  observables,
+  vocabulary,
   overview,
   program,
   profile,
@@ -25,6 +27,8 @@ const ROUTES = [
   { route: "data", title: "Data", href: "#/data", view: data, capability: "data.read" },
   { route: "baseline", title: "Baseline", href: "#/baseline", view: baseline, capability: "hunt.start" },
   { route: "known-benign", title: "Known benign", href: "#/known-benign", view: knownBenign, capability: "hunt.read" },
+  { route: "vocabulary", title: "Brief vocabulary", href: "#/vocabulary", view: vocabulary, capability: "hunt.read" },
+  { route: "observables", title: "Exploit intel", href: "#/observables", view: observables, capability: "intel.read" },
   { route: "status", title: "Status", href: "#/status", view: status },
   { route: "profile", title: "Profile", href: "#/profile", view: profile },
   { route: "access", title: "Access", href: "#/access", view: access, capability: "admin.platform" },
@@ -43,6 +47,7 @@ const paletteInput = document.getElementById("palette-input")
 const paletteList = document.getElementById("palette-list")
 const consoleStateText = document.getElementById("console-state-text")
 const themeButton = document.getElementById("theme")
+const favicon = document.getElementById("app-favicon")
 const accountMenu = document.getElementById("account-menu")
 const accountTheme = document.getElementById("account-theme")
 const accountSignout = document.getElementById("account-signout")
@@ -114,6 +119,7 @@ function nextTheme() {
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme
+  favicon.href = `/icons/favicon-${theme}.svg`
   themeButton.textContent = THEME_ICONS[theme]
   accountTheme.querySelector("span").textContent = THEME_ICONS[theme]
   themeButton.setAttribute("aria-label", `Switch to ${nextTheme()} theme`)

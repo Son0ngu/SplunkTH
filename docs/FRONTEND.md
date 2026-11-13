@@ -11,10 +11,12 @@ is one blurred light layer (mint, blue, violet) that drifts slowly behind the
 page; tiles are translucent glass over it, with a hairline border and a top
 highlight. Bento tiles group metrics and workflow modules: a row of four metric
 cards, then an 8 + 4 split, then full-width tables for dense evidence. Dark is
-the default; the light theme overrides the same semantic tokens.
+the default; light and graphite override the same semantic tokens. The brand
+mark follows those tokens, and the browser favicon switches among the matching
+dark, light and graphite SVG assets when Appearance changes.
 
 Every value comes from `frontend/styles/tokens.css`. Status is conveyed by text
-and shape as well as colour. Body and muted text meet WCAG AA in both themes.
+and shape as well as colour. Body and muted text meet WCAG AA in all three themes.
 In the light theme every pair the console renders was computed, not judged by
 eye: text on each surface (with the aurora tint under it) is at least 4.5:1;
 pill text on its tinted fill is at least 4.5:1; the edge of a text field or
@@ -145,6 +147,18 @@ remaining hardening items are tracked in
   permission approval.
 - `Program` owns explicit program membership. Completing an ad-hoc hunt does not
   silently create a program hunt.
+- `Exploit intel` (`#/observables`, `intel.read`; reading a source, deciding
+  and recording a lab replay need `intel.manage`; starting a hunt needs
+  `hunt.start`) owns observable sets: the source form, one card per set with
+  its values (stage, kind, value, quote, a keep checkbox while proposed),
+  Approve kept / Reject, Start hunt (opens the new run), the masked source on
+  request, and the lab replay form on an approved set. Reading takes up to two
+  minutes; the button says so while it waits.
+- `Vocabulary` (`#/vocabulary`, `hunt.read`; decisions need `soc.manage`) owns
+  the phrases briefs are read with: proposed, approved, rejected, how often each
+  was used, the words it came from, and the needs no concept covers. It reads
+  `GET /api/vocabulary` and `/needs` and shows only whether a reading model is
+  configured, never which one.
 
 ### Run presentation
 
@@ -222,7 +236,7 @@ browser); entities are kept most important first. Large limits cost frame
 rate. The wheel zooms only when the canvas has focus (after a click)
 or with Ctrl held, so passing over the graph never traps page scrolling. Node
 kinds differ by shape as well as colour. Colours come from the `--graph-*`
-tokens in both themes.
+tokens in all three themes.
 
 The tile has two scopes, chosen by a segmented switch in its head. **This
 hunt** is the graph above. **All hunts** renders `GET /api/graph`, the same
@@ -253,7 +267,12 @@ Before SOC can decide, the drawer shows:
 - raw-event and result-row caps;
 - `join`, `transaction`, `map`, wildcard and forbidden-command risk flags;
 - remaining run budget and request digest;
-- whether the decision is once-only or scoped.
+- whether the decision is once-only or scoped;
+- for a plan, **Brief read as**: the concept, dimension and side toggles
+  (`.brief-reading`), pressed as read, each titled with who read it and the
+  quoted words, from the lists `GET /api/approvals` returns in `briefLists`.
+  Approving with different toggles sends `briefReading: { concepts,
+  dimensions, scope }`; unchanged toggles send nothing.
 
 Actions are `Approve once`, `Approve this scope`, `Request revision` and `Deny`.
 Every action requires an authenticated operator id, a comment and the run
