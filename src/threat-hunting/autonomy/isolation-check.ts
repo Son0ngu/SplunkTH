@@ -24,7 +24,6 @@
 import { isIP } from "node:net"
 
 import type { WhitelistRule } from "../analysis/whitelist.ts"
-import { fieldKind } from "../planning/field-kinds.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
 import { SplOptimizer } from "../planning/spl-optimizer.ts"
 import { accountsForEmptyResult, guardedSearch, type SplunkProvider } from "../splunk/splunk-provider.ts"
@@ -75,14 +74,26 @@ export function addressMembers(rule: Pick<WhitelistRule, "members">): string[] {
   })
 }
 
-/** The two address fields of a source, when it has exactly two: the pair a connection is read from. */
+/**
+ * The two address fields of a source: the pair a connection is read from.
+ *
+ * A field counts when every sample of it is an IP address: a hardware address
+ * is not one. A source often names one end twice (the client's address under
+ * two names), so when more than two fields qualify, a field whose samples
+ * repeat an earlier field's is that same end and is left out. Exactly two
+ * ends, or no pair: with three different ones there is no telling which two a
+ * connection runs between.
+ */
 export function addressPair(mapping: Pick<TelemetryMapping, "sourcetype" | "fieldMapping">, fields: readonly FieldProfile[]): readonly [string, string] | undefined {
   const own = [...new Set(Object.values(mapping.fieldMapping))]
-  const addresses = own.filter((name) => {
+  const sampled = own.flatMap((name) => {
     const profile = fields.find((field) => field.name === name && (mapping.sourcetype === undefined || field.sourcetype === mapping.sourcetype))
-    return profile !== undefined && fieldKind(profile.sampleValues) === "address"
+    const samples = (profile?.sampleValues ?? []).map((sample) => sample.trim()).filter((sample) => sample !== "" && sample !== "-")
+    return samples.length > 0 && samples.every((sample) => isIP(sample) !== 0) ? [{ name, signature: [...samples].sort().join("\u0000") }] : []
   })
-  return addresses.length === 2 ? [addresses[0]!, addresses[1]!] : undefined
+  if (sampled.length === 2) return [sampled[0]!.name, sampled[1]!.name]
+  const ends = sampled.filter((field, index) => sampled.findIndex((other) => other.signature === field.signature) === index)
+  return ends.length === 2 ? [ends[0]!.name, ends[1]!.name] : undefined
 }
 
 export class IsolationChecker {

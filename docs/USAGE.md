@@ -580,9 +580,11 @@ observable set) is followed, whitelisted or not.
 A rule has a `condition`: what a search can check about its reason. `none`
 states nothing checkable. `isolated` says the members talk only to each other
 (a lab range), and a hunt that meets a member checks it once per rule and
-source, with two searches of its own, in a source whose events carry exactly
-two address fields: members in one field beside an address outside the rule in
-the other, then the reverse. A member either search returns **loses the label
+source, with two searches of its own, in a source whose events carry the two
+ends of a connection: two fields whose values are all IP addresses (a hardware
+address is not one, and a second name for the same end, such as the client's
+address under two names, is left out). Members in one field beside an address
+outside the rule in the other, then the reverse. A member either search returns **loses the label
 in that hunt**, in whatever field an earlier ranking labelled it, and is
 investigated like any other entity; the summary names it and the ledger shows
 why. The check reads the window of the ranking that first met a member, and

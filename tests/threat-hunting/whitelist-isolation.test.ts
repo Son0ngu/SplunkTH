@@ -46,6 +46,25 @@ describe("the isolation check of a whitelist rule", () => {
     assert.equal(addressPair({ sourcetype: "web:access", fieldMapping: { source: "src_ip", request: "uri_path" } }, estate().fields), undefined)
   })
 
+  it("finds the pair in a source that names one end twice and carries hardware addresses", () => {
+    const field = (name: string, sampleValues: string[]) => ({ name, type: "string", coverage: 1, sampleValues, sourcetype: "net:flow", verifiedAt: "2026-08-29T00:00:00.000Z" })
+    const flow = [
+      field("src_ip", ["203.0.113.7", "10.0.0.5"]),
+      // The client's address under a second name, and two hardware addresses.
+      field("c_ip", ["10.0.0.5", "203.0.113.7"]),
+      field("dest_ip", ["10.0.0.40", "-"]),
+      field("src_mac", ["00:0c:29:c4:02:7e"]),
+      field("dest_mac", ["08:5b:0e:93:92:af"]),
+      field("uri_path", ["/login"]),
+    ]
+    const mapping = (names: string[]) => ({ sourcetype: "net:flow", fieldMapping: Object.fromEntries(names.map((name) => [name, name])) })
+    assert.deepEqual(addressPair(mapping(["src_ip", "c_ip", "dest_ip", "src_mac", "dest_mac", "uri_path"]), flow), ["src_ip", "dest_ip"])
+    // Three different ends: no telling which two a connection runs between.
+    assert.equal(addressPair(mapping(["src_ip", "dest_ip", "nat_ip"]), [...flow, field("nat_ip", ["198.51.100.9"])]), undefined)
+    // Two fields with the same samples are still two ends when they are the only two.
+    assert.deepEqual(addressPair(mapping(["src_ip", "c_ip"]), flow), ["src_ip", "c_ip"])
+  })
+
   it("holds when neither direction shows a member beside an outside address", async () => {
     const { splunk, result } = check([])
     const outcome = await result
