@@ -24,7 +24,7 @@ const REQUEST: InvestigationRequest = {
   otherSources: [{ index: "web", sourcetype: "web:access" }, { index: "net", sourcetype: "fw:traffic" }, { index: "host", sourcetype: "proc:start" }],
 }
 const field = (name: string, count: number, top: [string, number][]) => ({ field: name, count, distinct_count: top.length, values: JSON.stringify(top.map(([value, n]) => ({ value, count: n }))) })
-const DESCRIBE: ScriptedReply = { match: /src_ip="203\.0\.113\.7".*\| head 250 .*fieldsummary/, rows: [field("src_ip", 250, [[LOUD, 250]]), field("uri_path", 250, [["/admin", 90], ["/login", 60]]), field("indexed_sourcetype", 250, [["web:access", 250]])] }
+const DESCRIBE: ScriptedReply = { match: /src_ip="203\.0\.113\.7".*\| head 250 .*fieldsummary/, rows: [field("bytes", 250, [["1322", 7], ["1288", 6]]), field("src_ip", 250, [[LOUD, 250]]), field("uri_path", 250, [["/admin", 90], ["/login", 60]]), field("dest_ip", 250, [["10.0.0.40", 250]]), field("date_wday", 250, [["monday", 250]]), field("indexed_sourcetype", 250, [["web:access", 250]])] }
 const HOURLY: ScriptedReply = { match: /src_ip="203\.0\.113\.7".*bin _time span=3600s/, rows: [{ _time: "2026-08-24T08:00:00.000Z", count: 40 }, { _time: "2026-08-24T09:00:00.000Z", count: 900 }, { _time: "2026-08-25T02:00:00.000Z", count: 12 }] }
 const FIREWALL: ScriptedReply = { match: /index=net sourcetype=fw:traffic "203\.0\.113\.7".*\| stats count \| sort - count$/, rows: [{ count: 77 }] }
 const PROCESSES_DOWN: ScriptedReply = { match: /index=host sourcetype=proc:start/, error: "the indexer did not answer" }
@@ -39,8 +39,9 @@ describe("an entity's investigation", () => {
     const { splunk, result } = investigate([DESCRIBE, HOURLY, FIREWALL, PROCESSES_DOWN])
     const investigation = await result
     assert.equal(investigation.entityId, `src_ip:${LOUD}`)
-    // Its own field and the sample's bookkeeping column say nothing about it.
-    assert.deepEqual(investigation.fields?.map((entry) => [entry.field, entry.distinct, entry.top[0]?.value]), [["uri_path", 2, "/admin"]])
+    // Its own field, the sample's bookkeeping column and the platform's own fields say nothing about it. Names and addresses come
+    // before counters, and a field with one value (its single target) before one with several.
+    assert.deepEqual(investigation.fields?.map((entry) => [entry.field, entry.distinct, entry.top[0]?.value]), [["dest_ip", 1, "10.0.0.40"], ["uri_path", 2, "/admin"], ["bytes", 2, "1322"]])
     assert.deepEqual(investigation.activity, { events: 952, activeHours: 3, firstHour: "2026-08-24T08:00:00.000Z", lastHour: "2026-08-25T02:00:00.000Z", peakHour: "2026-08-24T09:00:00.000Z", peakEvents: 900 })
     // Its own source is not searched again; a source whose search failed has no count.
     assert.deepEqual(investigation.presence, [{ source: "net/fw:traffic", events: 77 }, { source: "host/proc:start" }])

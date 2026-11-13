@@ -15,8 +15,10 @@
  */
 
 import { describedFields, type DescribedField } from "../analysis/observations.ts"
+import { fieldKind } from "../planning/field-kinds.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
-import { SplOptimizer } from "../planning/spl-optimizer.ts"
+import { INDEXED_SOURCETYPE_FIELD, SplOptimizer } from "../planning/spl-optimizer.ts"
+import { PLATFORM_FIELDS } from "../planning/telemetry-mapper.ts"
 import { guardedSearch, type SplunkProvider } from "../splunk/splunk-provider.ts"
 import { live } from "../types/provenance.ts"
 import type { QueryBudget, QueryIntent, SearchWindow } from "../types/query.ts"
@@ -27,6 +29,8 @@ export type InvestigationStep = (typeof INVESTIGATION_STEPS)[number]
 
 /** How many of the entity's latest events the description reads; bounded by the row cap of one search. */
 export const INVESTIGATION_SAMPLE = 250
+/** How many fields of the entity's events one investigation reports. */
+export const MAX_INVESTIGATION_FIELDS = 40
 /** How many other sources the value is looked for in. */
 export const MAX_PRESENCE_SOURCES = 3
 const HOUR_SECONDS = 3_600
@@ -98,8 +102,21 @@ export class EntityInvestigator {
       aggregate: { kind: "describe", sample: Math.min(INVESTIGATION_SAMPLE, this.#budget.maxResultRows) },
       entities: entity,
     })
-    // The entity's own field says nothing new about it, and the sample's bookkeeping column is not the estate's.
-    const fields = described === undefined ? undefined : describedFields(described).filter((field) => field.field !== request.field && field.field !== "indexed_sourcetype")
+    // The entity's own field says nothing new about it; the sample's bookkeeping column and the fields the
+    // platform adds to every event describe the event's text, not what the entity did.
+    // What a person reads first: names, paths and addresses before counters and clocks, and among those the
+    // fields that take the fewest values (one target, one method) before the ones that take many.
+    const plain = (field: DescribedField): number => {
+      const kind = fieldKind(field.top.map((value) => value.value))
+      return kind === "number" || kind === "time" ? 1 : 0
+    }
+    const fields =
+      described === undefined
+        ? undefined
+        : describedFields(described)
+            .filter((field) => field.field !== request.field && field.field !== INDEXED_SOURCETYPE_FIELD && !PLATFORM_FIELDS.test(field.field))
+            .sort((left, right) => plain(left) - plain(right) || left.distinct - right.distinct || right.events - left.events || left.field.localeCompare(right.field))
+            .slice(0, MAX_INVESTIGATION_FIELDS)
 
     const hourly = await this.#aggregate(request, own, "activity", searches, {
       purpose: `events per hour of ${request.field}=${request.value}`,
