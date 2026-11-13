@@ -178,6 +178,7 @@ import { SEED_FIELD, type HuntSeed } from "../planning/exploit-observables.ts"
 import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry } from "../analysis/whitelist.ts"
 import { buildHuntLedger, type HuntLedger } from "./hunt-ledger.ts"
 import { lessonLine, MAX_LESSONS, type HuntLesson } from "../analysis/hunt-lessons.ts"
+import { addressPair, IsolationChecker, type IsolationResult } from "./isolation-check.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
 import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
@@ -414,6 +415,8 @@ export class HuntController {
   #whitelist = new WhitelistMatcher([])
   /** A registry of labels that could not be read: the hunt then labelled nothing from it, and says so. */
   #labelsUnreadable: string[] = []
+  /** What a search found about each `isolated` rule a member of which the hunt met, by rule and source. */
+  readonly #isolation = new Map<string, IsolationResult>()
   readonly #entityHistory: EntityHistory | undefined
   readonly #briefReading: BriefReading | undefined
   readonly #seeds: readonly HuntSeed[]
@@ -530,6 +533,7 @@ export class HuntController {
     // A registry that cannot be read leaves the hunt with nothing set aside, not without a hunt.
     // A label now stops an automatic investigation, so the hunt says when it could read none.
     this.#labelsUnreadable = []
+    this.#isolation.clear()
     this.#knownEntries =
       this.#knownBenign === undefined
         ? []
@@ -1104,6 +1108,9 @@ export class HuntController {
         surfaced: this.surfaced,
         observations: this.#observations,
         labels: new Map([...this.#routine.values()].filter((check) => check.verdict === "known-benign").map((check) => [check.entityId, check.reason])),
+        unlabelled: [...this.#isolation.values()].flatMap((result) =>
+          result.status === "broken" ? result.broken.map((member) => ({ value: member.value, reason: `whitelist rule "${result.ruleName}" does not hold for it: ${member.events} event(s) in ${result.source} with an address outside the rule` })) : [],
+        ),
       }),
       summary,
       trace: [
@@ -2093,7 +2100,7 @@ export class HuntController {
         }
         // Routine behaviour: what is already known, then the entities that
         // stand out most, checked by the hunt itself.
-        await this.#applyRoutine(mapping, reduced.entities)
+        await this.#applyRoutine(mapping, reduced.entities, candidate.window, context)
         return {
           summary: action.objective,
           outcomeLine: `${reduced.totalEvents} event(s) across ${reduced.entities.length} candidate entit(ies)`,
@@ -2507,7 +2514,7 @@ export class HuntController {
    * revoked. The entity is still ranked and listed with its measurements; the
    * hunt does not investigate it further by itself. Searches nothing.
    */
-  async #applyRoutine(mapping: TelemetryMapping, entities: readonly ObservedEntity[]): Promise<void> {
+  async #applyRoutine(mapping: TelemetryMapping, entities: readonly ObservedEntity[], window: SearchWindow, context: ApplyContext): Promise<void> {
     const source = `${mapping.index}/${mapping.sourcetype ?? ""}`
     const touched: string[] = []
     for (const entity of entities) {
@@ -2515,6 +2522,24 @@ export class HuntController {
       if (this.#routine.has(id)) continue
       const rule = this.#whitelist.match(entity.value)
       if (rule !== undefined) {
+        // An `isolated` rule says its members talk only to each other: checked once per rule and source, by a search.
+        if (rule.condition === "isolated") {
+          const key = `${rule.id}\u0000${source}`
+          if (!this.#isolation.has(key) && this.#isolation.size < MAX_ISOLATION_CHECKS) {
+            this.#isolation.set(
+              key,
+              await new IsolationChecker({ provider: this.#splunk, budget: this.#queryBudget, now: this.#now }).check({
+                rule,
+                index: mapping.index,
+                ...(mapping.sourcetype === undefined ? {} : { sourcetype: mapping.sourcetype }),
+                fields: addressPair(mapping, context.reconciled.profile.fields),
+                window,
+              }),
+            )
+          }
+          // A member seen talking outside the set no longer carries the label: it is an entity like any other.
+          if (this.#brokenRule(rule.id, entity.value) !== undefined) continue
+        }
         this.#routine.set(id, {
           entityId: id, field: entity.field, value: entity.value, source, verdict: "known-benign", daysChecked: 0, daysPresent: 0,
           reason: `${entity.value} is ${whitelistLabel(rule)}. It stays listed and ranked, and the hunt does not investigate it further by itself`,
@@ -2545,7 +2570,13 @@ export class HuntController {
     const check = this.#routine.get(entity.id)
     if (check?.verdict === "known-benign") return check.reason
     const rule = this.#whitelist.match(entity.value)
-    return rule === undefined ? undefined : `${entity.value} is ${whitelistLabel(rule)}`
+    if (rule === undefined || this.#brokenRule(rule.id, entity.value) !== undefined) return undefined
+    return `${entity.value} is ${whitelistLabel(rule)}`
+  }
+
+  /** The check that found a member of an `isolated` rule talking outside the rule's set, when one did. */
+  #brokenRule(ruleId: string, value: string): IsolationResult | undefined {
+    return [...this.#isolation.values()].find((result) => result.ruleId === ruleId && result.status === "broken" && result.broken.some((member) => member.value === value))
   }
 
   /** What the labels left open, for the summary: outliers the hunt did not investigate because they are whitelisted, and a registry it could not read. */
@@ -2560,6 +2591,17 @@ export class HuntController {
       )
     }
     for (const registry of this.#labelsUnreadable) notes.push(`${registry} could not be read: this hunt applied no label from it`)
+    for (const result of this.#isolation.values()) {
+      if (result.status === "broken") {
+        notes.push(
+          `whitelist rule "${result.ruleName}" says its members talk only to each other, and in ${result.source} ` +
+            `${result.broken.slice(0, 5).map((member) => `${member.value} (${member.events} event(s))`).join(", ")}${result.broken.length > 5 ? `, and ${result.broken.length - 5} more` : ""} ` +
+            `${result.broken.length === 1 ? "was" : "were"} seen with an address outside the rule: ${result.broken.length === 1 ? "it is" : "they are"} treated as not whitelisted`,
+        )
+      } else if (result.status === "unverified") {
+        notes.push(`whitelist rule "${result.ruleName}" (isolated) could not be checked in ${result.source}: ${result.reason ?? "unknown"}. Its label is applied unverified`)
+      }
+    }
     return notes
   }
 
@@ -3789,6 +3831,8 @@ function noEventProblem(
 const MAX_SHOWN_PROFILES = 3
 const MAX_DESCRIBED_FIELDS = 30
 const MAX_DESCRIBED_ENTITIES = 30
+/** How many `isolated` whitelist rules one hunt checks, each with two searches of its own. */
+const MAX_ISOLATION_CHECKS = 2
 /** How many measured entities, and how many unmeasured ones, a planner turn is shown. Every entity stays nameable. */
 const MAX_SHOWN_MEASURED = 40
 const MAX_SHOWN_UNMEASURED = 20

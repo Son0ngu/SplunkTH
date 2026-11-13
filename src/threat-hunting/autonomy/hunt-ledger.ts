@@ -51,6 +51,8 @@ export interface HuntLedger {
   readonly omitted: number
   /** The sources the hunt searched: where a later investigation may look for a value. */
   readonly sources: readonly { readonly index: string; readonly sourcetype?: string }[]
+  /** Values a whitelist rule names and a search of this hunt found outside the rule's condition: not whitelisted here, with why. */
+  readonly unlabelled?: readonly { readonly value: string; readonly reason: string }[]
 }
 
 type Ranked = { readonly queryId: string; readonly entities: readonly ObservedEntity[]; readonly ranked?: readonly ObservedEntity[] }
@@ -62,6 +64,7 @@ export function buildHuntLedger(input: {
   readonly observations: readonly MeasuredObservation[]
   /** The label each entity carried in the hunt, by entity id. */
   readonly labels: ReadonlyMap<string, string>
+  readonly unlabelled?: readonly { readonly value: string; readonly reason: string }[]
 }): HuntLedger {
   const ids = searchIds(input.records)
   const ran = (record: QueryRecord): boolean => record.executionStatus === "ok" || record.executionStatus === "rewritten"
@@ -140,5 +143,6 @@ export function buildHuntLedger(input: {
     entries: all.slice(0, MAX_LEDGER_ENTRIES),
     omitted: Math.max(0, all.length - MAX_LEDGER_ENTRIES),
     sources: [...sources.values()],
+    ...(input.unlabelled === undefined || input.unlabelled.length === 0 ? {} : { unlabelled: input.unlabelled }),
   }
 }

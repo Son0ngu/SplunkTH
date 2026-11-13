@@ -554,9 +554,16 @@ investigated, and an analyst can order the investigation of any of them from
 the ledger. A value an analyst told the hunt to follow (a seed from an
 observable set) is followed, whitelisted or not.
 
-A rule has a `condition`: what a search could check about its reason.
-`isolated` says the members talk only to each other (a lab range); `none`
-states nothing checkable. A rule's members are fixed: to change them, revoke
+A rule has a `condition`: what a search can check about its reason. `none`
+states nothing checkable. `isolated` says the members talk only to each other
+(a lab range), and a hunt that meets a member checks it once per rule and
+source, with two searches of its own, in a source whose events carry exactly
+two address fields: members in one field beside an address outside the rule in
+the other, then the reverse. A member either search returns **loses the label
+in that hunt** and is investigated like any other entity; the summary names it
+and the ledger shows why. When the source has no address pair, the rule has no
+address among its members, or a search does not complete, the label is applied
+and said to be *unverified*. A hunt checks at most two such rules. A rule's members are fixed: to change them, revoke
 the rule and propose another. When the rules or the known-benign entries
 cannot be read, the hunt applies no label from them and its summary says so.
 

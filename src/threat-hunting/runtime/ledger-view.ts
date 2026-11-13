@@ -22,6 +22,8 @@ export interface LedgerRow extends LedgerEntry {
   readonly group: LedgerGroup
   /** The label in force now: a whitelist rule or known-benign entry, else the one it carried in the hunt. */
   readonly labelNow?: string
+  /** Why a whitelist rule that names this value did not label it in this hunt: a search found it outside the rule's condition. */
+  readonly labelBroken?: string
   /** Investigations an analyst ordered after the hunt, oldest first. */
   readonly investigations: readonly (EntityInvestigation & { readonly by: string; readonly at: string })[]
 }
@@ -71,9 +73,11 @@ export function ledgerView(input: {
   const investigations = investigationsOf(input.events)
   const rows: LedgerRow[] = input.ledger.entries.map((entry) => {
     const ordered = investigations.get(entry.entityId) ?? []
-    const labelNow = input.labelNow(entry) ?? entry.label
+    // A rule this hunt found broken for the value does not label it here, whatever the rules say now.
+    const labelBroken = input.ledger.unlabelled?.find((own) => own.value === entry.value)?.reason
+    const labelNow = labelBroken !== undefined ? undefined : (input.labelNow(entry) ?? entry.label)
     const group: LedgerGroup = entry.steps.length > 0 || ordered.length > 0 ? "investigated" : labelNow !== undefined ? "whitelisted" : standsOut(entry) ? "outlier" : "measured"
-    return { ...entry, group, ...(labelNow === undefined ? {} : { labelNow }), investigations: ordered }
+    return { ...entry, group, ...(labelNow === undefined ? {} : { labelNow }), ...(labelBroken === undefined ? {} : { labelBroken }), investigations: ordered }
   })
   const counts: Record<LedgerGroup, number> = { investigated: 0, whitelisted: 0, outlier: 0, measured: 0 }
   for (const row of rows) counts[row.group] += 1
