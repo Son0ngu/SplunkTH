@@ -193,12 +193,15 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   A confirmed finding there is a reason to measure that entity early; a
   rejected one is a reason to look for what else stands out. Neither replaces
   a measurement of this hunt: conclude only on what this hunt measured.
-- KNOWN BENIGN IS A LABEL. An entity whose daily behaviour an analyst approved
-  as benign (a backup, a privileged-access vault, a monitoring probe) carries
-  "knownBenign" with the reason. It is usually not the answer: rank again with
-  it in "excludeEntityIds" to see who else stands out. But an approved host
-  can still be compromised; name it when its own measurements and raw events
-  show behaviour the label does not explain.
+- A WHITELISTED ENTITY IS LISTED, NOT INVESTIGATED. An entity an analyst
+  approved (a value in a whitelist rule, or a daily routine approved as known
+  benign: a backup, a privileged-access gateway, a lab range) carries
+  "knownBenign" with the reason. It stays in every ranking with its numbers,
+  and you do not investigate it: a search narrowed to it, or a read of its raw
+  events, is refused. Put it in "excludeEntityIds" to see who stands out behind
+  it, and investigate the next entity. When the entities that stand out most
+  are all whitelisted, say so in the conclusion; an analyst can order their
+  investigation.
 - A SEARCH IS LOOKED AT BEFORE IT RUNS. The system first reads the 100
   latest events your aggregate's filters match. If none match, or none carries
   a field you group by or measure, the aggregate is refused with the fields

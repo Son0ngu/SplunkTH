@@ -370,4 +370,30 @@ CREATE TABLE poc_lab_files (
 ALTER TABLE lab_runs ADD CONSTRAINT lab_runs_lab FOREIGN KEY (lab_id) REFERENCES poc_labs(id) ON DELETE SET NULL;
 `,
   },
+  {
+    id: 12,
+    name: "whitelist_rules",
+    // What an analyst says about their own network: a named set of values
+    // (addresses, ranges, exact values) and why they are trusted. members is a
+    // JSON list, fixed when the rule is written. condition is what a search can
+    // check about the reason: 'isolated' means the members talk only to each
+    // other. An approved rule applies until expires_at, 90 days after approval.
+    sql: `
+CREATE TABLE whitelist_rules (
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  reason     TEXT NOT NULL,
+  condition  TEXT NOT NULL DEFAULT 'none' CHECK (condition IN ('none', 'isolated')),
+  members    TEXT NOT NULL,
+  state      TEXT NOT NULL DEFAULT 'proposed' CHECK (state IN ('proposed', 'approved', 'revoked')),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  decided_by TEXT,
+  decided_at TEXT,
+  expires_at TEXT,
+  note       TEXT
+);
+CREATE INDEX whitelist_rules_in_force ON whitelist_rules(state, expires_at);
+`,
+  },
 ]

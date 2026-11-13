@@ -175,6 +175,7 @@ import { derived } from "../types/provenance.ts"
 import { ThreatInterpreter } from "../planning/threat-interpreter.ts"
 import type { BriefReading } from "../planning/brief-reading.ts"
 import { SEED_FIELD, type HuntSeed } from "../planning/exploit-observables.ts"
+import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry } from "../analysis/whitelist.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
 import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
@@ -237,6 +238,8 @@ export interface HuntControllerOptions {
   fieldPreflight?: boolean
   /** Where known benign is kept between hunts. A hunt labels what an analyst approved. Optional. */
   knownBenign?: KnownBenignRegistry
+  /** The whitelist rules analysts wrote. A hunt labels the values that belong to one in force. Optional. */
+  whitelist?: WhitelistRegistry
   /** What earlier hunts know about an entity (analyst answers, other hunts that met it), shown as a label. */
   entityHistory?: EntityHistory
   /** The brief as read and approved before the plan: its concepts, dimensions and side replace the table's. */
@@ -401,6 +404,10 @@ export class HuntController {
   /** Sources the hunt has opened by naming or searching them. */
   readonly #openedSources = new Set<string>()
   readonly #knownBenign: KnownBenignRegistry | undefined
+  readonly #whitelistRegistry: WhitelistRegistry | undefined
+  #whitelist = new WhitelistMatcher([])
+  /** A registry of labels that could not be read: the hunt then labelled nothing from it, and says so. */
+  #labelsUnreadable: string[] = []
   readonly #entityHistory: EntityHistory | undefined
   readonly #briefReading: BriefReading | undefined
   readonly #seeds: readonly HuntSeed[]
@@ -456,6 +463,7 @@ export class HuntController {
     this.#questionPlan = options.questionPlan ?? false
     this.#fieldPreflight = options.fieldPreflight ?? false
     this.#knownBenign = options.knownBenign
+    this.#whitelistRegistry = options.whitelist
     this.#entityHistory = options.entityHistory
     this.#briefReading = options.briefReading
     this.#seeds = options.seeds ?? []
@@ -512,7 +520,23 @@ export class HuntController {
     this.#openedSources.clear()
     this.#routine.clear()
     // A registry that cannot be read leaves the hunt with nothing set aside, not without a hunt.
-    this.#knownEntries = this.#knownBenign === undefined ? [] : await this.#knownBenign.entries().catch(() => [])
+    // A label now stops an automatic investigation, so the hunt says when it could read none.
+    this.#labelsUnreadable = []
+    this.#knownEntries =
+      this.#knownBenign === undefined
+        ? []
+        : await this.#knownBenign.entries().catch(() => {
+            this.#labelsUnreadable.push("known benign")
+            return []
+          })
+    this.#whitelist = new WhitelistMatcher(
+      this.#whitelistRegistry === undefined
+        ? []
+        : await this.#whitelistRegistry.rules().catch(() => {
+            this.#labelsUnreadable.push("the whitelist rules")
+            return []
+          }),
+    )
     this.#recall.clear()
     this.#briefWords = words(`${input.title} ${input.text}`)
     this.#fieldProfiles.clear()
@@ -1045,7 +1069,7 @@ export class HuntController {
       profiles: this.#profiles,
       routine: [...this.#routine.values()],
       recalled: this.#recalledLabels(),
-      open: this.#openQuestions,
+      open: [...this.#openQuestions, ...this.#labelNotes()],
       ...(this.#seeds.length === 0 ? {} : { seeds: { origin: SEED_FIELD, values: this.#seeds.map((seed) => seed.value) } }),
     })
     return {
@@ -1335,6 +1359,24 @@ export class HuntController {
     const fingerprint = actionFingerprint(action)
     const target = context.hypotheses.find((hypothesis) => hypothesis.id === action.hypothesisId)
     if (target === undefined) return refused(fingerprint, action.hypothesisId, "unknown hypothesis")
+
+    // A WHITELISTED ENTITY IS LISTED, NOT INVESTIGATED. Narrowing a search to it,
+    // or reading its raw events, is the hunt investigating it by itself; an
+    // analyst orders that from the console. Leaving it out of a ranking is fine.
+    // A seed is a value a person told the hunt to follow, so it is followed.
+    if (!system) {
+      const labelled = (action.candidateEntityIds ?? [])
+        .map((id) => context.candidateEntities.get(id))
+        .filter((entity): entity is CandidateEntity => entity !== undefined && entity.seed === undefined)
+        .map((entity) => ({ entity, label: this.#labelOf(entity) }))
+        .find((entry) => entry.label !== undefined)
+      if (labelled !== undefined) {
+        const detail =
+          `${labelled.label}. A whitelisted entity stays listed and ranked, and the hunt does not investigate it by itself. ` +
+          `Leave it out with "excludeEntityIds" to see who stands out behind it, or investigate the next entity that stands out.`
+        return { summary: action.objective, outcomeLine: detail, execution: execution("refused", detail, []), fingerprint, hypothesisId: target.id }
+      }
+    }
 
     // The planner's first look at a sourcetype is preceded by the system's own
     // look at WHEN that sourcetype was active, when verification did not run.
@@ -2277,11 +2319,11 @@ export class HuntController {
           : {}),
         ...(input.candidateEntities.length > shown.length ? { omittedEntities: input.candidateEntities.length - shown.length } : {}),
         candidateEntities: shown.map((entity) => {
-          const known = this.#routine.get(entity.id)
+          const label = this.#labelOf(entity)
           const history = this.#recall.get(entity.id) ?? ""
           return {
             ...entity,
-            ...(known?.verdict === "known-benign" ? { knownBenign: known.reason } : {}),
+            ...(label === undefined ? {} : { knownBenign: label }),
             ...(history === "" ? {} : { history }),
           }
         }),
@@ -2443,9 +2485,10 @@ export class HuntController {
   }
 
   /**
-   * Labels what an analyst approved as known benign in this source, and what
-   * an analyst revoked. A label only: the entity is still ranked, analysed and
-   * may be named in a finding. Searches nothing.
+   * Labels what an analyst approved: a value that belongs to a whitelist rule,
+   * or a routine approved as known benign in this source; and what an analyst
+   * revoked. The entity is still ranked and listed with its measurements; the
+   * hunt does not investigate it further by itself. Searches nothing.
    */
   async #applyRoutine(mapping: TelemetryMapping, entities: readonly ObservedEntity[]): Promise<void> {
     const source = `${mapping.index}/${mapping.sourcetype ?? ""}`
@@ -2453,6 +2496,15 @@ export class HuntController {
     for (const entity of entities) {
       const id = `${entity.field}:${entity.value}`
       if (this.#routine.has(id)) continue
+      const rule = this.#whitelist.match(entity.value)
+      if (rule !== undefined) {
+        this.#routine.set(id, {
+          entityId: id, field: entity.field, value: entity.value, source, verdict: "known-benign", daysChecked: 0, daysPresent: 0,
+          reason: `${entity.value} is ${whitelistLabel(rule)}. It stays listed and ranked, and the hunt does not investigate it further by itself`,
+          ruleId: rule.id,
+        })
+        continue
+      }
       const entry = this.#knownEntries.find((known) => known.source === source && known.field === entity.field && known.value === entity.value)
       // A proposal nobody approved is not applied.
       if (entry === undefined || entry.state === "proposed") continue
@@ -2469,6 +2521,29 @@ export class HuntController {
       })
     }
     if (touched.length > 0) await this.#knownBenign?.touch(touched).catch(() => undefined)
+  }
+
+  /** The label an analyst's approval put on an entity: a whitelist rule its value belongs to, or a routine known benign in its source. */
+  #labelOf(entity: { readonly id: string; readonly value: string }): string | undefined {
+    const check = this.#routine.get(entity.id)
+    if (check?.verdict === "known-benign") return check.reason
+    const rule = this.#whitelist.match(entity.value)
+    return rule === undefined ? undefined : `${entity.value} is ${whitelistLabel(rule)}`
+  }
+
+  /** What the labels left open, for the summary: outliers the hunt did not investigate because they are whitelisted, and a registry it could not read. */
+  #labelNotes(): string[] {
+    const notes: string[] = []
+    const labelled = [...new Set(this.#observations.filter((observation) => observation.dimension !== "linkage").map((observation) => `${observation.field}:${observation.value}`))]
+      .filter((id) => this.#labelOf({ id, value: id.slice(id.indexOf(":") + 1) }) !== undefined)
+    if (labelled.length > 0) {
+      notes.push(
+        `${labelled.length} entit${labelled.length === 1 ? "y that stands" : "ies that stand"} out ${labelled.length === 1 ? "is" : "are"} whitelisted and ${labelled.length === 1 ? "was" : "were"} not investigated: ` +
+          `${labelled.slice(0, 5).join(", ")}${labelled.length > 5 ? `, and ${labelled.length - 5} more` : ""}. An analyst can order an investigation from the ledger.`,
+      )
+    }
+    for (const registry of this.#labelsUnreadable) notes.push(`${registry} could not be read: this hunt applied no label from it`)
+    return notes
   }
 
   #proposedFindings(): readonly HuntFinding[] {

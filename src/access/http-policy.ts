@@ -27,6 +27,10 @@ export function policyFor(method: string, path: string): HttpPolicy | undefined 
   if (method === "POST" && /^\/api\/vocabulary\/[^/]+\/(?:approve|reject)$/.test(path)) return { capability: "soc.manage", resource: path.slice(5) }
   if (method === "GET" && path === "/api/known-benign") return { capability: "hunt.read", resource: "known-benign" }
   if (method === "POST" && /^\/api\/known-benign\/[^/]+\/(?:approve|revoke)$/.test(path)) return { capability: "soc.manage", resource: path.slice(5) }
+  // Whitelist rules: anyone who hunts may propose one; only a SOC manager puts it in force or takes it out.
+  if (method === "GET" && path === "/api/whitelist") return { capability: "hunt.read", resource: "whitelist" }
+  if (method === "POST" && path === "/api/whitelist") return { capability: "hunt.start", resource: "whitelist" }
+  if (method === "POST" && /^\/api\/whitelist\/[^/]+\/(?:approve|revoke)$/.test(path)) return { capability: "soc.manage", resource: path.slice(5) }
   if (method === "GET" && path === "/api/data/all") return { capability: "data.read", resource: "estate" }
   if (method === "GET" && path === "/api/data/collect") return { capability: "data.unmask", resource: "estate" }
   if (method === "GET" && path === "/api/program") return { capability: "hunt.read", resource: "program" }

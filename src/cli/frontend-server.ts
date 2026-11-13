@@ -94,6 +94,8 @@ import { PostgresHuntRunIndex } from "../threat-hunting/runtime/run-index-store.
 import { PostgresBriefVocabulary, VocabularyDecisionError } from "../threat-hunting/runtime/brief-vocabulary-store.ts"
 import { ObservableSetError, PostgresObservableStore } from "../threat-hunting/runtime/observable-store.ts"
 import { PostgresPocLabStore } from "../threat-hunting/runtime/poc-lab-store.ts"
+import { parseRule, PostgresWhitelistStore, WhitelistError } from "../threat-hunting/runtime/whitelist-store.ts"
+import type { WhitelistRegistry } from "../threat-hunting/analysis/whitelist.ts"
 import { LabGenerationService } from "../threat-hunting/runtime/lab-generation.ts"
 import { parseTarget } from "../threat-hunting/planning/poc-lab.ts"
 import { CVE_ID } from "../threat-hunting/planning/poc-research.ts"
@@ -250,6 +252,8 @@ export async function startFrontendServer(
   }
   // Routine behaviour a hunt measured, kept for the next hunts. Without a database, hunts still check, for themselves.
   const knownBenign = databaseUrl === "" ? undefined : new PostgresKnownBenignStore(openedStore, { now: clock })
+  // What analysts say about their own network: named sets of values a hunt labels and does not investigate by itself.
+  const whitelist = databaseUrl === "" ? undefined : new PostgresWhitelistStore(openedStore, { now: clock })
   // What later hunts recall: analysts' answers, other hunts that met an entity, field profiles.
   const memory = databaseUrl === "" ? undefined : new PostgresHuntMemory(openedStore, { now: clock })
   // How briefs are read: approved phrases, kept readings, needs no concept covers.
@@ -334,6 +338,7 @@ export async function startFrontendServer(
                 signal,
                 actionExecutor,
                 knownBenign,
+                whitelist,
                 memory === undefined ? undefined : { entityHistory: memory.forRun(run.runId), fieldCatalogue: memory },
                 ({ outcome, controller, startedAt, finishedAt }) => {
                   programExecution = executionFromOutcome(outcome, controller, {
@@ -837,6 +842,41 @@ export async function startFrontendServer(
         sendJson(res, error.status, { ok: false, error: error.message })
       }
       return
+    }
+
+    // Whitelist rules: named sets of values an analyst trusts. A hunt labels their members and does not investigate them by itself.
+    const whitelistDecision = /^\/api\/whitelist\/([^/]+)\/(approve|revoke)$/.exec(path)
+    if (path === "/api/whitelist" || whitelistDecision !== null) {
+      if (whitelist === undefined) {
+        sendJson(res, 503, { ok: false, error: "whitelist rules are kept in the database: set SPLUNKTH_DATABASE_URL" })
+        return
+      }
+      try {
+        if (method === "GET" && path === "/api/whitelist") {
+          sendJson(res, 200, { ok: true, data: (await whitelist.list()) as unknown as Json })
+          return
+        }
+        if (method === "POST" && path === "/api/whitelist") {
+          const created = await whitelist.propose({ ...parseRule(await readJson(req)), by: principal.id })
+          sendJson(res, 201, { ok: true, data: created as unknown as Json })
+          return
+        }
+        if (method === "POST" && whitelistDecision !== null) {
+          const body = await readJson(req)
+          const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
+          const decided = await whitelist.decide(decodeURIComponent(whitelistDecision[1] ?? ""), {
+            decision: whitelistDecision[2] === "approve" ? "approved" : "revoked",
+            by: principal.id,
+            ...(note === undefined ? {} : { note }),
+          })
+          sendJson(res, 200, { ok: true, data: decided as unknown as Json })
+          return
+        }
+      } catch (error) {
+        if (!(error instanceof WhitelistError)) throw error
+        sendJson(res, error.status, { ok: false, error: error.message })
+        return
+      }
     }
 
     if (path.startsWith("/api/admin/")) {
@@ -1919,6 +1959,7 @@ function huntDependencies(
   signal: AbortSignal,
   actionExecutor: ThreatHuntActionBoundary,
   knownBenign: KnownBenignRegistry | undefined,
+  whitelist: WhitelistRegistry | undefined,
   memory: Pick<HuntRunDependencies, "entityHistory" | "fieldCatalogue"> | undefined,
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>,
 ): {
@@ -1929,6 +1970,7 @@ function huntDependencies(
   now: () => Date
   actionExecutor: ThreatHuntActionBoundary
   knownBenign?: KnownBenignRegistry
+  whitelist?: WhitelistRegistry
   entityHistory?: HuntRunDependencies["entityHistory"]
   fieldCatalogue?: HuntRunDependencies["fieldCatalogue"]
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>
@@ -1941,6 +1983,7 @@ function huntDependencies(
     now: dependencies?.now ?? now,
     actionExecutor,
     ...(knownBenign === undefined ? {} : { knownBenign }),
+    ...(whitelist === undefined ? {} : { whitelist }),
     ...(memory?.entityHistory === undefined ? {} : { entityHistory: memory.entityHistory }),
     ...(memory?.fieldCatalogue === undefined ? {} : { fieldCatalogue: memory.fieldCatalogue }),
     onOutcome,

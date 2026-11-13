@@ -52,6 +52,7 @@ import { CachedSplunkProvider, ProviderCache, type FieldCatalogue } from "../thr
 import type { EntityHistory } from "../threat-hunting/autonomy/entity-history.ts"
 import type { JsonValue } from "../types/json.ts"
 import type { KnownBenignRegistry } from "../threat-hunting/analysis/recurrence.ts"
+import type { WhitelistRegistry } from "../threat-hunting/analysis/whitelist.ts"
 import type { HuntTraceData } from "../threat-hunting/runtime/types.ts"
 import type { HuntPlanner } from "../threat-hunting/autonomy/planner.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_PLANNER_BUDGET } from "../threat-hunting/autonomy/budget.ts"
@@ -105,6 +106,8 @@ export interface HuntRunDependencies {
   readonly actionExecutor?: ThreatHuntActionBoundary
   /** Where routine behaviour is kept between hunts; without it a hunt keeps what it measures to itself. */
   readonly knownBenign?: KnownBenignRegistry
+  /** The whitelist rules analysts wrote; without it a hunt labels nothing by rule. */
+  readonly whitelist?: WhitelistRegistry
   /** What earlier hunts know about an entity; shown to the planner as a label. */
   readonly entityHistory?: EntityHistory
   /** The brief as read and approved before the plan; absent, the hunt reads it with the table. */
@@ -583,6 +586,7 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       ? {}
       : { actionExecutor: options.dependencies.actionExecutor }),
     ...(options.dependencies?.knownBenign === undefined ? {} : { knownBenign: options.dependencies.knownBenign }),
+    ...(options.dependencies?.whitelist === undefined ? {} : { whitelist: options.dependencies.whitelist }),
     ...(options.dependencies?.entityHistory === undefined ? {} : { entityHistory: options.dependencies.entityHistory }),
     ...(options.dependencies?.briefReading === undefined ? {} : { briefReading: options.dependencies.briefReading }),
     ...(options.dependencies?.seeds === undefined ? {} : { seeds: options.dependencies.seeds }),

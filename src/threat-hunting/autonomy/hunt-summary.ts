@@ -132,7 +132,7 @@ export interface HuntSummary {
      * first, whether or not the planner named them: code's list, not the
      * planner's. A lead for a person, never a verdict.
      */
-    suspects?: readonly { entityId: string; dimensions: readonly string[]; ratioToMedian: number; named: boolean }[]
+    suspects?: readonly { entityId: string; dimensions: readonly string[]; ratioToMedian: number; named: boolean; /** An analyst's label is on it: listed, not investigated by the hunt itself. */ whitelisted?: true }[]
     /**
      * The entities that stood out most, heaviest ratio first, with the source
      * and window of the search that ranked them: where a routine check reads.
@@ -429,10 +429,12 @@ function suspectsOf(input: {
   readonly observations: readonly MeasuredObservation[]
   readonly claimed?: readonly string[]
   readonly findings?: readonly HuntFinding[]
+  readonly routine?: readonly import("../analysis/recurrence.ts").RoutineCheck[]
 }): { suspects?: NonNullable<HuntSummary["traced"]["suspects"]> } {
   // Rarity is never claimed by a brief, and is always a lead.
   const claimed = new Set([...(input.claimed ?? []), "rarity"])
   const named = new Set((input.findings ?? []).map((finding) => finding.entityId))
+  const labelled = new Set((input.routine ?? []).filter((check) => check.verdict === "known-benign").map((check) => check.entityId))
   const byEntity = new Map<string, { dimensions: Set<string>; ratio: number }>()
   for (const observation of input.observations) {
     if (!claimed.has(observation.dimension) || observation.dimension === "linkage") continue
@@ -443,7 +445,7 @@ function suspectsOf(input: {
     byEntity.set(id, entry)
   }
   const suspects = [...byEntity]
-    .map(([entityId, entry]) => ({ entityId, dimensions: [...entry.dimensions].sort(), ratioToMedian: entry.ratio, named: named.has(entityId) }))
+    .map(([entityId, entry]) => ({ entityId, dimensions: [...entry.dimensions].sort(), ratioToMedian: entry.ratio, named: named.has(entityId), ...(labelled.has(entityId) ? { whitelisted: true as const } : {}) }))
     .sort((left, right) => right.dimensions.length - left.dimensions.length || right.ratioToMedian - left.ratioToMedian)
     .slice(0, MAX_SUSPECTS)
   return suspects.length === 0 ? {} : { suspects }

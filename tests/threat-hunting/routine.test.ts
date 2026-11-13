@@ -178,21 +178,26 @@ describe("the hunt checks no routine by itself", () => {
     assert.equal(flood?.window?.latest, WEB_ESTATE_WINDOW.latest)
   })
 
-  it("labels what an analyst approved, without a search, and still lets it be named in a finding", async () => {
+  it("labels what an analyst approved, without a search, and does not investigate it by itself", async () => {
     const registry = new MemoryRegistry()
     registry.list.push(known(ROUTINE))
-    const supported: HuntAction = { type: "CONCLUDE_HUNT", hypothesisId: H, conclusion: "supported", entityId: `src_ip:${ROUTINE}`, measurementIds: ["s1"], reason: "busiest" }
-    const { splunk, planner, controller, outcome } = hunt([VERIFY, RANK, supported, INCONCLUSIVE], registry)
+    const read: HuntAction = { type: "RUN_EVIDENCE_SEARCH", hypothesisId: H, objective: "read the busiest source", candidateEntityIds: [`src_ip:${ROUTINE}`], desiredTimeRangeSeconds: 7 * 86_400, maxSamplesRequested: 10, reason: "busiest" }
+    const { splunk, planner, controller, outcome } = hunt([VERIFY, RANK, read, INCONCLUSIVE], registry)
     const result = await outcome
     assert.equal(routineOf(result, ROUTINE)?.verdict, "known-benign")
-    assert.match(routineOf(result, ROUTINE)?.reason ?? "", /is known benign in web\/web:access: an analyst approved it\. A label, not a verdict/)
+    assert.match(routineOf(result, ROUTINE)?.reason ?? "", /is known benign in web\/web:access: an analyst approved it\. It stays listed and ranked/)
     assert.deepEqual(registry.touched, [`kb-${ROUTINE}`])
     assert.equal(splunk.seen.filter((spl) => spl.includes("bin _time")).length, 0)
+    // Still listed, with its measurements and the label.
     const entity = planner.states.at(-1)?.evidence.candidateEntities.find((candidate) => candidate.id === `src_ip:${ROUTINE}`)
     assert.match(entity?.knownBenign ?? "", /known benign/)
-    // A compromised host can be approved too: the label refuses nothing.
-    const messages = controller.plannerLedger.all().flatMap((record) => record.validation.violations.map((violation) => violation.message)).join(" ")
-    assert.doesNotMatch(messages, /routine|known benign/i)
+    assert.ok(entity?.standing !== undefined)
+    // The read of its raw events is refused when it runs, not as an invalid action: no search was built for it.
+    const records = controller.plannerLedger.all()
+    assert.equal(records.every((record) => record.validation.accepted), true)
+    const refused = records.find((record) => record.execution?.status === "refused")
+    assert.match(refused?.execution?.detail ?? "", /stays listed and ranked, and the hunt does not investigate it by itself/)
+    assert.equal(splunk.seen.some((spl) => spl.includes(`src_ip="${ROUTINE}"`)), false)
     assert.ok(summaryLines(result.summary).some((line) => /^routine: 10\.0\.0\.99 is known benign/.test(line)))
   })
 

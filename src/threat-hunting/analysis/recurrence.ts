@@ -61,6 +61,8 @@ export interface RoutineCheck {
   readonly reason: string
   /** The known-benign entry this check recorded or confirmed, when a registry keeps them. */
   readonly entryId?: string
+  /** Set when the label comes from a whitelist rule an analyst wrote, not from a measured routine. */
+  readonly ruleId?: string
 }
 
 function median(values: readonly number[]): number {
@@ -122,7 +124,7 @@ export function routineReason(check: Omit<RoutineCheck, "reason">): string {
     case "outbound":
       return `${check.value} was present on all ${check.daysChecked} days checked${span}, but its events carry an outside address (${check.outside?.value ?? "?"} in ${check.outside?.field ?? "?"}): a daily contact with the outside is how a persistent implant beacons, so it was not proposed as known benign`
     case "known-benign":
-      return `${check.value} is known benign in ${check.source}: an analyst approved it. A label, not a verdict: it is still hunted`
+      return `${check.value} is known benign in ${check.source}: an analyst approved it. It stays listed and ranked, and the hunt does not investigate it further by itself`
     case "changed":
       return `${check.value} is present every day${span}, but the hunted period reached ${check.periodPeak} event(s) on one day against its usual ${check.medianPerDay}: the routine is there and this period is not part of it, so it was not proposed as known benign`
     case "not-daily":
