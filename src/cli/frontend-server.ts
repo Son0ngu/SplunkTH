@@ -57,6 +57,7 @@ import { runProgram } from "./program-run.ts"
 import { runBaseline } from "./baseline-run.ts"
 import { runDataAll, runDataCollect } from "./data-collect.ts"
 import { REDACTED, redactSecrets } from "../util/redact.ts"
+import { modelOptionsFromEnv } from "../providers/deepseek.ts"
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version
 import { capMode, parseApprovalMode, parseMaxApprovalMode } from "../threat-hunting/runtime/approval-mode.ts"
 import { MAX_GRAPH_ENTITIES, buildHuntGraph, entityLimitFrom, versionOf, type HuntGraph } from "../threat-hunting/runtime/hunt-graph.ts"
@@ -2064,7 +2065,9 @@ async function statusData(
     .filter((entry) => entry !== "") ?? []
   const endpointConfigured = endpoint !== undefined && endpoint !== ""
   const modelReady = dependencies?.planner !== undefined
-  const modelConfigured = modelReady || (env["DEEPSEEK_API_KEY"]?.trim().length ?? 0) > 0
+  // Read as a hunt reads it: `MODEL_*` (any OpenAI-compatible server) before `DEEPSEEK_*`. A console whose
+  // planner is set through `MODEL_*` alone has a planner, and said otherwise while its hunts ran.
+  const modelConfigured = modelReady || plannerConfigured(env)
 
   let evidence: "ready" | "not-configured" | "misconfigured" | "unreachable"
   if (dependencies?.splunk !== undefined) {
@@ -2230,6 +2233,16 @@ const MAX_INVESTIGATIONS_PER_RUN = 200
 type ProviderId = "deepseek" | "openai-compatible"
 
 /** A deployment that configured `MODEL_*` means that server unless a request says otherwise. */
+/** Whether the environment names a planner model a hunt could call: a key, or a server of our own that needs none. */
+function plannerConfigured(env: Readonly<Record<string, string | undefined>>): boolean {
+  try {
+    return modelOptionsFromEnv({ ...env }).missing.length === 0
+  } catch {
+    // Settings that cannot be read (extra headers that are not a JSON object) are not a planner a hunt can call.
+    return false
+  }
+}
+
 function defaultProvider(env: Readonly<Record<string, string | undefined>>): ProviderId {
   const set = (name: string): boolean => (env[name] ?? "").trim() !== ""
   return set("MODEL_BASE_URL") || set("MODEL_API_KEY") ? "openai-compatible" : "deepseek"

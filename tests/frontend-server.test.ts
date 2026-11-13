@@ -258,6 +258,22 @@ describe("frontend server — static shell and token boundary", () => {
       await server.close()
     }
   })
+
+  test("reads the planner's settings as a hunt does: an OpenAI-compatible server counts, with a key or as a local server", async () => {
+    const status = async (env: Record<string, string>) => {
+      const directory = mkdtempSync(join(tmpdir(), "splunkth-ui-status-test-"))
+      const server = await startFrontendServer({ projectRoot: resolve("."), port: 0, token: TOKEN, env, proposalsDir: join(directory, "proposals"), programStore: join(directory, "program.json"), dependencies: { splunk: new FakeSplunkProvider(), now: NOW } })
+      try {
+        return (await call(server.url, "/api/status")).json.data as Record<string, unknown>
+      } finally {
+        await server.close()
+      }
+    }
+    assert.deepEqual([(await status({ MODEL_API_KEY: "a-key-of-the-gateway", MODEL_BASE_URL: "https://models.example.test/v1" })).model, (await status({ MODEL_BASE_URL: "http://127.0.0.1:8000/v1" })).model], ["configured", "configured"])
+    assert.equal((await status({ DEEPSEEK_API_KEY: "a-key" })).ready, true)
+    // Extra headers that cannot be read leave no planner a hunt could call.
+    assert.equal((await status({ MODEL_API_KEY: "a-key", MODEL_HEADERS: "not json" })).model, "not-configured")
+  })
 })
 
 describe("frontend server — data plane and baseline", () => {
