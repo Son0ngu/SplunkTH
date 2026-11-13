@@ -62,6 +62,10 @@ export function parseRule(raw: Readonly<Record<string, unknown>>): { readonly na
   return { name, reason, condition: condition as WhitelistCondition, members }
 }
 
+/** How many rules may wait for a decision at once, and how many the list returns. */
+export const MAX_PROPOSED_RULES = 200
+const MAX_LISTED_RULES = 500
+
 export class PostgresWhitelistStore implements WhitelistRegistry {
   readonly #store: () => Promise<Store>
   readonly #now: () => Date
@@ -98,9 +102,9 @@ export class PostgresWhitelistStore implements WhitelistRegistry {
     }
   }
 
-  /** Every rule, newest first. */
+  /** The rules, newest first, at most `MAX_LISTED_RULES`. */
   async list(): Promise<WhitelistRecord[]> {
-    return (await (await this.#store()).query("SELECT * FROM whitelist_rules ORDER BY created_at DESC, id DESC")).map((row) => this.#record(row))
+    return (await (await this.#store()).query(`SELECT * FROM whitelist_rules ORDER BY created_at DESC, id DESC LIMIT ${MAX_LISTED_RULES}`)).map((row) => this.#record(row))
   }
 
   /** The rules a hunt applies: approved and not past their review date. */
@@ -109,14 +113,23 @@ export class PostgresWhitelistStore implements WhitelistRegistry {
     return rows.map((row) => this.#record(row))
   }
 
-  /** A new rule, `proposed`. A name already used is refused: a rule is not edited, it is revoked and written again. */
+  /**
+   * A new rule, `proposed`. A name already used is refused, by a rule revoked
+   * too: a rule is not edited, and its name stays with what was decided about
+   * it. Anyone who may hunt may propose, so the rules awaiting a decision are
+   * bounded: past that, someone decides before more are written.
+   */
   async propose(input: { readonly name: string; readonly reason: string; readonly condition: WhitelistCondition; readonly members: readonly string[]; readonly by: string }): Promise<WhitelistRecord> {
+    const [waiting] = await (await this.#store()).query("SELECT count(*) AS waiting FROM whitelist_rules WHERE state = 'proposed'")
+    if (Number(waiting?.["waiting"] ?? 0) >= MAX_PROPOSED_RULES) {
+      throw new WhitelistError(`${MAX_PROPOSED_RULES} proposed rules await a decision: approve or revoke some before proposing another`, 409)
+    }
     const [row] = await (await this.#store()).query(
       `INSERT INTO whitelist_rules (name, reason, condition, members, created_by, created_at)
        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (name) DO NOTHING RETURNING *`,
       [input.name, input.reason, input.condition, JSON.stringify(input.members), input.by, this.#now().toISOString()],
     )
-    if (row === undefined) throw new WhitelistError(`a rule named ${JSON.stringify(input.name)} exists: revoke it, or choose another name`, 409)
+    if (row === undefined) throw new WhitelistError(`a rule named ${JSON.stringify(input.name)} exists, in force or decided: choose another name`, 409)
     return this.#record(row)
   }
 

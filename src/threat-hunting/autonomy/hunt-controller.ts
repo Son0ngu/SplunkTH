@@ -538,6 +538,7 @@ export class HuntController {
     // A registry that cannot be read leaves the hunt with nothing set aside, not without a hunt.
     // A label now stops an automatic investigation, so the hunt says when it could read none.
     this.#labelsUnreadable = []
+    this.#confirmations.clear()
     this.#isolation.clear()
     this.#unverifiedNames.clear()
     this.#isolationSearches = 0

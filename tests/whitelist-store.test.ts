@@ -12,7 +12,7 @@ import { ConsoleUserStore } from "../src/access/user-store.ts"
 import { startFrontendServer } from "../src/cli/frontend-server.ts"
 import { openStore } from "../src/storage/database.ts"
 import { WHITELIST_DAYS } from "../src/threat-hunting/analysis/whitelist.ts"
-import { parseRule, PostgresWhitelistStore, WhitelistError } from "../src/threat-hunting/runtime/whitelist-store.ts"
+import { MAX_PROPOSED_RULES, parseRule, PostgresWhitelistStore, WhitelistError } from "../src/threat-hunting/runtime/whitelist-store.ts"
 import { NEEDS_DATABASE, withTestSchema, withTestStore } from "./support/test-database.ts"
 
 const LAB = { name: "lab range", reason: "an isolated test network", condition: "isolated", members: ["10.50.0.0/24", "lab-jump01"] } as const
@@ -67,6 +67,24 @@ describe("the whitelist store", { skip: NEEDS_DATABASE }, () => {
       await assert.rejects(rules.decide(first.id, { decision: "revoked", by: "lan" }), status(409))
       await assert.rejects(rules.decide("999", { decision: "approved", by: "minh" }), status(404))
       await assert.rejects(rules.decide("not-a-number", { decision: "approved", by: "minh" }), status(404))
+      // A revoked rule keeps its name: what was decided about it stays readable under it.
+      await assert.rejects(rules.propose({ ...LAB, by: "bao" }), (error: unknown) => status(409)(error) && /exists, in force or decided: choose another name/.test((error as Error).message))
+    })
+  })
+
+  test("bounds the rules that wait for a decision", async () => {
+    await withTestStore(async (store) => {
+      const rules = new PostgresWhitelistStore(async () => store, { now: () => new Date("2026-11-14T08:00:00.000Z") })
+      await store.query(
+        `INSERT INTO whitelist_rules (name, reason, condition, members, created_by, created_at)
+         SELECT 'waiting ' || n, 'r', 'none', '["10.0.0.1"]', 'ana', '2026-11-14T08:00:00.000Z' FROM generate_series(1, $1::int) AS n`,
+        [MAX_PROPOSED_RULES],
+      )
+      await assert.rejects(rules.propose({ ...LAB, by: "ana" }), (error: unknown) => status(409)(error) && /200 proposed rules await a decision/.test((error as Error).message))
+      // Deciding one makes room for the next.
+      const [oldest] = (await rules.list()).slice(-1)
+      await rules.decide(oldest!.id, { decision: "revoked", by: "minh" })
+      assert.equal((await rules.propose({ ...LAB, by: "ana" })).state, "proposed")
     })
   })
 })
