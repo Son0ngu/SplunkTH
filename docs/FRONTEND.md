@@ -81,7 +81,13 @@ finding). A decision never changes the verdict shown above it. The *Entities
 that stood out* table has a **Routine** column: a **Check** button that posts
 `POST /api/hunts/:runId/routine` for that entity, or the result once checked.
 Measured rarity reads *N times rarer than the median, absent from the window
-before*. A run without a summary keeps the earlier page.
+before*. A hunt started from an observable set also shows **Seed coverage**
+after the searches: a count per state (no percentage) and one row per seed
+with its state, the searches that followed it, and where it was read:
+*seen in* or *not seen in* each source with the period searched
+(`seedCoverage[].periods`), and for a negative always "other sources and
+other periods were not searched for it". A run without a summary keeps the
+earlier page.
 
 A run on the Agent hunts screen has an **Export** control (`.txt`, `.json`,
 `.xlsx`). It fetches `GET /api/hunts/:runId/export?format=…` with the token
@@ -147,13 +153,31 @@ remaining hardening items are tracked in
   permission approval.
 - `Program` owns explicit program membership. Completing an ad-hoc hunt does not
   silently create a program hunt.
-- `Exploit intel` (`#/observables`, `intel.read`; reading a source, deciding
-  and recording a lab replay need `intel.manage`; starting a hunt needs
-  `hunt.start`) owns observable sets: the source form, one card per set with
+- `Exploit intel` (`#/observables`, `intel.read`; reading a source, deciding,
+  making and reporting a lab run need `intel.manage`; starting a hunt or a lab
+  check needs `hunt.start`) owns observable sets: the source form, one card per set with
   its values (stage, kind, value, quote, a keep checkbox while proposed),
   Approve kept / Reject, Start hunt (opens the new run), the masked source on
-  request, and the lab replay form on an approved set. Reading takes up to two
-  minutes; the button says so while it waits.
+  request, and on an approved set its lab runs: a table (marker, period,
+  reproduction, telemetry, detection, a person's reading of a hunt), New lab
+  run, Check per reported run, what each check saw (one row per value with its
+  searches), and one form that reports any run. Reading takes up to two
+  minutes; the button says so while it waits. When `GET /api/observables`
+  says `labKits`, an approved set also shows **Lab kits**: a form (CVE, target
+  image/digest/port or external, a required version, added text; `intel.manage`), the
+  kits table (generation, CVE and title with who asked and decided beneath,
+  mode, state, reason),
+  polled every three seconds while one is `generating` and the block is on
+  screen; Details (sources and their quality, references, a public-PoC note,
+  providers not reached, quoted evidence, why it is not a reproducer, scan
+  findings, digest, target); Read files (`intel.manage`; **Read answer** on a
+  kit without files, such as a blocked one: the model's answer as received);
+  **New run with kit** on an approved kit, which creates a lab run naming it;
+  **Approve these files** under the files Read files shows, never in the row
+  (`lab.approve`; hidden from the person who asked unless `labSelfApprove`);
+  Reject in the row, which reads **Withdraw** on an approved kit; Download, which fetches each file with the token and
+  saves it through an object URL like Export. Labels: the pill holds the short
+  mode, never prose; no kit is called reproduced, validated or safe.
 - `Vocabulary` (`#/vocabulary`, `hunt.read`; decisions need `soc.manage`) owns
   the phrases briefs are read with: proposed, approved, rejected, how often each
   was used, the words it came from, and the needs no concept covers. It reads

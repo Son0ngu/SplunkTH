@@ -13,8 +13,16 @@ export function policyFor(method: string, path: string): HttpPolicy | undefined 
   // Accounts and roles: who may do what.
   if (/^\/api\/admin\/(?:users|roles)(?:\/[^/]+(?:\/delete)?)?$/.test(path)) return { capability: "admin.platform", resource: "access" }
   if (method === "GET" && (path === "/api/observables" || /^\/api\/observables\/[^/]+$/.test(path))) return { capability: "intel.read", resource: "observables" }
+  // A lab kit: its list and metadata are for readers; its files only for those who manage intel, and a download only once approved.
+  if (method === "GET" && /^\/api\/observables\/[^/]+\/labs(?:\/[^/]+)?$/.test(path)) return { capability: "intel.read", resource: path.slice(5) }
+  if (method === "GET" && /^\/api\/observables\/[^/]+\/labs\/[^/]+\/(?:source|files\/[^/]+)$/.test(path)) return { capability: "intel.manage", resource: path.slice(5) }
+  if (method === "POST" && /^\/api\/observables\/[^/]+\/labs$/.test(path)) return { capability: "intel.manage", resource: path.slice(5) }
+  if (method === "POST" && /^\/api\/observables\/[^/]+\/labs\/[^/]+\/(?:approve|reject)$/.test(path)) return { capability: "lab.approve", resource: path.slice(5) }
   if (method === "POST" && /^\/api\/observables\/[^/]+\/hunt$/.test(path)) return { capability: "hunt.start", resource: path.slice(5) }
-  if (method === "POST" && (path === "/api/observables" || /^\/api\/observables\/[^/]+\/(?:approve|reject|lab)$/.test(path))) return { capability: "intel.manage", resource: path.slice(5) }
+  // A lab check runs searches, as a routine check does.
+  if (method === "POST" && /^\/api\/observables\/[^/]+\/runs\/[^/]+\/check$/.test(path)) return { capability: "hunt.start", resource: path.slice(5) }
+  // A lab run is a person's replay of a set: created before it is made, reported after.
+  if (method === "POST" && (path === "/api/observables" || /^\/api\/observables\/[^/]+\/(?:approve|reject|runs|runs\/[^/]+)$/.test(path))) return { capability: "intel.manage", resource: path.slice(5) }
   if (method === "GET" && (path === "/api/vocabulary" || path === "/api/vocabulary/needs")) return { capability: "hunt.read", resource: "vocabulary" }
   if (method === "POST" && /^\/api\/vocabulary\/[^/]+\/(?:approve|reject)$/.test(path)) return { capability: "soc.manage", resource: path.slice(5) }
   if (method === "GET" && path === "/api/known-benign") return { capability: "hunt.read", resource: "known-benign" }

@@ -203,6 +203,15 @@ tả CVE và báo cáo kỹ thuật không chứa dữ liệu của tổ chức.
 không tiết lộ tổ chức dùng sản phẩm gì, hệ thống làm giàu mọi CVE vượt ngưỡng
 tín hiệu chứ không riêng CVE khớp với mình; việc khớp luôn làm tại chỗ.
 
+Ngoại lệ có chủ ý: lab kit (`SPLUNKTH_POC_LOOKUP=on`, mặc định tắt) tra NVD,
+GitHub advisory, bản ghi CVE và tối đa ba patch cho đúng một CVE analyst chọn.
+Chỉ mã CVE và `owner/repo/commit` công khai rời hệ thống, nhưng mỗi lần tra vẫn
+cho các dịch vụ đó biết tổ chức đang quan tâm CVE nào. Khi P3-01/P3-03 có code,
+phần tra cứu này đọc từ kho intel thay vì gọi trực tiếp. Văn bản analyst dán
+vào được che (địa chỉ, host, email, tài khoản) trước khi tới model đọc PoC;
+bản ghi công khai và patch tra về thì gửi nguyên văn, vì chúng không chứa dữ
+liệu của tổ chức và việc che làm hỏng code trong patch.
+
 Hai điểm cần hỏi pháp chế:
 
 - Nền tảng này tự nó là một hệ thống thông tin, cần được xác định cấp độ và bảo
@@ -564,8 +573,9 @@ Mỗi exposure finding mức Ưu tiên trở lên tự sinh bốn việc:
    model đọc văn bản đã che dữ liệu, chỉ trỏ vào các giá trị có nguyên văn trong
    văn bản (đường dẫn, tham số, user agent, chuỗi payload, tiến trình, file),
    analyst giữ hoặc bỏ từng giá trị rồi duyệt, hunt bắt đầu từ các giá trị đó
-   như entity `observable:<giá trị>`. PoC không bao giờ được chạy trong hệ
-   thống; một người chạy lại PoC trong lab và ghi lại hunt có bắt được không.
+   như entity `observable:<giá trị>`. Nguyên tắc (tiếng Anh, giống mọi tài liệu
+   khác): "The server never runs a PoC, a container or a kit. With `SPLUNKTH_POC_LAB=on`, the reading model may write a benign reproducer for an isolated lab: it triggers the flaw and leaves only a marker from a closed list. Code scans it, a person holding `lab.approve` approves it, and only then can it be downloaded." Một người chạy lại PoC trong lab cô lập; mỗi lần là một lab
+   run có correlation id, và lab check đo telemetry, detection bằng search.
 2. Một **đề xuất detection** nếu hunt cho thấy có telemetry phù hợp.
 3. Một **thông báo cho chủ tài sản** kèm hạn xử lý.
 4. Một lần **kiểm tra lại sau khi vá** để đóng finding.

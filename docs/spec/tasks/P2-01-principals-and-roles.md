@@ -45,6 +45,7 @@ export type Capability =
   | "response.approve"
   | "intel.read"
   | "intel.manage"
+  | "lab.approve"
   | "asset.manage"
   | "finding.triage"
   | "soc.manage"
@@ -106,6 +107,7 @@ export declare function authorize(principal: Principal, capability: Capability, 
    | `response.approve` | | | | | | x | | |
    | `intel.read` | x | x | x | x | x | x | | x |
    | `intel.manage` | | | | | x | x | | |
+   | `lab.approve` | | | | | | x | | |
    | `asset.manage` | | | | | x | x | | |
    | `finding.triage` | | | x | | x | x | | |
    | `soc.manage` | | | | | | x | | |
@@ -145,7 +147,7 @@ export declare function authorize(principal: Principal, capability: Capability, 
 
 | Test | Expect |
 |---|---|
-| lists every capability once | `CAPABILITIES.length === 21`, no duplicates |
+| lists every capability once | `CAPABILITIES.length === 22`, no duplicates |
 | every role maps only to known capabilities | each entry of `ROLE_CAPABILITIES` is a subset of `CAPABILITIES` |
 | matches the role table | for each role, the sorted capability list deep-equals the list written out in the test from the table |
 | the admin role sees no data | `ROLE_CAPABILITIES.admin` deep-equals `["admin.platform"]` |
@@ -161,3 +163,9 @@ export declare function authorize(principal: Principal, capability: Capability, 
 
 - Every test in the table exists and passes.
 - `npm run typecheck` prints nothing and `npm test` has no failure.
+
+Later change: `lab.approve` (22nd capability, SOC manager only) approves a
+lab kit for download (`POST /api/observables/:id/labs/:labId/approve`). The
+person who asked for a kit cannot approve it unless
+`SPLUNKTH_LAB_SELF_APPROVE=on`. `ensureBuiltIns` writes it into an existing
+database's built-in role at start.

@@ -114,7 +114,7 @@ that cannot say what will fire it wrongly has been extracted, not designed.
 |---|---|
 | Live NotebookLM MCP | §28 — offline-first; a live provider would make the loop untestable |
 | Live Splunk MCP | §28 — same reason |
-| GitHub fetching / web scraping of PoCs | §4 — MVP is text input only |
+| Fetching, scraping or running a PoC | §4 — PoC text comes from the analyst. With `SPLUNKTH_POC_LOOKUP=on` (off by default) a lab kit's research reads NVD, the GitHub advisory database, the CVE Program record and at most three patches a public reference names, from fixed hosts with URLs built by code (`planning/poc-research.ts`); a reference tagged as an exploit is shown, never fetched. Each lookup tells those services which CVE this organisation is looking at, unlike enriching every CVE (`HUONG-PHAT-TRIEN.md` §3); only the CVE id and a public `owner/repo/commit` leave |
 | Merging knowledge and evidence into one retrieval | §2 — "Never merge the two concepts into one untyped RAG blob" |
 | `search(spl)` as a model-facing capability | §8, §17 |
 | `splunk_search` / `run_any_spl` tools | §17 |

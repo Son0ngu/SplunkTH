@@ -306,6 +306,16 @@ describe("§26 E/F — tstats is chosen only when a model justifies it", () => {
     assert.equal(result.dataModel, "Endpoint.Processes")
   })
 
+  it("E′: MUST NOT choose tstats for a search that follows a literal, which tstats cannot express", () => {
+    const result = optimizer.optimize(
+      intent({ groupBy: ["host_name"], requiredFields: ["host_name"], terms: [{ origin: "observable", value: "/cgi-bin/x" }] }),
+      mapping({ dataModel: "Endpoint.Processes" }),
+      environment(),
+    )
+    assert.equal(result.usesDataModel, false)
+    assert.match(result.spl, /^search .*"\/cgi-bin\/x"/)
+  })
+
   it("F: MUST NOT invent tstats when the mapping names no data model", () => {
     // The mapping here is sourced from a sourcetype with no data model at all.
     // This is the case that stops the optimizer from rewriting everything.

@@ -62,6 +62,20 @@ Each term has one meaning across the code and the cards.
 | **priority** | `act-now`, `prioritise`, `plan`, `track`. Decided by the prioritiser's decision tree. |
 | **watchlist** | The organisation's own domains, brands and patterns that leak collectors match against. |
 
+## Exploit intel and the lab
+
+| Term | Meaning |
+|---|---|
+| **observable set** | The values an advisory, writeup, report, patch or PoC says exploitation leaves in logs, each found literally in the source; an analyst keeps or drops each and approves the set. |
+| **seed coverage** | Per seed of a hunt: `observed` (a completed search of that literal alone matched events), `searched-not-observed` (a completed search of that literal, alone or with other seeds and narrowed by nothing else, found nothing, in the named sources over the named periods) or `unknown`. Never "absent": a value missing from the weeks a hunt read may sit in the week before. |
+| **lab run** | One replay of an approved set in a lab, by a person. Created before the replay so it has a correlation id; its states are set by code from the report and a lab check. |
+| **correlation id** | A lab run's random id. Its marker, `splunkth-lab-<correlation id>`, goes into what the replay sends; a hunt is never told it. |
+| **lab check** | Searches an analyst orders over the lab index (`SPLUNKTH_LAB_INDEX`) for a run's period: the marker alone, then each kept value with the marker (`matched`), without it (`seen-uncorrelated`) or not at all (`not-seen`); a search that did not complete leaves `unknown`. |
+| **lab kit** | Files code builds for one CVE of an approved set, with `SPLUNKTH_POC_LAB=on`, downloadable only after a person holding `lab.approve` approves their digest; an approval can be withdrawn. It needs a target and its version. The server never runs it. |
+| **benign reproducer** | A kit's client that triggers the flaw and proves it only with the run's marker, from a closed list of proof commands. Code renders `http-request` steps; a model-written `python-script` passes a best-effort scan. Short of a reproducer, no kit is made. |
+
+Not to be confused with the model plane's **mode** `lab`, which is about which models may see which data.
+
 ## Monitoring and response
 
 | Term | Meaning |

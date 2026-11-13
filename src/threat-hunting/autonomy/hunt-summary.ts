@@ -17,6 +17,7 @@
 
 import type { EvidenceLedgerEntry, MeasuredObservation, ObservedEntity } from "../types/evidence.ts"
 import type { QueryRecord } from "../types/query.ts"
+import { seedCoverageOf, type SeedCoverage } from "../analysis/lab-coverage.ts"
 import { populationFilter } from "../analysis/observations.ts"
 import type { HuntConclusion } from "./actions.ts"
 
@@ -151,6 +152,8 @@ export interface HuntSummary {
   }
   /** What the hunt did not establish. */
   open: readonly string[]
+  /** For a hunt started from seeds: which were followed by a search, and what that search saw. */
+  seedCoverage?: readonly SeedCoverage[]
 }
 
 const MAX_SUMMARY_ENTITIES = 12
@@ -269,6 +272,8 @@ export function buildHuntSummary(input: {
   /** Recall labels by entity id, from earlier hunts. */
   recalled?: ReadonlyMap<string, string>
   open: readonly string[]
+  /** The literals the hunt started from, and the origin they carry in a search's terms. */
+  seeds?: { readonly origin: string; readonly values: readonly string[] }
 }): HuntSummary {
   const ids = searchIds(input.records)
   const ran = (record: QueryRecord): boolean => record.executionStatus === "ok" || record.executionStatus === "rewritten"
@@ -357,6 +362,9 @@ export function buildHuntSummary(input: {
       })),
     },
     open: input.open,
+    ...(input.seeds === undefined || input.seeds.values.length === 0
+      ? {}
+      : { seedCoverage: seedCoverageOf({ seeds: input.seeds.values, origin: input.seeds.origin, records: input.records, ids }) }),
   }
 }
 

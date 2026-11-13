@@ -100,4 +100,6 @@ monitoring phases of the spec.
 
 - Automatic deployment, scheduling or enabling of detections.
 - Model-written SPL.
-- Any synthetic or sample data path in the runtime.
+- Any synthetic or sample data path in the runtime. A lab kit's events come
+  from a person running its reproducer in an isolated lab and loading the
+  target's logs into the lab index; the runtime never reads them as estate data.

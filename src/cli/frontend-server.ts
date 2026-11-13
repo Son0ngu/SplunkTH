@@ -86,12 +86,18 @@ import { policyFor } from "../access/http-policy.ts"
 import { ConsoleUserStore } from "../access/user-store.ts"
 import { AccessError, ConsoleRoleStore } from "../access/role-store.ts"
 import { KnownBenignDecisionError, PostgresKnownBenignStore } from "../threat-hunting/runtime/known-benign-store.ts"
+import { LabChecker, labCheckWindow } from "../threat-hunting/runtime/lab-checker.ts"
+import { MAX_PROOF_CHARS, PostgresLabRunStore } from "../threat-hunting/runtime/lab-run-store.ts"
 import { RoutineChecker } from "../threat-hunting/runtime/routine-checker.ts"
 import { PostgresHuntMemory } from "../threat-hunting/runtime/hunt-memory-store.ts"
 import { PostgresHuntRunIndex } from "../threat-hunting/runtime/run-index-store.ts"
 import { PostgresBriefVocabulary, VocabularyDecisionError } from "../threat-hunting/runtime/brief-vocabulary-store.ts"
 import { ObservableSetError, PostgresObservableStore } from "../threat-hunting/runtime/observable-store.ts"
-import { huntFromObservables, SOURCE_KINDS, type SourceKind } from "../threat-hunting/planning/exploit-observables.ts"
+import { PostgresPocLabStore } from "../threat-hunting/runtime/poc-lab-store.ts"
+import { LabGenerationService } from "../threat-hunting/runtime/lab-generation.ts"
+import { parseTarget } from "../threat-hunting/planning/poc-lab.ts"
+import { CVE_ID } from "../threat-hunting/planning/poc-research.ts"
+import { huntFromObservables, MAX_SOURCE_CHARS, SOURCE_KINDS, type SourceKind } from "../threat-hunting/planning/exploit-observables.ts"
 import { readExploitSource } from "../threat-hunting/planning/exploit-reader.ts"
 import { normaliseBrief } from "../threat-hunting/planning/threat-interpreter.ts"
 import { briefDigest, briefModelFromEnv, pocModelFromEnv, readBrief, usedVocabulary, type BriefModel } from "../threat-hunting/planning/brief-reader.ts"
@@ -119,6 +125,8 @@ export interface FrontendDependencies {
   readonly briefModel?: BriefModel
   /** The model that reads advisories and PoCs; absent, it comes from `POC_MODEL_*` then `STRONG_MODEL_*`. */
   readonly pocModel?: BriefModel
+  /** What a lab kit's CVE lookup fetches with; absent, the global fetch. */
+  readonly fetch?: typeof fetch
 }
 
 export interface FrontendServerOptions {
@@ -200,6 +208,9 @@ export async function startFrontendServer(
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "")
+  // The index a lab sends its telemetry to: read by a lab check, whatever the hunt allowlist holds.
+  const labIndex = (env["SPLUNKTH_LAB_INDEX"] ?? "").trim()
+  if (labIndex !== "" && !/^[A-Za-z0-9_][\w-]*$/.test(labIndex)) throw new Error("SPLUNKTH_LAB_INDEX must be one index name (letters, digits, _ and -)")
   // A value that is not a mode stops the server: a typo must not mean "auto".
   const maxApprovalMode = parseMaxApprovalMode(env["SPLUNKTH_MAX_APPROVAL_MODE"])
   const modeRefusal = (mode: HuntApprovalMode): string | undefined =>
@@ -210,6 +221,14 @@ export async function startFrontendServer(
   // A URL that cannot be read stops the server: a typo must not mean "no database".
   if (databaseUrl !== "") parseDatabaseUrl(databaseUrl)
   const authMode = parseFrontendAuthMode(env["SPLUNKTH_AUTH"])
+  // Lab kits: off unless asked for. A value that is not on or off stops the server.
+  const pocLabOn = parseSwitch(env, "SPLUNKTH_POC_LAB")
+  const pocLookupOn = parseSwitch(env, "SPLUNKTH_POC_LOOKUP")
+  const labSelfApprove = parseSwitch(env, "SPLUNKTH_LAB_SELF_APPROVE")
+  if (pocLabOn && authMode === "off" && !labSelfApprove) {
+    // Without accounts everyone is local-soc, who could only approve their own kit.
+    throw new Error("SPLUNKTH_POC_LAB=on needs a second person to approve each kit: set SPLUNKTH_AUTH=local, or SPLUNKTH_LAB_SELF_APPROVE=on to record self-approval")
+  }
   if (authMode === "local" && databaseUrl === "") {
     throw new Error("SPLUNKTH_DATABASE_URL is required when SPLUNKTH_AUTH=local")
   }
@@ -237,9 +256,25 @@ export async function startFrontendServer(
   const vocabulary = databaseUrl === "" ? undefined : new PostgresBriefVocabulary(openedStore, { now: clock })
   // What advisories, writeups and PoCs say exploitation leaves in logs.
   const observableSets = databaseUrl === "" ? undefined : new PostgresObservableStore(openedStore, { now: clock })
+  const labRuns = databaseUrl === "" ? undefined : new PostgresLabRunStore(openedStore, { now: clock })
+  const pocLabs = databaseUrl === "" ? undefined : new PostgresPocLabStore(openedStore, { now: clock })
   const briefModel = dependencies?.briefModel ?? briefModelFromEnv(env)
   // The model that reads advisories and PoCs — its own `POC_MODEL_*`, else the brief model's `STRONG_MODEL_*`.
   const pocModel = dependencies?.pocModel ?? pocModelFromEnv(env)
+  const labGeneration = !pocLabOn || pocLabs === undefined || pocModel === undefined
+    ? undefined
+    : new LabGenerationService({
+        store: pocLabs,
+        model: pocModel,
+        lookup: pocLookupOn,
+        fetchImpl: dependencies?.fetch ?? globalThis.fetch.bind(globalThis),
+        now: clock,
+        ...(optionalSecret(env, "SPLUNKTH_POC_LOOKUP_GITHUB_TOKEN") === undefined ? {} : { githubToken: optionalSecret(env, "SPLUNKTH_POC_LOOKUP_GITHUB_TOKEN")! }),
+        ...(optionalSecret(env, "NVD_API_KEY") === undefined ? {} : { nvdKey: optionalSecret(env, "NVD_API_KEY")! }),
+      })
+  // A generation the last process left running never finishes: say so before a new one can begin.
+  // A database that cannot be reached does not stop the server: the generation service does this again before its first kit.
+  if (pocLabOn && pocLabs !== undefined) await pocLabs.failInterrupted().catch(() => undefined)
   // The approved phrases, held here so a brief they read is read at once; refreshed on each decision.
   let approvedVocabulary: readonly VocabularyEntry[] = []
   const refreshVocabulary = async (): Promise<void> => {
@@ -492,13 +527,15 @@ export async function startFrontendServer(
     }
 
     if (path === "/api/observables" || path.startsWith("/api/observables/")) {
-      if (observableSets === undefined) {
+      if (observableSets === undefined || labRuns === undefined) {
         sendJson(res, 503, { ok: false, error: "observable sets are kept in the database: set SPLUNKTH_DATABASE_URL" })
         return
       }
       try {
         if (method === "GET" && path === "/api/observables") {
-          sendJson(res, 200, { ok: true, data: (await observableSets.list()) as unknown as Json, readingModel: pocModel !== undefined })
+          const runs = await labRuns.all()
+          const sets = (await observableSets.list()).map((set) => ({ ...set, runs: runs.filter((run) => run.setId === set.id) }))
+          sendJson(res, 200, { ok: true, data: sets as unknown as Json, readingModel: pocModel !== undefined, labKits: pocLabOn, labSelfApprove })
           return
         }
         if (method === "POST" && path === "/api/observables") {
@@ -509,6 +546,7 @@ export async function startFrontendServer(
             throw new RequestBodyError(`\`sourceKind\` must be one of ${SOURCE_KINDS.join(", ")}`)
           }
           const source = requiredString(body["text"], "text")
+          if (source.length > MAX_SOURCE_CHARS) throw new RequestBodyError(`\`text\` is at most ${MAX_SOURCE_CHARS} characters: give the relevant part`)
           const digest = createHash("sha256").update(normaliseBrief(source)).digest("hex")
           // The same source read again: the set it already made, no second model call.
           const known = await observableSets.bySource(digest)
@@ -539,12 +577,180 @@ export async function startFrontendServer(
           sendJson(res, 201, { ok: true, data: created as unknown as Json })
           return
         }
-        const setRoute = /^\/api\/observables\/([^/]+)(?:\/(approve|reject|hunt|lab))?$/.exec(path)
+        const labRoute = /^\/api\/observables\/([^/]+)\/labs(?:\/([^/]+)(?:\/(source|approve|reject|files)(?:\/([^/]+))?)?)?$/.exec(path)
+        if (labRoute !== null && pocLabs !== undefined) {
+          if (!pocLabOn) {
+            sendJson(res, 403, { ok: false, error: "lab kits are off here: set SPLUNKTH_POC_LAB=on" })
+            return
+          }
+          const setId = decodeURIComponent(labRoute[1] ?? "")
+          const labId = labRoute[2] === undefined ? undefined : decodeURIComponent(labRoute[2])
+          const action = labRoute[3]
+          if (labId === undefined && method === "POST") {
+            const body = await readJson(req)
+            const cveId = typeof body["cveId"] === "string" ? body["cveId"].trim().toUpperCase() : ""
+            if (!CVE_ID.test(cveId)) throw new RequestBodyError("`cveId` is a CVE id such as CVE-2024-12345")
+            const target = parseTarget(body["target"])
+            if (!target.ok) throw new RequestBodyError(target.reason)
+            const sources = body["sources"] ?? []
+            if (!Array.isArray(sources) || sources.length > 3 || !sources.every((entry) => typeof entry === "string" && entry.length <= MAX_SOURCE_CHARS)) {
+              throw new RequestBodyError(`\`sources\` is at most 3 texts of at most ${MAX_SOURCE_CHARS} characters`)
+            }
+            const set = await observableSets.get(setId)
+            if (set.state !== "approved") throw new ObservableSetError("a lab kit is made only for an approved set", 409)
+            if (set.cveIds.length > 0 && !set.cveIds.includes(cveId)) throw new RequestBodyError(`\`cveId\` is one the set names: ${set.cveIds.join(", ")}`)
+            if (labGeneration === undefined) {
+              sendJson(res, 503, { ok: false, error: "no PoC reading model is configured: set POC_MODEL_BASE_URL and POC_MODEL_NAME (or STRONG_MODEL_*)" })
+              return
+            }
+            const lab = await labGeneration.start({
+              setId,
+              cveId,
+              target: target.target,
+              sources: (sources as string[]).filter((entry) => entry.trim() !== ""),
+              by: principal.id,
+              set: { sourceText: set.sourceText ?? "", summary: set.summary, observables: set.observables.filter((observable) => observable.kept) },
+            })
+            sendJson(res, 202, { ok: true, data: { labId: lab.id, state: lab.state, generation: lab.generation } })
+            return
+          }
+          if (method === "GET" && labId === undefined) {
+            sendJson(res, 200, { ok: true, data: (await pocLabs.list(setId)) as unknown as Json })
+            return
+          }
+          if (method === "GET" && labId !== undefined && action === undefined) {
+            sendJson(res, 200, { ok: true, data: (await pocLabs.get(setId, labId)) as unknown as Json })
+            return
+          }
+          if (method === "GET" && labId !== undefined && action === "source" && labRoute[4] === undefined) {
+            sendJson(res, 200, { ok: true, data: (await pocLabs.source(setId, labId)) as unknown as Json })
+            return
+          }
+          if (method === "GET" && labId !== undefined && action === "files" && labRoute[4] !== undefined) {
+            const file = await pocLabs.file(setId, labId, decodeURIComponent(labRoute[4]))
+            const body = Buffer.from(file.content, "utf8")
+            res.writeHead(200, {
+              "Content-Type": "text/plain; charset=utf-8",
+              // The path is one the kit itself names: flat, from a closed list.
+              "Content-Disposition": `attachment; filename="${file.path.replace(/[^\w.-]/g, "_")}"`,
+              "Cache-Control": "no-store",
+              "X-Content-Type-Options": "nosniff",
+              "Content-Length": body.length,
+            })
+            res.end(body)
+            return
+          }
+          if (method === "POST" && labId !== undefined && (action === "approve" || action === "reject") && labRoute[4] === undefined) {
+            const body = await readJson(req)
+            const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
+            if (action === "reject") {
+              sendJson(res, 200, { ok: true, data: (await pocLabs.reject(setId, labId, { by: principal.id, ...(note === undefined ? {} : { note }) })) as unknown as Json })
+              return
+            }
+            // An approval names the files read, so the approver must be able to read them (GET …/source).
+            if (authorize(principal, "intel.manage", path.slice(5)).kind !== "allow") {
+              sendJson(res, 403, { ok: false, error: "forbidden", capability: "intel.manage" })
+              return
+            }
+            const expectedDigest = body["expectedDigest"]
+            if (typeof expectedDigest !== "string" || !/^[0-9a-f]{64}$/.test(expectedDigest)) throw new RequestBodyError("`expectedDigest` is the kit's digest, as read")
+            const approved = await pocLabs.approve(setId, labId, { by: principal.id, expectedDigest, allowSelfApproval: labSelfApprove, ...(note === undefined ? {} : { note }) })
+            sendJson(res, 200, { ok: true, data: approved as unknown as Json })
+            return
+          }
+        }
+        const checkRoute = /^\/api\/observables\/([^/]+)\/runs\/([^/]+)\/check$/.exec(path)
+        if (checkRoute !== null && method === "POST") {
+          const setId = decodeURIComponent(checkRoute[1] ?? "")
+          const runId = decodeURIComponent(checkRoute[2] ?? "")
+          const labRun = await labRuns.get(setId, runId)
+          if (labIndex === "") {
+            sendJson(res, 409, { ok: false, error: "no lab index is configured: set SPLUNKTH_LAB_INDEX to the index the lab sends its telemetry to" })
+            return
+          }
+          const window = labRun.startedAt === undefined ? undefined : labCheckWindow(labRun.startedAt, labRun.endedAt ?? labRun.startedAt)
+          if (window === undefined) {
+            sendJson(res, 409, { ok: false, error: labRun.startedAt === undefined ? "report when the run was made before checking it" : "the run's period is wider than one search may read (7 days)" })
+            return
+          }
+          let splunk: SplunkProvider
+          try {
+            splunk = dependencies?.splunk ?? evidencePlane(env).splunk
+          } catch (error) {
+            sendJson(res, 503, { ok: false, error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          const set = await observableSets.get(setId)
+          const checked = await new LabChecker({ provider: splunk, budget: DEFAULT_QUERY_BUDGET, now }).check({
+            runId: labRun.id,
+            index: labIndex,
+            marker: labRun.marker,
+            window,
+            observables: set.observables.filter((observable) => observable.kept).map((observable) => ({ position: observable.position, value: observable.value })),
+          })
+          sendJson(res, 200, { ok: true, data: (await labRuns.recordCheck(setId, runId, { by: principal.id, ...checked })) as unknown as Json })
+          return
+        }
+        const runRoute = /^\/api\/observables\/([^/]+)\/runs(?:\/([^/]+))?$/.exec(path)
+        if (runRoute !== null && method === "POST") {
+          const setId = decodeURIComponent(runRoute[1] ?? "")
+          const body = await readJson(req)
+          const optional = (field: string, max: number): string | undefined => {
+            const value = body[field]
+            if (value === undefined || value === null || value === "") return undefined
+            if (typeof value !== "string") throw new RequestBodyError(`\`${field}\` must be text`)
+            return value.trim().slice(0, max)
+          }
+          const note = optional("note", 300)
+          if (runRoute[2] === undefined) {
+            const labId = optional("labId", 20)
+            // A run made with a kit names it: one of this set's, and approved, since no other kit could have been downloaded.
+            if (labId !== undefined) {
+              if (pocLabs === undefined) throw new RequestBodyError("`labId` names no lab")
+              const kit = await pocLabs.get(setId, labId)
+              if (kit.state !== "approved") throw new ObservableSetError(`lab kit ${kit.id} is ${kit.state}: a run names only an approved kit`, 409)
+            }
+            const created = await labRuns.create(setId, { by: principal.id, ...(note === undefined ? {} : { note }), ...(labId === undefined ? {} : { labId }) })
+            sendJson(res, 201, { ok: true, data: created as unknown as Json })
+            return
+          }
+          const instant = (field: string): string | undefined => {
+            const value = optional(field, 40)
+            if (value === undefined) return undefined
+            const at = Date.parse(value)
+            if (!Number.isFinite(at)) throw new RequestBodyError(`\`${field}\` must be a date and time`)
+            return new Date(at).toISOString()
+          }
+          const startedAt = instant("startedAt")
+          const endedAt = instant("endedAt")
+          if (startedAt !== undefined && endedAt !== undefined && endedAt < startedAt) throw new RequestBodyError("`endedAt` must not be before `startedAt`")
+          const outcome = body["outcome"]
+          if (outcome !== undefined && outcome !== "failed") throw new RequestBodyError("`outcome` must be failed, or absent")
+          const result = body["result"]
+          if (result !== undefined && result !== "caught" && result !== "missed") throw new RequestBodyError("`result` must be caught or missed")
+          const huntRunId = optional("huntRunId", 200)
+          if (huntRunId !== undefined && huntJobs.runs.get(huntRunId) === undefined) throw new RequestBodyError("`huntRunId` names no hunt run")
+          const proofText = typeof body["proofText"] === "string" && body["proofText"] !== "" ? body["proofText"] : undefined
+          if (proofText !== undefined && proofText.length > MAX_PROOF_CHARS) throw new RequestBodyError(`\`proofText\` is at most ${MAX_PROOF_CHARS} characters: paste the part that shows the marker`)
+          const reported = await labRuns.report(setId, decodeURIComponent(runRoute[2]), {
+            by: principal.id,
+            ...(startedAt === undefined ? {} : { startedAt }),
+            ...(endedAt === undefined ? {} : { endedAt }),
+            ...(outcome === undefined ? {} : { outcome }),
+            ...(proofText === undefined ? {} : { proofText }),
+            ...(result === undefined ? {} : { result }),
+            ...(huntRunId === undefined ? {} : { huntRunId }),
+            ...(note === undefined ? {} : { note }),
+          })
+          sendJson(res, 200, { ok: true, data: reported as unknown as Json })
+          return
+        }
+        const setRoute = /^\/api\/observables\/([^/]+)(?:\/(approve|reject|hunt))?$/.exec(path)
         if (setRoute !== null) {
           const id = decodeURIComponent(setRoute[1] ?? "")
           const action = setRoute[2]
           if (method === "GET" && action === undefined) {
-            sendJson(res, 200, { ok: true, data: (await observableSets.get(id)) as unknown as Json })
+            sendJson(res, 200, { ok: true, data: { ...(await observableSets.get(id)), runs: await labRuns.list(id) } as unknown as Json })
             return
           }
           if (method === "POST" && (action === "approve" || action === "reject")) {
@@ -591,24 +797,12 @@ export async function startFrontendServer(
             sendJson(res, 202, { ok: true, data: publicRun(run) })
             return
           }
-          if (method === "POST" && action === "lab") {
-            const body = await readJson(req)
-            const result = body["result"]
-            if (result !== "caught" && result !== "missed") throw new RequestBodyError("`result` must be caught or missed")
-            const runId = typeof body["runId"] === "string" && body["runId"].trim() !== "" ? body["runId"].trim() : undefined
-            if (runId !== undefined && huntJobs.runs.get(runId) === undefined) throw new RequestBodyError("`runId` names no hunt run")
-            const note = typeof body["note"] === "string" && body["note"].trim() !== "" ? body["note"].trim().slice(0, 300) : undefined
-            const recorded = await observableSets.recordLab(id, {
-              result,
-              by: principal.id,
-              ...(runId === undefined ? {} : { runId }),
-              ...(note === undefined ? {} : { note }),
-            })
-            sendJson(res, 200, { ok: true, data: recorded as unknown as Json })
-            return
-          }
         }
       } catch (error) {
+        if (error instanceof URIError) {
+          sendJson(res, 400, { ok: false, error: "the path holds a malformed escape" })
+          return
+        }
         if (!(error instanceof ObservableSetError)) throw error
         sendJson(res, error.status, { ok: false, error: error.message })
         return
@@ -1435,6 +1629,7 @@ export async function startFrontendServer(
         server.close((error) => (error === undefined ? resolveClose() : rejectClose(error)))
       })
       await huntJobs.close()
+      await labGeneration?.close()
       await runIndex?.settled()
       await (await graphStore?.catch(() => undefined))?.close()
     },
@@ -1522,6 +1717,19 @@ function parseFrontendAuthMode(value: string | undefined): FrontendAuthMode {
   if (normalized === "" || normalized === "off") return "off"
   if (normalized === "local") return "local"
   throw new Error("SPLUNKTH_AUTH must be off or local")
+}
+
+/** An on/off variable; empty is off, anything else stops the server. */
+function parseSwitch(env: Readonly<Record<string, string | undefined>>, name: string): boolean {
+  const value = (env[name] ?? "").trim()
+  if (value === "" || value === "off") return false
+  if (value === "on") return true
+  throw new Error(`${name} must be on or off`)
+}
+
+function optionalSecret(env: Readonly<Record<string, string | undefined>>, name: string): string | undefined {
+  const value = (env[name] ?? "").trim()
+  return value === "" ? undefined : value
 }
 
 function singleHeader(value: string | string[] | undefined): string | undefined {

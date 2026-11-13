@@ -129,13 +129,53 @@ values (a path, a parameter, a user agent, a payload marker) and what success
 leaves (a process, a command line, a file, a registry key, a destination). Each
 value must be found literally in the source, or it is dropped; its telemetry
 concept follows from its kind, by code (`planning/exploit-observables.ts`).
-Nothing runs the PoC and nothing writes an exploit. The analyst keeps or drops
+The server never runs a PoC, a container or a kit. With `SPLUNKTH_POC_LAB=on`, the reading model may write a benign reproducer for an isolated lab: it triggers the flaw and leaves only a marker from a closed list. Code scans it, a person holding `lab.approve` approves it, and only then can it be downloaded. The analyst keeps or drops
 each value and approves the set; a hunt then starts with a brief written by
 code, a reading whose concepts come from the kept kinds (`linkage` when both
 stages are kept), and each value as a seed entity `observable:<value>`. A seed
 is no field of any source, so narrowing to it searches the value as a literal
-in every source; the hunt finds who sent it and what followed. A person replays
-the PoC in a lab and records whether the hunt caught it.
+in every source; the hunt finds who sent it and what followed.
+
+**Lab runs.** A person replays the PoC in a lab; each replay is a *lab run*
+(`runtime/lab-run-store.ts`). The run is created first and carries a
+correlation id; its marker, `splunkth-lab-<correlation id>`, is what the person puts into
+what they send. They report when it ran and paste what the target showed: the
+reproduction is `verified` only if that text holds the run's marker, by code.
+On an analyst's order a *lab check* (`runtime/lab-checker.ts`) then reads the
+lab index (`SPLUNKTH_LAB_INDEX`) over the run's period, with searches built
+from literals by the one builder: the marker alone says whether the run's
+telemetry arrived; each kept value is `matched` only in an event that carries
+the value and the marker together, `seen-uncorrelated` when it is there without
+the marker, `not-seen` otherwise. Detection is `not-matched` only when the
+telemetry arrived and no value was seen; anything else short of a match is
+`inconclusive`. The hunt is never given the marker: it would be told the
+answer. A person's own reading of a hunt of the run (caught or missed) is kept
+beside it.
+
+**Lab kits.** The server never runs a PoC, a container or a kit. With
+`SPLUNKTH_POC_LAB=on`, an analyst may ask for a kit for one CVE of an approved
+set (`runtime/lab-generation.ts`), in the background. Research
+(`planning/poc-research.ts`) gathers the set's source and added text and, with
+`SPLUNKTH_POC_LOOKUP=on`, the CVE's NVD, GitHub advisory and CVE Program
+records and up to three patches (the code they change, without tests, docs or
+lock files), from fixed hosts with URLs built by code; the
+analyst's text is masked before the reading model sees it, a public record or
+patch is read as fetched. The model quotes evidence and
+may write a reproducer; `planning/poc-lab.ts` keeps a quote only if it is word
+for word in the source it names, and decides the mode: a *benign reproducer*
+needs mechanism and trigger quoted, an operator's target whose version the
+records place in the affected range, and a reproducer of a known form
+(`http-request` steps code renders, or a `python-script`); short of any of
+that, no kit is made: code never grants more than the model judged. A static scan,
+best-effort, blocks a reproducer that sends a shell, a download, persistence,
+deletion or credentials, or whose request points at a host outside the lab
+(a request step is read as written and URL-decoded once), and
+is never a downgrade. The files are code's, except a `python-script`'s
+`poc.py`, which is the model's text; all are kept in
+PostgreSQL with their digest; a person holding `lab.approve`, not the one who
+asked (unless `SPLUNKTH_LAB_SELF_APPROVE=on`), approves that digest, and only
+then can they be downloaded; an approval can be withdrawn. A lab run may name
+the approved kit it used.
 
 ```mermaid
 flowchart LR
@@ -143,7 +183,12 @@ flowchart LR
   C --> D[Proposed set] --> E{Analyst keeps values,<br/>approves}
   E --> F[Hunt: brief + reading + seeds]
   F --> G[Seeds followed as literals<br/>into every source]
-  E --> H[Lab replay by a person<br/>caught / missed]
+  E --> K[Lab kit: research, model,<br/>quote check, gate, scan]
+  K --> L{lab.approve:<br/>a second person}
+  L --> H
+  E --> H[Lab run: a marker,<br/>replayed by a person]
+  H --> I[Report: period,<br/>what the target showed]
+  I --> J[Lab check: marker and values<br/>in the lab index]
 ```
 
 | Mechanism | Where | What it gives the planner |
@@ -163,6 +208,7 @@ flowchart LR
 | Findings | `CONCLUDE_HUNT.entityId`, `measurementIds`, `findings` | The conclusion names up to five entities, each citing searches; code reads every number and lists measured suspects it did not name |
 | Rarity | aggregate shape `rare`, controller `#rarity` | Fewest-first values inside a narrowed population, absent from the window before: a lead, never a verdict |
 | Seeds | `HuntControllerOptions.seeds`, `observable:<value>` candidates | Values from an approved observable set, labelled with stage, kind and source, count 0 until a search sees them; narrowing to one searches it as a literal |
+| Seed coverage | `analysis/lab-coverage.ts`, `HuntSummary.seedCoverage` | Per seed, from the hunt's own searches: `observed` (a completed search of that literal alone matched events), `searched-not-observed` (a completed search of that literal, alone or beside other seeds and narrowed by nothing else, matched no event: nothing for `a OR b` is nothing for each; the sources and the periods searched are named, and it holds only there and then) or `unknown`. A search that follows a literal is never rewritten to `tstats`, which cannot express it |
 | Summary | `autonomy/hunt-summary.ts` | Searches, events, sources, period, plan coverage, measurements, entities, evidence, open questions |
 | Source scope | `planning/threat-interpreter.ts` | An address on the wrong side of the brief's "external"/"internal" does not carry the hypothesis |
 | Routine | `analysis/recurrence.ts`, `runtime/routine-checker.ts`, `runtime/known-benign-store.ts` | On an analyst's order, one entity is read per day back to a month; present every day at its usual rate with no outside address, it is proposed as known benign; approved, it is a label in hunts for 30 days, never a filter |
@@ -290,7 +336,9 @@ outcome is uncertain is never replayed automatically.
 | PostgreSQL `known_benign` | Routines proposed by checks an analyst ordered | `proposed` until an analyst approves; approved, in force 30 days as a label |
 | PostgreSQL `analyst_verdicts` | Each analyst answer to a finding | Shown on the same entity in later hunts as a label (`history`), never a filter |
 | PostgreSQL `telemetry_catalogue` | Each sourcetype's field profile | Reused for a day instead of profiling the estate again |
-| PostgreSQL `observable_sets`, `observables` | What an advisory or PoC says exploitation leaves, the values an analyst kept, the last hunt, the lab replay | One set per source; masked text, never run; a hunt starts only from an approved set |
+| PostgreSQL `observable_sets`, `observables` | What an advisory or PoC says exploitation leaves, the values an analyst kept, the last hunt | One set per source; masked text, never run; a hunt starts only from an approved set |
+| PostgreSQL `lab_runs`, `lab_evidence` | Every replay of a set in a lab: its marker, period, what the target showed, what a lab check's searches saw, a person's reading of a hunt of it | States are set by code from the report and the searches; a newer check replaces the one before |
+| PostgreSQL `poc_labs`, `poc_lab_files` | Lab kits: research, assessment, scan report, files and their digest | Mode and state are code's; files are written once; a download needs an approval of that digest |
 | PostgreSQL `brief_vocabulary`, `brief_readings`, `unsupported_needs` | Phrases briefs are read with, each run's reading, needs no concept covers | A phrase applies only once an analyst approves it; the run file keeps its own reading |
 | Provider cache | Discovery, field profiles, identical searches, five minutes | A memory, never a source of truth; a failure is not remembered |
 
