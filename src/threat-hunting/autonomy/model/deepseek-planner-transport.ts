@@ -41,6 +41,8 @@ import type { PlannerRequest, PlannerTransport } from "./planner-transport.ts"
 
 /** §11: how long a single planner call may take before it is a timeout. */
 const DEFAULT_TIMEOUT_MS = 60_000
+/** How many times a reply with no text is asked for again within one planner call. */
+export const EMPTY_REPLY_RETRIES = 2
 
 export interface DeepSeekPlannerTransportOptions {
   /** Injected so tests can drive this without a network. */
@@ -78,8 +80,19 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
     const timer = setTimeout(() => controller.abort(), this.#timeoutMs)
 
     try {
-      const events = this.#provider.stream(this.#providerRequest(request), controller.signal)
-      return await collect(events)
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const events = this.#provider.stream(this.#providerRequest(request), controller.signal)
+          return await collect(events)
+        } catch (error) {
+          // A reasoning model sometimes answers with thinking and no text, and a
+          // gateway sometimes with nothing: the same request usually answers when
+          // asked again. Asked again here, inside the call's one deadline, it does
+          // not count as a failed turn; still empty after that, it does.
+          const empty = error instanceof PlannerTransportError && error.failure === "empty"
+          if (!empty || attempt >= EMPTY_REPLY_RETRIES || controller.signal.aborted) throw error
+        }
+      }
     } catch (error) {
       // Our own deadline aborted the request, not the caller: that is a timeout
       // a retry may beat, never the hunt being cancelled.
@@ -121,9 +134,11 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
       ],
       system: [{ seq: 0, text: request.contract, visibility: "MODEL" }],
       tools: [],
-      // 4096: a reasoning-capable model spends output tokens before the JSON; at
-      // 1024 a live run returned empty text three turns out of eight.
-      maxTokens: 4_096,
+      // A reasoning-capable model spends output tokens before the JSON: at 1024 a
+      // live run returned empty text three turns out of eight. 8192 leaves room
+      // for the thinking a late turn over a large state takes; an action itself
+      // is a few hundred tokens.
+      maxTokens: 8_192,
       // §5: the contract asks for exactly one JSON object, and a sampling
       // temperature above zero is a machine for producing near-misses on a
       // task whose whole output is a strict schema. Low, not zero: a provider

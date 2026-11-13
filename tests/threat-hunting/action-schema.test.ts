@@ -281,6 +281,30 @@ describe("structured output wiring", () => {
     })
   })
 
+  it("asks again when a reply holds no text, and fails the turn only when it stays empty", async () => {
+    // A reasoning model that answers with thinking only, twice, then with the action.
+    const replies = (texts: readonly string[]) => {
+      let call = 0
+      const provider = {
+        id: "thinks",
+        capabilities: {},
+        async *stream() {
+          const text = texts[Math.min(call, texts.length - 1)]!
+          call += 1
+          yield { kind: "thinking_delta", text: "considering the state" }
+          if (text !== "") yield { kind: "text_delta", text }
+        },
+      } as unknown as ConstructorParameters<typeof DeepSeekPlannerTransport>[0]
+      return { provider, calls: () => call }
+    }
+    const answered = replies(["", "", '{"type":"CONCLUDE_HUNT"}'])
+    assert.equal(await new DeepSeekPlannerTransport(answered.provider).planOnce({ contract: "c", state: at(1) }, new AbortController().signal), '{"type":"CONCLUDE_HUNT"}')
+    assert.equal(answered.calls(), 3)
+    const silent = replies([""])
+    await assert.rejects(new DeepSeekPlannerTransport(silent.provider).planOnce({ contract: "c", state: at(1) }, new AbortController().signal), /the planner provider returned no text/)
+    assert.equal(silent.calls(), 3, "one call and two more, no further")
+  })
+
   it("reports its own deadline as a timeout to retry, and only the caller's abort as a cancellation", async () => {
     // A provider that answers nothing until the request is aborted, like a gateway thinking too long.
     const silent = {
