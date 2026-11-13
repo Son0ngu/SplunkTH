@@ -86,6 +86,9 @@ hoặc thuê GPU trong nước. Sai giả định nào thì xem [mục 13](#13-v
 | Baseline profiler | `src/threat-hunting/baseline/` | Hunt định kỳ không cần rule |
 | Console web và REST API | `frontend/`, `src/cli/frontend-server.ts` | Thêm màn hình mới |
 | MCP có `list_saved_searches` | Máy chủ Splunk MCP | Nạp danh mục rule hiện có |
+| Thống kê trên toàn quần thể ngay trong câu query (cỡ, trung vị, tổng), sổ điều tra không cắt và điều tra tiếp theo lệnh (đợt TH8) | `planning/spl-optimizer.ts`, `autonomy/hunt-ledger.ts`, `runtime/entity-investigator.ts` | Triage: xem các thực thể xếp sau, hỏi sâu một thực thể bằng aggregate |
+| Luật whitelist do analyst viết, hợp nhất với known benign: có nhãn thì vẫn hiện và xếp hạng, không bị đào sâu tự động (TH8) | `analysis/whitelist.ts`, `runtime/whitelist-store.ts` | Giảm việc cho Tier 1 mà không che dữ liệu |
+| Bài học từ finding analyst xác nhận: giữ hình dạng phép đo, không giữ giá trị (TH8) | `analysis/hunt-lessons.ts` | Tự học cho triage và hunt định kỳ |
 
 ### 2.2 Điểm yếu phải xử lý trước khi mở rộng
 
