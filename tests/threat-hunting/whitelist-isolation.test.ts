@@ -63,6 +63,11 @@ describe("the isolation check of a whitelist rule", () => {
     assert.equal(addressPair(mapping(["src_ip", "dest_ip", "nat_ip"]), [...flow, field("nat_ip", ["198.51.100.9"])]), undefined)
     // Two fields with the same samples are still two ends when they are the only two.
     assert.deepEqual(addressPair(mapping(["src_ip", "c_ip"]), flow), ["src_ip", "c_ip"])
+    // The mapping's roles name the two ends, whatever other address the source carries.
+    const byRole = { sourcetype: "net:flow", fieldMapping: { source: "c_ip", destination: "dest_ip", request: "uri_path", nat_ip: "nat_ip", src_ip: "src_ip" } }
+    assert.deepEqual(addressPair(byRole, [...flow, field("nat_ip", ["198.51.100.9"]), field("src_ip", ["192.0.2.1"])]), ["c_ip", "dest_ip"])
+    // A role that maps to a field holding no address names no end.
+    assert.equal(addressPair({ sourcetype: "net:flow", fieldMapping: { source: "uri_path", destination: "dest_ip", nat_ip: "nat_ip", c_ip: "c_ip", src_mac: "src_mac" } }, [...flow, field("nat_ip", ["198.51.100.9"])]), undefined)
   })
 
   it("holds when neither direction shows a member beside an outside address", async () => {

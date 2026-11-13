@@ -78,19 +78,29 @@ export function addressMembers(rule: Pick<WhitelistRule, "members">): string[] {
  * The two address fields of a source: the pair a connection is read from.
  *
  * A field counts when every sample of it is an IP address: a hardware address
- * is not one. A source often names one end twice (the client's address under
- * two names), so when more than two fields qualify, a field whose samples
- * repeat an earlier field's is that same end and is left out. Exactly two
- * ends, or no pair: with three different ones there is no telling which two a
- * connection runs between.
+ * is not one. Where the mapping names the two ends by role (a `source…` and a
+ * `destination…` role), those are the pair: a source may carry a third address
+ * (the packet's sender beside the client's) and the roles say which two a
+ * connection runs between. Without roles: a source often names one end twice,
+ * so when more than two fields qualify, a field whose samples repeat an earlier
+ * field's is that same end and is left out. Exactly two ends, or no pair.
  */
 export function addressPair(mapping: Pick<TelemetryMapping, "sourcetype" | "fieldMapping">, fields: readonly FieldProfile[]): readonly [string, string] | undefined {
-  const own = [...new Set(Object.values(mapping.fieldMapping))]
-  const sampled = own.flatMap((name) => {
+  const samplesOf = (name: string): string[] => {
     const profile = fields.find((field) => field.name === name && (mapping.sourcetype === undefined || field.sourcetype === mapping.sourcetype))
-    const samples = (profile?.sampleValues ?? []).map((sample) => sample.trim()).filter((sample) => sample !== "" && sample !== "-")
-    return samples.length > 0 && samples.every((sample) => isIP(sample) !== 0) ? [{ name, signature: [...samples].sort().join("\u0000") }] : []
-  })
+    return (profile?.sampleValues ?? []).map((sample) => sample.trim()).filter((sample) => sample !== "" && sample !== "-")
+  }
+  const holdsAddresses = (name: string): boolean => {
+    const samples = samplesOf(name)
+    return samples.length > 0 && samples.every((sample) => isIP(sample) !== 0)
+  }
+  const end = (role: string): string | undefined => Object.entries(mapping.fieldMapping).find(([name, field]) => name.startsWith(role) && name !== field && holdsAddresses(field))?.[1]
+  const source = end("source")
+  const destination = end("destination")
+  if (source !== undefined && destination !== undefined && source !== destination) return [source, destination]
+
+  const own = [...new Set(Object.values(mapping.fieldMapping))]
+  const sampled = own.flatMap((name) => (holdsAddresses(name) ? [{ name, signature: [...samplesOf(name)].sort().join("\u0000") }] : []))
   if (sampled.length === 2) return [sampled[0]!.name, sampled[1]!.name]
   const ends = sampled.filter((field, index) => sampled.findIndex((other) => other.signature === field.signature) === index)
   return ends.length === 2 ? [ends[0]!.name, ends[1]!.name] : undefined
