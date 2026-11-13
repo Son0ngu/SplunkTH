@@ -305,6 +305,26 @@ describe("structured output wiring", () => {
     assert.equal(silent.calls(), 3, "one call and two more, no further")
   })
 
+  it("says how an empty reply ended, so a reply cut while reasoning reads as a limit to raise", async () => {
+    const ending = (stopReason: string | undefined, thinking: string) =>
+      ({
+        id: "thinks",
+        capabilities: {},
+        async *stream() {
+          if (thinking !== "") yield { kind: "thinking_delta", text: thinking }
+          if (stopReason !== undefined) yield { kind: "message_complete", message: { stopReason } }
+        },
+      }) as unknown as ConstructorParameters<typeof DeepSeekPlannerTransport>[0]
+    const failure = (provider: ConstructorParameters<typeof DeepSeekPlannerTransport>[0]) =>
+      new DeepSeekPlannerTransport(provider).planOnce({ contract: "c", state: at(1) }, new AbortController().signal).then(
+        () => "",
+        (error: Error) => error.message,
+      )
+    assert.equal(await failure(ending("MAX_TOKENS", "weighing every candidate")), "the planner provider returned no text: it reached the output limit after 24 character(s) of reasoning")
+    assert.equal(await failure(ending("END_TURN", "weighing")), "the planner provider returned no text: it ended after 8 character(s) of reasoning")
+    assert.equal(await failure(ending(undefined, "")), "the planner provider returned no text")
+  })
+
   it("reports its own deadline as a timeout to retry, and only the caller's abort as a cancellation", async () => {
     // A provider that answers nothing until the request is aborted, like a gateway thinking too long.
     const silent = {

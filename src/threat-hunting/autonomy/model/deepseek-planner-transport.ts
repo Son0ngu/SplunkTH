@@ -134,11 +134,14 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
       ],
       system: [{ seq: 0, text: request.contract, visibility: "MODEL" }],
       tools: [],
-      // A reasoning-capable model spends output tokens before the JSON: at 1024 a
-      // live run returned empty text three turns out of eight. 8192 leaves room
-      // for the thinking a late turn over a large state takes; an action itself
-      // is a few hundred tokens.
-      maxTokens: 8_192,
+      // A reasoning-capable model spends output tokens before the JSON, and the
+      // limit counts both. At 1024 a live run returned empty text three turns out
+      // of eight; at 4096 a round of seven hunts lost 30 of 126 planner calls the
+      // same way, each one as long as 4096 tokens take to write, and two hunts
+      // ended on four in a row. The limit is a ceiling, not a cost: a reply that
+      // needs less ends when it is done. 16384 is what one call's deadline has
+      // room for; an action itself is a few hundred tokens.
+      maxTokens: 16_384,
       // §5: the contract asks for exactly one JSON object, and a sampling
       // temperature above zero is a machine for producing near-misses on a
       // task whose whole output is a strict schema. Low, not zero: a provider
@@ -175,6 +178,9 @@ function responseFormatFor(schema: JsonValue): ResponseFormat {
 async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
   let text = ""
   let failure: ProviderEvent | undefined
+  // Counted and never kept: how much the model reasoned, and how its reply ended, say why a reply has no text.
+  let reasoned = 0
+  let stopped: string | undefined
 
   for await (const event of events) {
     if (event.kind === "text_delta") {
@@ -185,8 +191,10 @@ async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
       failure = event
       break
     }
-    // `thinking_delta`, `tool_*`, `usage`, `message_complete`: ignored. A planner
-    // action is text; anything else is not part of the contract.
+    if (event.kind === "thinking_delta") reasoned += event.text.length
+    if (event.kind === "message_complete") stopped = event.message.stopReason
+    // `tool_*`, `usage`: ignored. A planner action is text; anything else is not
+    // part of the contract.
   }
 
   if (failure !== undefined && failure.kind === "provider_error") {
@@ -201,8 +209,16 @@ async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
     // §11: an empty response is its own failure, not a malformed one. The
     // distinction matters because empty usually means a transport or contract
     // problem, while malformed means the model answered wrongly.
+    // An operator reads this in the trace: a reply cut at the output limit while still reasoning
+    // is a budget to raise; one that ended by itself with nothing is the provider's to explain.
+    const why =
+      stopped === "MAX_TOKENS"
+        ? `: it reached the output limit after ${reasoned} character(s) of reasoning`
+        : reasoned > 0
+          ? `: it ended after ${reasoned} character(s) of reasoning`
+          : ""
     throw new PlannerTransportError("empty", {
-      message: "the planner provider returned no text",
+      message: `the planner provider returned no text${why}`,
       recoverable: true,
     })
   }
