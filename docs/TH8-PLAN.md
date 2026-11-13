@@ -148,9 +148,9 @@ E xếp sau vì nó chạm sâu vào controller và không chặn các gói khá
 | E. Kiểm "cô lập" | xong (`4346717`) |
 | F. Ngân sách và đầu mối mở | xong (`39ff33a`) |
 | G. Tự học (bài học) | xong (`39ff33a`) |
-| H. Giao diện | đang làm |
-| I. Kiểm chứng trên lab | baseline đang chạy; vòng sau chờ gói H |
-| J. Audit, tài liệu, phát hành | tài liệu backend xong (`c40194e`); audit đang chạy |
+| H. Giao diện | xong: token Aurora và lưới Bento cho ba theme (`cc86a37`, merge `38003cd`); khối sổ điều tra, thẻ bài học và trang Whitelist (`2154bd9`) |
+| I. Kiểm chứng trên lab | xem mục 8 |
+| J. Audit, tài liệu, phát hành | hai bản review độc lập (bảo mật, tính đúng) đã xử lý, xem mục 9; tài liệu cập nhật theo |
 
 Phát sinh trong lúc làm:
 
@@ -158,3 +158,41 @@ Phát sinh trong lúc làm:
 |---|---|---|
 | Model trả về rỗng thì hỏi lại trong cùng lượt | Vòng baseline: 2 trong 3 hunt đầu kết thúc `planner-error` sau bốn lượt liên tiếp không có chữ | `6001a26` |
 | API từ chối mọi route không có dòng trong bảng phân quyền | Trước đó route thiếu dòng phân quyền sẽ mở cho mọi người đã đăng nhập; rà 95 cặp method/path thì hiện chưa route nào bị | `aaa499a` |
+| Hành động bị từ chối được đưa lại cho planner ở lượt sau | Lỗi có sẵn trên `main`: planner không hề biết vì sao bị từ chối nên gửi lại đúng hành động cũ; vòng baseline có một hunt chết vì bốn lần liên tiếp thiếu `questionIds` | `9c9bab5` |
+| Trần đầu ra của planner 16384 token, lời báo lỗi nói rõ reply dừng vì đâu | Vòng baseline mất 30 trên 126 lượt gọi vì reply rỗng; mỗi lượt rỗng dài đúng bằng thời gian sinh 4096 token, tức phần suy luận dùng hết trần | `6001a26`, `b128a08` |
+| Trang trạng thái đọc cấu hình model như hunt đọc | Console cấu hình model qua `MODEL_*` vẫn báo "Model not-configured" | `5e04c54` |
+| Sổ điều tra vào file xuất | Mục C4 | `c5a2694` |
+
+## 8. Kết quả kiểm chứng trên lab
+
+Ghi sau khi vòng chạy qua console kết thúc; bảng đầy đủ kèm ảnh nằm ở `proofs/README.md`.
+
+## 9. Hai bản review độc lập và cách xử lý
+
+Hai agent đọc 25 file đã đổi, một về bảo mật, một về tính đúng. Không có lỗi mức cao về chèn SPL, chèn SQL hay vượt
+quyền. Các phát hiện đã kiểm chứng lại trong code trước khi sửa:
+
+| Phát hiện | Xử lý | Commit |
+|---|---|---|
+| Bài học lưu câu hỏi kèm giá trị entity (`within src_ip="…"`) và đưa lại cho planner của hunt sau | Bài học chỉ giữ "hình dạng" của search: phép đo, field nhóm, tên field bị thu hẹp. Planner không thấy tiêu đề hunt cũ. Brief chưa đọc được thì không có bài học. Chỉ finding `supported` mới thành bài học | `31932bd` |
+| Thành viên IPv6 như `::/32` khớp mọi địa chỉ IPv4 (đã thử bằng `BlockList` của Node) | Từ chối thành viên IPv6 chạm vùng `::ffff:0:0/96`; khớp theo đúng họ địa chỉ | `31932bd` |
+| Nhãn khớp giá trị ở bất kỳ field nào (ví dụ user agent ghi một địa chỉ whitelist) | Địa chỉ và dải chỉ gắn nhãn ở field mà hồ sơ estate cho thấy chứa địa chỉ | `31932bd` |
+| Giá trị chứa `"` làm guard từ chối mọi search nhắc tới nó | Bộ đọc term của guard hiểu `\"` và `\\` như builder viết | `bbd5a18` |
+| Giá trị chứa `*` bị Splunk đọc là wildcard | Builder từ chối thu hẹp, loại trừ hay lần theo giá trị như vậy | `bbd5a18` |
+| Luật `isolated` không được kiểm mà không nói; phép kiểm chạy ngoài sổ query và bước cấp phép | Mọi trường hợp chưa kiểm chứng đều ghi vào *Not established*; search của phép kiểm đi qua cấp phép, dừng khi hunt bị hủy, có trong trace | `31932bd` |
+| Thành viên bị phát hiện ra ngoài vẫn giữ nhãn đã gắn trước đó | Bỏ nhãn cũ khi phép kiểm thấy luật vỡ | `31932bd` |
+| Số đo trong bộ lọc thành "vị thế" của entity, không ghi bộ lọc | Entity và dòng sổ mang `within`; số đo toàn quần thể được ưu tiên và xếp trước | `31932bd` |
+| Trung vị "độ đa dạng" của phép đo profile tính trên 250 dòng đầu | Search tự tính trung vị từng cột trên toàn quần thể | `1a6d19f` |
+| Một lần thử không đọc được gì vẫn tính là đã điều tra | Chỉ search có kết quả mới tính | `31932bd` |
+| Luật đã thu hồi vẫn hiện là đang hiệu lực trong sổ | Sổ đọc nhãn đang hiệu lực; chỉ dùng nhãn lúc hunt khi không đọc được kho luật | `31932bd` |
+| Sổ điều tra và kết quả điều tra không qua bước che bí mật | Che như sự kiện của run; giá trị từng chứa bí mật không điều tra lại được | `31932bd` |
+| Điều tra theo lệnh trả giá trị thật chỉ cần `hunt.start` | Cần thêm `data.unmask`; mỗi hunt một lần một lúc, tối đa 200 | `31932bd` |
+| Kết quả rỗng không rõ lý do bị đọc là 0 | Chỉ "cửa sổ không có gì" (`no-data`) mới là 0 | `7858230` |
+| Danh sách luật không giới hạn, tên luật đã thu hồi không dùng lại được nhưng thông báo nói ngược | Tối đa 200 luật chờ duyệt; sửa thông báo | `4fa8b24` |
+
+Để lại, có ghi trong `docs/ROADMAP.md`:
+
+- Thành viên là tên (tài khoản, host) khớp theo giá trị ở mọi field; cần luật có vai trò field.
+- Kết quả bị cắt ở trần số dòng không được MCP client báo là `partial` (biểu thức thiếu cờ nhiều dòng, có từ trước
+  TH8). Các nơi dùng hiện tự kiểm theo số dòng; bật lại cần rà từng nơi dùng, nên chưa đổi trong đợt này.
+- Nhãn known benign của routine: verdict đầu tiên theo entity được giữ cho cả hunt khi cùng entity có ở hai nguồn.
