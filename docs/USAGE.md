@@ -479,7 +479,7 @@ The planner chooses one action per turn from a closed set:
 | `VERIFY_TELEMETRY` | Profile live sourcetypes and fields for the needed concepts |
 | `RUN_AGGREGATE_SEARCH` | Count by a dimension; results arrive ranked with outlier statistics |
 | `RUN_EVIDENCE_SEARCH` | Retrieve a bounded raw sample for entities an aggregate surfaced |
-| `CONCLUDE_HUNT` | Propose a conclusion; refused unless the analyzer's verdict carries it |
+| `CONCLUDE_HUNT` | Propose a conclusion; refused unless the analyzer's verdict carries it. A finding on an address that sits on the other side of the estate than the brief places the actor (an internal address when the brief describes an external source, or the reverse) is refused: it is somebody else's activity |
 
 Three optional arguments make discovery possible on an unfamiliar estate:
 

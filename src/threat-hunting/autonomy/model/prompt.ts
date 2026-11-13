@@ -238,6 +238,12 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   which does all of it): read the entity's raw events first, then conclude
   with the entity and its searches. Such a proposal is shown to an analyst
   with its measurements and decided by them; it does not settle the verdict.
+- NAME THE ACTOR THE BRIEF DESCRIBES, AND ONLY IT. A finding is the entity the
+  objective is about. When the objective places the actor outside the estate,
+  an address of the estate's own in the source role is not that actor however
+  far it stands out, and the reverse: naming it is refused. Do not add an
+  entity to a conclusion because it also stood out; each one named becomes a
+  case a person must decide.
 - "unresolvedQuestions" lists what the hunt has not established yet, such as a
   dimension the brief claims that no aggregate has measured. Close each one
   with the action it names before you conclude.

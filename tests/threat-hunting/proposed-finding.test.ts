@@ -245,6 +245,25 @@ describe("a conclusion about several entities", () => {
     assert.ok(summaryLines(result.summary).filter((line) => line.startsWith("finding proposed by the planner")).length === 2)
   })
 
+  it("refuses a finding on an address on the other side of the estate than the brief places the actor", async () => {
+    // The brief is about external sources. 10.0.0.5 was ranked beside them, and is one of the estate's own.
+    const INSIDE_ID = "src_ip:10.0.0.5"
+    const withInsider = conclude({ entityId: ACTOR_ID, measurementIds: ["s2", "s3", "s4"], findings: [{ entityId: INSIDE_ID, measurementIds: ["s2"] }] })
+    const alone = conclude({ entityId: ACTOR_ID, measurementIds: ["s2", "s3", "s4"] })
+    const { planner, outcome } = hunt([...INVESTIGATION, withInsider, alone])
+    const result = await outcome
+    assert.equal(
+      planner.states.at(-1)?.rejectedConclusions[0]?.reason,
+      "`src_ip:10.0.0.5` cannot be the finding: it is an internal address, and the brief describes an external source. Leave it out, and name an entity on the side the brief describes.",
+    )
+    // The planner is shown the refusal, drops the insider, and its proposal on the outside source is recorded.
+    assert.match(planner.states.at(-1)?.recentActions.at(-1)?.outcome ?? "", /^refused: `src_ip:10\.0\.0\.5` cannot be the finding/)
+    assert.deepEqual(result.summary.findings?.map((finding) => finding.entityId), [ACTOR_ID])
+    // A value that is no address is never judged by the side it is on.
+    const withMethod = conclude({ entityId: ACTOR_ID, measurementIds: ["s2", "s3", "s4"], findings: [{ entityId: POST, measurementIds: ["s1"] }] })
+    assert.deepEqual((await hunt([...INVESTIGATION, withMethod, INCONCLUSIVE]).outcome).summary.findings?.map((finding) => finding.entityId), [ACTOR_ID, POST])
+  })
+
   it("refuses a conclusion naming an entity no search measured, and a malformed list", async () => {
     const stranger = conclude({ entityId: ACTOR_ID, measurementIds: ["s2"], findings: [{ entityId: "src_ip:10.9.9.9", measurementIds: ["s2"] }] })
     const { controller, outcome } = hunt([...INVESTIGATION, stranger, INCONCLUSIVE])

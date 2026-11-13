@@ -697,7 +697,14 @@ export interface StateValidationContext {
    */
   entityMeasurements?: Readonly<Record<string, readonly string[]>>
   /** The entities whose raw events were retrieved, so a person can read what they did. */
-  entitiesRead?: readonly string[]  /**
+  entitiesRead?: readonly string[]
+  /**
+   * Candidate entities that are an address in the source role on the other side
+   * of the estate than the brief places the actor, with why. The brief speaks
+   * of somebody else's activity: such an entity is no finding of this hunt.
+   */
+  misplacedEntities?: Readonly<Record<string, string>>
+  /**
    * The hunt plan, when this hunt runs with one: the ids of the questions the
    * planner stated. A search is refused before the plan exists, and must name
    * the question it answers once it does.
@@ -802,6 +809,16 @@ export function validateAgainstState(
         code: "unknown-entity",
         field: "entityId",
         message: `\`${named.entityId}\` is not an entity any search of this hunt measured. Name one from \`evidence.candidateEntities\`.`,
+      })
+      continue
+    }
+    // The analyzer does not let an address on the other side carry the hypothesis; neither may a proposal.
+    const misplaced = action.type === "CONCLUDE_HUNT" && action.conclusion === "supported" ? context.misplacedEntities?.[named.entityId] : undefined
+    if (misplaced !== undefined) {
+      violations.push({
+        code: "conclusion-not-justified",
+        field: "entityId",
+        message: `\`${named.entityId}\` cannot be the finding: ${misplaced}. Leave it out, and name an entity on the side the brief describes.`,
       })
       continue
     }

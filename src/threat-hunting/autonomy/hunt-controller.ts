@@ -146,6 +146,7 @@ import { MAX_SEARCH_WINDOW_SECONDS } from "../types/query.ts"
 import {
   MIN_POPULATION,
   activityPeaks,
+  addressScope,
   describedFields,
   type DescribedField,
   observationsFrom,
@@ -786,7 +787,7 @@ export class HuntController {
             : [],
         ...(this.#questionPlan ? { plan: { questionIds: this.#questions.map((_, index) => `q${index + 1}`) } } : {}),
         ...(shape.action.type === "CONCLUDE_HUNT"
-          ? this.#measuredEntities(namedFindings(shape.action).map((named) => candidateEntities.get(named.entityId)))
+          ? this.#measuredEntities(namedFindings(shape.action).map((named) => candidateEntities.get(named.entityId)), hypotheses, { knowledge, profile, reconciled })
           : {}),
       })
 
@@ -2871,7 +2872,9 @@ export class HuntController {
   /** For a conclusion that names entities: the searches that measured each, and which had their raw events read. */
   #measuredEntities(
     entities: readonly (CandidateEntity | undefined)[],
-  ): Pick<StateValidationContext, "entityMeasurements" | "entitiesRead"> {
+    hypotheses: readonly HuntingHypothesis[],
+    estate: { readonly knowledge: EnterpriseKnowledge; readonly profile: SplunkEnvironmentProfile; readonly reconciled: ReconciledEnvironment },
+  ): Pick<StateValidationContext, "entityMeasurements" | "entitiesRead" | "misplacedEntities"> {
     const known = entities.filter((entity): entity is CandidateEntity => entity !== undefined)
     if (known.length === 0) return {}
     const kinds = new Map(this.#searches().map((search) => [search.id, search.kind]))
@@ -2882,7 +2885,26 @@ export class HuntController {
       entityMeasurements[entity.id] = measurements.map((measurement) => measurement.searchId)
       if (measurements.some((measurement) => kinds.get(measurement.searchId) === "evidence")) entitiesRead.push(entity.id)
     }
-    return { entityMeasurements, entitiesRead }
+    // The brief may place the actor inside or outside the estate. An address in a source role on the
+    // other side is somebody else's activity: the analyzer does not let it carry the hypothesis, and a
+    // proposal may not name it either. A value that is no address, or a field in no source role, is never judged.
+    const misplacedEntities: Record<string, string> = {}
+    const hypothesis = hypotheses[0]
+    const scope = hypothesis?.behavior.claimedSourceScope
+    if (hypothesis !== undefined && scope !== undefined) {
+      const sourceFields = new Set(
+        this.#mappingResult(hypothesis, estate.knowledge, estate.profile, estate.reconciled).mappings.flatMap((mapping) =>
+          Object.entries(mapping.fieldMapping).filter(([role]) => role.startsWith("source")).map(([, field]) => field),
+        ),
+      )
+      for (const entity of known) {
+        const placed = sourceFields.has(entity.field) ? addressScope(entity.value) : undefined
+        if (placed !== undefined && placed !== scope) {
+          misplacedEntities[entity.id] = `it is an ${placed} address, and the brief describes an ${scope} source`
+        }
+      }
+    }
+    return { entityMeasurements, entitiesRead, ...(Object.keys(misplacedEntities).length === 0 ? {} : { misplacedEntities }) }
   }
 
   /** The telemetry concept of the latest aggregate that surfaced one of these entities. */
