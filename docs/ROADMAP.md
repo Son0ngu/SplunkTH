@@ -61,7 +61,7 @@ were run again on the final commit.
 | Expected entity among the suspects or the ledger, not named | 0 | 3 | 2 |
 | No finding, or a wrong one | 1 | 2 | 3 |
 | Did not finish (planner or provider) | 6 | 1 | 0 |
-| `supported` on an entity outside the answer key | 1 | 3 | 0 |
+| Of the rows above: verdict `supported` while no named entity is in the answer key | 1 | 3 | 0 |
 | Planner calls without an answer | 80 of 286 | 9 of 253 | |
 | Planner actions refused | 14 | 4 | |
 

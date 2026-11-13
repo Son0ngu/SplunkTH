@@ -182,7 +182,7 @@ Cách đo: 15 kịch bản BOTSv1 chưa từng chạy, mỗi kịch bản một 
 | Thực thể đúng có trong danh sách nghi vấn hoặc sổ, chưa được nêu | 0 | 3 | 2 |
 | Không nêu được hoặc nêu sai | 1 | 2 | 3 |
 | Không chạy hết (planner hoặc nhà cung cấp) | 6 | 1 | 0 |
-| `supported` trên thực thể ngoài đáp án | 1 | 3 | 0 |
+| Trong các dòng trên: verdict `supported` mà không thực thể nào được nêu nằm trong đáp án | 1 | 3 | 0 |
 | Lượt gọi planner không trả lời | 80 trên 286 | 9 trên 253 | |
 | Hành động bị từ chối | 14 | 4 | |
 
