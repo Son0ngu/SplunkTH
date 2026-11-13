@@ -305,6 +305,41 @@ describe("structured output wiring", () => {
     assert.equal(silent.calls(), 3, "one call and two more, no further")
   })
 
+  it("waits out a dropped connection and asks again, and gives up on a failure no retry can beat", async () => {
+    const failing = (kinds: readonly string[], text = '{"type":"CONCLUDE_HUNT"}') => {
+      let call = 0
+      const provider = {
+        id: "flaky",
+        capabilities: {},
+        async *stream() {
+          const kind = kinds[call]
+          call += 1
+          if (kind === undefined) yield { kind: "text_delta", text }
+          else yield { kind: "provider_error", error: { kind, message: "fetch failed" } }
+        },
+      } as unknown as ConstructorParameters<typeof DeepSeekPlannerTransport>[0]
+      return { provider, calls: () => call }
+    }
+    const plan = (provider: ConstructorParameters<typeof DeepSeekPlannerTransport>[0], retryDelaysMs: readonly number[] = [0, 0, 0]) =>
+      new DeepSeekPlannerTransport(provider, { retryDelaysMs }).planOnce({ contract: "c", state: at(1) }, new AbortController().signal)
+    // The connection drops twice, then the gateway answers.
+    const blip = failing(["NETWORK", "SERVER_ERROR"])
+    assert.equal(await plan(blip.provider), '{"type":"CONCLUDE_HUNT"}')
+    assert.equal(blip.calls(), 3)
+    // It keeps dropping: one call and one retry per wait, no more.
+    const down = failing(["NETWORK", "NETWORK", "NETWORK", "NETWORK", "NETWORK"])
+    await assert.rejects(plan(down.provider), /the planner provider failed: NETWORK \(fetch failed\)/)
+    assert.equal(down.calls(), 4)
+    // A refused key is not a blip: asked once.
+    const refused = failing(["AUTH"])
+    await assert.rejects(plan(refused.provider), /the planner provider failed: AUTH/)
+    assert.equal(refused.calls(), 1)
+    // With no wait configured, a dropped connection fails the call at once, as before.
+    const single = failing(["NETWORK"])
+    await assert.rejects(plan(single.provider, []), /NETWORK/)
+    assert.equal(single.calls(), 1)
+  })
+
   it("says how an empty reply ended, so a reply cut while reasoning reads as a limit to raise", async () => {
     const ending = (stopReason: string | undefined, thinking: string) =>
       ({

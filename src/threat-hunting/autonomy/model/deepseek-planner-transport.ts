@@ -43,12 +43,22 @@ import type { PlannerRequest, PlannerTransport } from "./planner-transport.ts"
 const DEFAULT_TIMEOUT_MS = 60_000
 /** How many times a reply with no text is asked for again within one planner call. */
 export const EMPTY_REPLY_RETRIES = 2
+/**
+ * How long to wait before asking again after a failure a retry may beat: a
+ * dropped connection, a busy or erroring server, a rate limit. A gateway that
+ * drops four requests in the same second has not been tried four times; these
+ * waits spread the tries over what such a blip usually lasts, inside the
+ * call's one deadline.
+ */
+export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 12_000]
 
 export interface DeepSeekPlannerTransportOptions {
   /** Injected so tests can drive this without a network. */
   fetchImpl?: typeof fetch
   model?: string
   timeoutMs?: number
+  /** The waits before each retry of a transient failure; tests pass short ones. */
+  retryDelaysMs?: readonly number[]
 }
 
 export class DeepSeekPlannerTransport implements PlannerTransport {
@@ -57,11 +67,13 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
   readonly #provider: Provider
   readonly #model: string
   readonly #timeoutMs: number
+  readonly #retryDelaysMs: readonly number[]
 
   constructor(provider: Provider, options: DeepSeekPlannerTransportOptions = {}) {
     this.#provider = provider
     this.#model = options.model ?? providerModel(provider) ?? "deepseek-chat"
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    this.#retryDelaysMs = options.retryDelaysMs ?? TRANSIENT_RETRY_DELAYS_MS
   }
 
   /**
@@ -80,17 +92,28 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
     const timer = setTimeout(() => controller.abort(), this.#timeoutMs)
 
     try {
-      for (let attempt = 0; ; attempt += 1) {
+      let emptyReplies = 0
+      let transientFailures = 0
+      for (;;) {
         try {
           const events = this.#provider.stream(this.#providerRequest(request), controller.signal)
           return await collect(events)
         } catch (error) {
+          if (controller.signal.aborted || !(error instanceof PlannerTransportError)) throw error
           // A reasoning model sometimes answers with thinking and no text, and a
           // gateway sometimes with nothing: the same request usually answers when
           // asked again. Asked again here, inside the call's one deadline, it does
           // not count as a failed turn; still empty after that, it does.
-          const empty = error instanceof PlannerTransportError && error.failure === "empty"
-          if (!empty || attempt >= EMPTY_REPLY_RETRIES || controller.signal.aborted) throw error
+          if (error.failure === "empty" && emptyReplies < EMPTY_REPLY_RETRIES) {
+            emptyReplies += 1
+            continue
+          }
+          // A dropped connection or a busy server is waited out, then asked again.
+          const delay = error.failure === "provider-error" && error.recoverable ? this.#retryDelaysMs[transientFailures] : undefined
+          if (delay === undefined) throw error
+          transientFailures += 1
+          await waitOrAbort(delay, controller.signal)
+          if (controller.signal.aborted) throw error
         }
       }
     } catch (error) {
@@ -173,6 +196,23 @@ function responseFormatFor(schema: JsonValue): ResponseFormat {
   return JSON.stringify(schema) === '{"type":"object"}'
     ? { kind: "json_object" }
     : { kind: "json_schema", name: "hunt_action", schema }
+}
+
+/** Resolves after `ms`, or as soon as the signal aborts: a wait never outlives the call it belongs to. */
+function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve()
+      return
+    }
+    const done = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener("abort", done, { once: true })
+  })
 }
 
 async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
