@@ -51,12 +51,14 @@ little.
 |---|---|
 | The model measures a neighbour of what the brief asks | A hunt about password diversity ranks path variety and names the scanner |
 | A small population cannot be ranked | With fewer than five actors the evidence rules carry nothing; the result rests on an analyst |
-| The model provider is unreliable | Empty replies were the output limit being spent on reasoning (found in TH8: the limit is now 16,384 tokens and an empty reply says how it ended), and are asked for again inside the call. Network failures of a third-party proxy still end runs; local models are untested at scale |
+| The model provider is unreliable | Empty replies were the output limit being spent on reasoning (found in TH8: the limit is now 16,384 tokens and an empty reply says how it ended), and are asked for again inside the call. A dropped connection or a busy server is waited out and asked again (2, 5 and 12 seconds) inside the call; an outage longer than that still ends a run after four failed turns. Local models are untested at scale |
 | A population whose median is 1 | Where most groups have one event, anything with ten is ten times the median. Each ranking keeps its 25 strongest as entities and the ledger keeps the rest; a robust statistic (a percentile, a deviation from the median) is not built |
 | The planner names more entities than the brief asks for | Each named entity is a proposal a person decides. A finding on an address on the other side of the estate than the brief places the actor is refused; one on an attribute of the actor (a path, a header) is not |
 | A name in a whitelist rule matches in any field | An address or range labels only address fields. An account or host name labels the same text wherever it appears, a field a client writes freely included; rules whose members name a field role are not built |
 | A whitelist rule's isolation is checked in one window | Once per rule and source, over the window of the ranking that first met a member, and for address members only. Everything else is labelled *unverified*, by name |
 | A clipped result is not reported as `partial` | The MCP client's check for the server's "limit reached" note never matches (a multi-line flag is missing; older than TH8). Rankings carry their population's own statistics and the rarity check compares the row count with the cap, so nothing reads a clipped result as complete today; turning the flag on needs each consumer reviewed (a sample of fields, a detection backtest) |
+| A brief about something rare cannot say so | A brief reads to volume, breadth, length and linkage. "A one-off download among routine ones" has no dimension of its own and was read to volume, so the busiest destination was carried and the one-off was not. Rarity is measured (`measure: "rare"`, checked against the window before) and never carries a verdict by itself |
+| Linkage is a shared value | A value found in the source of a later stage, with its events there read, carries a claim about stages. Two sensors that record the same traffic satisfy it; an ordered "A then B on the same host" is not measured yet (item 2) |
 | A value that holds `*` | It cannot be narrowed to, left out or followed: a search reads `*` as a wildcard. Command lines are the usual case; an exact `where` after the search is the upgrade |
 | Multi-stage briefs need several sources in order | No ordered timeline per host yet; linkage by a shared value is too easy to satisfy |
 | Fields with special names | Values inside JSON objects (`answers{}.name`) are reachable only when discovery lists them |
@@ -84,6 +86,13 @@ there are too few peers, so a lone brute-force source can be measured. For a
 population whose median is 1, rank on a percentile or a deviation from the
 median beside the ratio.
 
+### 3b. Rarity as a claim
+
+Let a brief claim that something is rare or a one-off, measure it with the
+rare shape inside the actor's own population and against the window before,
+and decide with the owner what beside rarity carries a verdict: today rarity
+alone carries none.
+
 ### 3a. Whitelist rules that name a role
 
 Members with a field role (an account, a host, a destination), rules about
@@ -93,10 +102,11 @@ behaviour of a host (a destination, an endpoint, hours) and not the host.
 ### 4. Model resilience and choice
 
 Done in TH8: an empty reply is asked for again inside the call's deadline, the
-output limit leaves room for reasoning, and an action the code refuses is shown
-to the planner on its next turn (before, it was not, and the planner sent the
-same action again). Still to do: backoff on network failure, latency per turn
-in the summary, and the evaluation against a local model.
+output limit leaves room for reasoning, a dropped connection is waited out and
+retried, and an action the code refuses is shown to the planner on its next
+turn (before, it was not, and the planner sent the same action again). Still
+to do: latency per turn in the summary, and the evaluation against a local
+model.
 
 ### 5. Telemetry catalogue
 
