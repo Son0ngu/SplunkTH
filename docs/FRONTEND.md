@@ -87,14 +87,14 @@ are in [DESIGN.md](DESIGN.md) section 9.
 | Screen | Primary task |
 |---|---|
 | Overview | readiness, recent durable runs (a row opens its summary in place), review queue |
-| Agent hunts | submit a threat brief; the live trace, hunt summary, proposed findings, measured suspects, routine checks, graph and export; past runs open their summary in place |
+| Agent hunts | submit a threat brief; the live trace, hunt summary, proposed findings, measured suspects (marked *whitelisted* where an analyst's label is on them), routine checks, the lessons the hunt was shown, the investigation ledger of a finished hunt, graph and export; past runs open their summary in place |
 | Decision queue | approve a bounded plan, scope expansion or exact evidence query |
 | Proposals | inspect validation/backtest/overlap and record a human decision |
 | Program | read executions, gaps, metrics and record a program hunt |
 | Data plane | discover live indexes/sourcetypes and locate fields |
 | Baseline | run one bounded behavioral profile |
 | Status | current evidence/model/knowledge readiness; no hard-coded claims |
-| Known benign | routines proposed by checks an analyst ordered; approve (a label in hunts for 30 days) or revoke; needs `soc.manage` to decide |
+| Whitelist (`#/known-benign`) | what the SOC trusts, in two parts. **Whitelist rules**: a form to propose a rule (name, reason, what a search can check, 1 to 50 members) for anyone who may start a hunt, and the list with Approve / Revoke for `soc.manage`. **Measured routines**: routines proposed by checks an analyst ordered; approve (a label in hunts for 30 days) or revoke. `?member=<value>` prefills the form's members, which is where the ledger's *Whitelist* link leads |
 | Access | accounts, roles and the permissions matrix; needs `admin.platform` |
 | Profile | signed-in identity, roles, capabilities and password rotation |
 
@@ -236,6 +236,25 @@ remaining hardening items are tracked in
   was used, the words it came from, and the needs no concept covers. It reads
   `GET /api/vocabulary` and `/needs` and shows only whether a reading model is
   configured, never which one.
+
+### The ledger, the lessons and the whitelist rules
+
+`frontend/js/investigation.js` holds three blocks that read and write through
+the REST API and are built with the shared helpers of `ui.js`:
+
+| Block | Where | Shows |
+|---|---|---|
+| `ledgerBlock(runId)` (`#ledger-block`) | the end of a finished hunt's summary, for a reader who holds `data.unmask` | Every entity the hunt measured or aimed a search at, paged by the server (25 a page), with a chip per group (*stands out*, *investigated*, *whitelisted*, *measured*). A row shows the measurement with its search, population and source, `inside <filter>` when it was made inside one, the group, the label in force now (or why a rule did not hold), what the hunt itself did, and the investigations ordered since, each folding open to its fields, hours and presence in other sources |
+| `lessonsBlock(lessons)` (`#lessons-block`) | the hunt summary, when the hunt was shown lessons | The earlier hunts (linked), the field their entity was in, and the measurements that led to the confirmed finding |
+| `whitelistRules(prefill)` (`#whitelist-rules`) | the Whitelist page | The proposal form and the rules with their state |
+
+**Investigate** on a row and **Investigate next N** post
+`/api/hunts/:runId/investigate` once per entity and reload the block; both are
+shown only to a reader who holds `hunt.start` and `data.unmask`, the two
+capabilities the server asks for. A row whose value held a secret (the server
+keeps `[redacted]` in its place) has neither *Investigate* nor *Whitelist*:
+there is no value left to search for. An investigation that read nothing is
+listed under its entity and does not move it to *investigated*.
 
 ### Run presentation
 
