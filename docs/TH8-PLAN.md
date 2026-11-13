@@ -165,7 +165,44 @@ Phát sinh trong lúc làm:
 
 ## 8. Kết quả kiểm chứng trên lab
 
-Ghi sau khi vòng chạy qua console kết thúc; bảng đầy đủ kèm ảnh nằm ở `proofs/README.md`.
+Bảng đầy đủ kèm ảnh từng run nằm ở `proofs/README.md` (ảnh không vào repository, xem `.gitignore`).
+
+Cách đo: 15 kịch bản BOTSv1 chưa từng chạy, mỗi kịch bản một lần, ngân sách mặc định 15 search.
+
+| Vòng | Code | Cách chạy |
+|---|---|---|
+| Baseline | `main` trước TH8 (`65aa99b`) | dòng lệnh `npm run eval` |
+| Vòng TH8 | `68fa835` | form **Agent hunts** trên console thứ hai, không có database nên không có trí nhớ giữa các hunt |
+| Chạy lại | `5d0ac91` | ba kịch bản vòng TH8 kết luận sai và một kịch bản rớt mạng |
+
+| Kết quả | Baseline | Vòng TH8 | Sau khi chạy lại |
+|---|---|---|---|
+| Nêu đúng thực thể, đúng verdict | 4 | 7 | 7 |
+| Nêu đúng thực thể, verdict `inconclusive` (người quyết định) | 4 | 2 | 3 |
+| Thực thể đúng có trong danh sách nghi vấn hoặc sổ, chưa được nêu | 0 | 3 | 2 |
+| Không nêu được hoặc nêu sai | 1 | 2 | 3 |
+| Không chạy hết (planner hoặc nhà cung cấp) | 6 | 1 | 0 |
+| `supported` trên thực thể ngoài đáp án | 1 | 3 | 0 |
+| Lượt gọi planner không trả lời | 80 trên 286 | 9 trên 253 | |
+| Hành động bị từ chối | 14 | 4 | |
+
+Những gì rút ra và đã sửa ngay trong đợt này (đều là luật tổng quát, không theo kịch bản):
+
+| Quan sát trên lab | Sửa | Commit |
+|---|---|---|
+| Console có database cho hunt sau thấy "đã gặp trong 5 hunt khác, supported": lộ gợi ý giữa các kịch bản | Vòng đo chạy trên console không có database; ghi vào cách đo | — |
+| Hunt về web shell nêu IP có lưu lượng lớn nhất thay vì script chỉ một client gọi | Lời dặn planner: với "thứ ít tác nhân dùng nhưng dùng nhiều", xếp hạng chính thứ đó kèm số tác nhân khác nhau trước khi thu hẹp | `68fa835` |
+| Ba hunt kết luận `supported` sai nhờ luật "giá trị có ở hai nguồn là liên kết hai giai đoạn" | Liên kết chỉ được ghi nhận và đề xuất; luật bằng chứng không tự xác nhận một chuỗi giai đoạn | `8059554` |
+| Brief "workstation tải từ site ngoài" bị đọc là tác nhân bên ngoài; "một lần" bị đọc là volume; quan hệ cha con của tiến trình bị đọc là liên kết | Lời dặn của bộ đọc brief nói rõ phía hành động là phía của tác nhân, hiếm không phải volume, quan hệ trong một bản ghi không phải liên kết | `f7deffe`, `8059554` |
+| Finding đề xuất trên địa chỉ nội bộ khi brief nói tác nhân bên ngoài | Từ chối finding ở sai phía | `dcf7515` |
+| Proxy của model rớt kết nối bốn lần liên tiếp | Chờ 2, 5, 12 giây rồi hỏi lại trong cùng lượt gọi | `56f4595` |
+| Phép kiểm cô lập không chạy được trên nguồn có IP, MAC và bí danh của cùng một đầu | Chọn cặp field từ các field IP, bỏ bí danh | `140e92f` |
+| Chi tiết điều tra mở trong hàng làm lệch bảng sổ; trang run đứng im khi một lần gọi API lỗi | Chi tiết mở dưới bảng; vòng theo dõi hỏi lại và báo khi dừng | `e50875d`, `5d0ac91` |
+
+Chưa giải quyết được, đã ghi vào `docs/ROADMAP.md`: brief về thứ hiếm hoặc một lần chưa có chiều đo riêng; chuỗi
+"A rồi B trên cùng host" chưa đo được nên luôn kết thúc bằng đề xuất; kịch bản endpoint phải quét từng ngày của log
+tiến trình rất lớn nên với 15 search thường không tới được ngày xảy ra sự kiện; cùng một máy dưới tên host và dưới
+địa chỉ là hai thực thể.
 
 ## 9. Hai bản review độc lập và cách xử lý
 

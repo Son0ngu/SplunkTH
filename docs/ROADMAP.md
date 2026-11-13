@@ -45,6 +45,35 @@ Four of twelve runs were cut short by the model provider (network errors or
 empty replies). Results vary between runs of the same scenario; one run proves
 little.
 
+**TH8, 2026-11-14.** Fifteen scenarios that had never been run, one run each,
+at the default budget of 15 searches, same lab and model. The baseline is the
+unchanged `main` from the command line; the TH8 round was started from the
+console's form, on a console with no database, so no memory between hunts.
+Three hunts of that round ended `supported` on the wrong entity, each carried
+by the rule that a value found in two sources links two stages; that rule was
+removed, and those three and the one hunt a dropped connection left unfinished
+were run again on the final commit.
+
+| Outcome | Baseline (`main`) | TH8 round | With the four reruns |
+|---|---|---|---|
+| Expected entity named, expected verdict | 4 | 7 | 7 |
+| Expected entity named, verdict `inconclusive` (a person decides) | 4 | 2 | 3 |
+| Expected entity among the suspects or the ledger, not named | 0 | 3 | 2 |
+| No finding, or a wrong one | 1 | 2 | 3 |
+| Did not finish (planner or provider) | 6 | 1 | 0 |
+| `supported` on an entity outside the answer key | 1 | 3 | 0 |
+| Planner calls without an answer | 80 of 286 | 9 of 253 | |
+| Planner actions refused | 14 | 4 | |
+
+What the numbers say: hunts now finish (the empty replies were the output
+limit, and a refused action is now shown to the planner), and web and DNS
+briefs about volume and breadth are carried by measurement. Briefs about a
+chain of stages, about something rare, and about a process started on one day
+of a month of endpoint events are not: they end `inconclusive`, with or without
+a proposal. One of the seven passes (a web shell) was carried in the round by
+the link rule that the final commit no longer has. The table and the
+screenshots of every run are in `proofs/README.md`.
+
 ## Known limits
 
 | Limit | Effect |
