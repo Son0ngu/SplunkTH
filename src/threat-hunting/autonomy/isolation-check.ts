@@ -11,9 +11,14 @@
  * leaves the rule unverified: its label is applied as written, and said to be
  * unverified.
  *
- * Bounded: one check per rule and source, and a hunt makes at most a few. The
- * events must carry both fields, so an event without the second field is not
- * read as "outside the rule".
+ * Bounded: one check per rule and source, over the window of the ranking that
+ * first met a member, and a hunt makes at most a few. The events must carry
+ * both fields, so an event without the second field is not read as "outside
+ * the rule". Only address members can be read this way: a member that is a
+ * name is never checked.
+ *
+ * A caller that keeps a record of its searches passes `hooks`: each search is
+ * offered before it runs and reported once it has settled.
  */
 
 import { isIP } from "node:net"
@@ -22,9 +27,9 @@ import type { WhitelistRule } from "../analysis/whitelist.ts"
 import { fieldKind } from "../planning/field-kinds.ts"
 import { QueryGuard } from "../planning/query-guard.ts"
 import { SplOptimizer } from "../planning/spl-optimizer.ts"
-import { guardedSearch, type SplunkProvider } from "../splunk/splunk-provider.ts"
+import { accountsForEmptyResult, guardedSearch, type SplunkProvider } from "../splunk/splunk-provider.ts"
 import { live } from "../types/provenance.ts"
-import type { QueryBudget, QueryIntent, SearchWindow } from "../types/query.ts"
+import type { GuardDecision, QueryBudget, QueryIntent, SearchWindow } from "../types/query.ts"
 import type { FieldProfile, SplunkEnvironmentProfile, TelemetryMapping } from "../types/telemetry.ts"
 
 export const ISOLATION_STATES = ["holds", "broken", "unverified"] as const
@@ -33,14 +38,33 @@ export type IsolationState = (typeof ISOLATION_STATES)[number]
 export interface IsolationResult {
   readonly ruleId: string
   readonly ruleName: string
-  /** The source the check read, as `index/sourcetype`. */
+  /** The source the check read, as `index/sourcetype`, and the period. */
   readonly source: string
+  readonly window: { readonly earliest: string; readonly latest: string }
   readonly status: IsolationState
   /** Members seen beside an address outside the rule, with how many events. */
   readonly broken: readonly { readonly value: string; readonly events: number }[]
+  /** Set on `broken` when one direction was not read: the members not listed are unverified, not cleared. */
+  readonly partial?: true
   /** Why the rule could not be checked here. */
   readonly reason?: string
   readonly searches: readonly { readonly spl: string; readonly status: "ok" | "refused" | "failed"; readonly reason?: string }[]
+}
+
+/** One search of a check, as the caller's own record keeps it. */
+export interface IsolationSearch {
+  readonly intent: QueryIntent
+  readonly generatedSpl: string
+  readonly executedSpl: string
+  readonly window: SearchWindow
+  readonly decision: GuardDecision
+}
+
+export interface IsolationHooks {
+  /** Before a guarded search runs. Returns why it may not, or nothing. */
+  before(search: IsolationSearch): Promise<string | undefined>
+  /** Once it has settled: `rows` and `events` when it completed, `reason` when it did not. */
+  after(search: IsolationSearch, outcome: { readonly ok: boolean; readonly rows?: number; readonly events?: number; readonly reason?: string; readonly elapsedMs: number }): void
 }
 
 /** The members of a rule that are addresses or ranges: what an address field can be compared with. */
@@ -65,13 +89,15 @@ export class IsolationChecker {
   readonly #provider: SplunkProvider
   readonly #budget: QueryBudget
   readonly #now: () => Date
+  readonly #hooks: IsolationHooks | undefined
   readonly #guard = new QueryGuard()
   readonly #optimizer = new SplOptimizer()
 
-  constructor(options: { readonly provider: SplunkProvider; readonly budget: QueryBudget; readonly now: () => Date }) {
+  constructor(options: { readonly provider: SplunkProvider; readonly budget: QueryBudget; readonly now: () => Date; readonly hooks?: IsolationHooks }) {
     this.#provider = options.provider
     this.#budget = options.budget
     this.#now = options.now
+    this.#hooks = options.hooks
   }
 
   async check(input: {
@@ -83,7 +109,7 @@ export class IsolationChecker {
     readonly window: SearchWindow
   }): Promise<IsolationResult> {
     const source = `${input.index}/${input.sourcetype ?? ""}`
-    const base = { ruleId: input.rule.id, ruleName: input.rule.name, source }
+    const base = { ruleId: input.rule.id, ruleName: input.rule.name, source, window: { earliest: input.window.earliest, latest: input.window.latest } }
     const members = addressMembers(input.rule)
     if (members.length === 0) return { ...base, status: "unverified", broken: [], reason: "the rule has no address or range among its members", searches: [] }
     if (input.fields === undefined) return { ...base, status: "unverified", broken: [], reason: "this source does not carry exactly two address fields", searches: [] }
@@ -105,7 +131,7 @@ export class IsolationChecker {
     }
     const list = [...broken].map(([value, events]) => ({ value, events })).sort((left, right) => right.events - left.events)
     // A member found outside the set is a finding whatever the other search did; "holds" needs both to have completed.
-    if (list.length > 0) return { ...base, status: "broken", broken: list, searches }
+    if (list.length > 0) return { ...base, status: "broken", broken: list, ...(complete ? {} : { partial: true as const }), searches }
     if (!complete) return { ...base, status: "unverified", broken: [], reason: "a search of the check did not complete", searches }
     return { ...base, status: "holds", broken: [], searches }
   }
@@ -161,6 +187,8 @@ export class IsolationChecker {
       reason: "the source the hunt ranked the member in",
     }
     let spl = ""
+    let offered: IsolationSearch | undefined
+    const started = Date.now()
     try {
       const candidate = this.#optimizer.optimize(intent, mapping, environment)
       spl = candidate.spl
@@ -170,15 +198,29 @@ export class IsolationChecker {
         return undefined
       }
       spl = decision.rewrittenSpl ?? candidate.spl
+      const search: IsolationSearch = { intent, generatedSpl: candidate.spl, executedSpl: spl, window: candidate.window, decision }
+      const refusal = await this.#hooks?.before(search)
+      if (refusal !== undefined) {
+        searches.push({ spl, status: "refused", reason: refusal })
+        return undefined
+      }
+      offered = search
       const result = await this.#provider.runAggregateSearch(guardedSearch(spl, this.#budget, decision, candidate.window))
-      if (result.meta.outcome !== "complete" && result.meta.outcome !== "no-data") {
-        searches.push({ spl, status: "failed", reason: `the search ended ${result.meta.outcome}` })
+      // A result that is clipped, unread, or empty without the server saying the window held nothing is no reading.
+      const outcome = result.meta.outcome
+      if ((outcome !== "complete" && outcome !== "no-data") || (result.rows.length === 0 && !accountsForEmptyResult(outcome, 0))) {
+        const reason = `the search ended ${outcome}${result.rows.length === 0 ? " with no rows" : ""}`
+        searches.push({ spl, status: "failed", reason })
+        this.#hooks?.after(search, { ok: false, reason, elapsedMs: Date.now() - started })
         return undefined
       }
       searches.push({ spl, status: "ok" })
+      this.#hooks?.after(search, { ok: true, rows: result.rows.length, events: result.rows.reduce((sum, row) => sum + (Number(row["count"]) || 0), 0), elapsedMs: Date.now() - started })
       return result.rows
     } catch (error) {
-      searches.push({ spl, status: "failed", reason: error instanceof Error ? error.message : String(error) })
+      const reason = error instanceof Error ? error.message : String(error)
+      searches.push({ spl, status: "failed", reason })
+      if (offered !== undefined) this.#hooks?.after(offered, { ok: false, reason, elapsedMs: Date.now() - started })
       return undefined
     }
   }

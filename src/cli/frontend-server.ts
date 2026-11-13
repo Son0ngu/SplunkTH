@@ -56,7 +56,7 @@ import {
 import { runProgram } from "./program-run.ts"
 import { runBaseline } from "./baseline-run.ts"
 import { runDataAll, runDataCollect } from "./data-collect.ts"
-import { redactSecrets } from "../util/redact.ts"
+import { REDACTED, redactSecrets } from "../util/redact.ts"
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version
 import { capMode, parseApprovalMode, parseMaxApprovalMode } from "../threat-hunting/runtime/approval-mode.ts"
 import { MAX_GRAPH_ENTITIES, buildHuntGraph, entityLimitFrom, versionOf, type HuntGraph } from "../threat-hunting/runtime/hunt-graph.ts"
@@ -96,8 +96,9 @@ import { PostgresBriefVocabulary, VocabularyDecisionError } from "../threat-hunt
 import { ObservableSetError, PostgresObservableStore } from "../threat-hunting/runtime/observable-store.ts"
 import { PostgresPocLabStore } from "../threat-hunting/runtime/poc-lab-store.ts"
 import { parseRule, PostgresWhitelistStore, WhitelistError } from "../threat-hunting/runtime/whitelist-store.ts"
-import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry } from "../threat-hunting/analysis/whitelist.ts"
-import { EntityInvestigator } from "../threat-hunting/runtime/entity-investigator.ts"
+import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry, type WhitelistRule } from "../threat-hunting/analysis/whitelist.ts"
+import { EntityInvestigator, type EntityInvestigation } from "../threat-hunting/runtime/entity-investigator.ts"
+import { redactJson } from "../threat-hunting/runtime/event-store.ts"
 import { isRefusal, trySearchWindow } from "../threat-hunting/planning/search-window.ts"
 import { LEDGER_GROUPS, ledgerView, type LedgerGroup } from "../threat-hunting/runtime/ledger-view.ts"
 import type { HuntLedger, LedgerEntry } from "../threat-hunting/autonomy/hunt-ledger.ts"
@@ -326,8 +327,8 @@ export async function startFrontendServer(
       let programExecution: HuntExecution | undefined
       let ledger: HuntLedger | undefined
       // What earlier hunts of the same kind of brief measured before an analyst confirmed them. A memory that cannot be read gives none.
-      const lessons =
-        memory === undefined || run.briefReading === undefined ? [] : await memory.lessons(lessonSignature(run.briefReading), run.runId).catch(() => [])
+      const kind = run.briefReading === undefined ? undefined : lessonSignature(run.briefReading)
+      const lessons = memory === undefined || kind === undefined ? [] : await memory.lessons(kind, run.runId).catch(() => [])
       try {
         const code = await withThreatFile(run.threat, async (threatPath) => {
           return await runHunt({
@@ -383,16 +384,31 @@ export async function startFrontendServer(
   })
   // The label an entity carries now: a whitelist rule its value belongs to, or a routine approved as known benign in its source.
   // A registry that cannot be read labels nothing here; the label the entity carried in the hunt still shows.
-  const labelsInForce = async (): Promise<(entry: LedgerEntry) => string | undefined> => {
-    const matcher = new WhitelistMatcher(whitelist === undefined ? [] : await whitelist.rules().catch(() => []))
-    const known = knownBenign === undefined ? [] : (await knownBenign.entries().catch(() => [])).filter((entry) => entry.state === "approved")
+  // The labels in force now, for a hunt's ledger; undefined when a registry could not be read,
+  // so "no label" is never mistaken for "the labels could not be read".
+  const labelsInForce = async (ledger: HuntLedger): Promise<((entry: LedgerEntry) => string | undefined) | undefined> => {
+    let readable = true
+    const unread = <T>(): T[] => {
+      readable = false
+      return []
+    }
+    const rules = whitelist === undefined ? [] : await whitelist.rules().catch(() => unread<WhitelistRule>())
+    const known = knownBenign === undefined ? [] : (await knownBenign.entries().catch(() => unread<Awaited<ReturnType<KnownBenignRegistry["entries"]>>[number]>())).filter((entry) => entry.state === "approved")
+    if (!readable) return undefined
+    const matcher = new WhitelistMatcher(rules)
+    const addressFields = new Set(ledger.addressFields ?? [])
     return (entry) => {
-      const rule = matcher.match(entry.value)
-      if (rule !== undefined) return `${entry.value} is ${whitelistLabel(rule)}`
+      const rule = matcher.match(entry.value, { holdsAddresses: addressFields.has(entry.field) })
+      if (rule !== undefined) {
+        // A rule written or matched after the hunt was never checked by one of its searches.
+        return `${entry.value} is ${whitelistLabel(rule)}${rule.condition === "isolated" && entry.label === undefined ? ". The rule's isolation was not checked in this hunt" : ""}`
+      }
       const routine = known.find((candidate) => candidate.source === entry.source && candidate.field === entry.field && candidate.value === entry.value)
       return routine === undefined ? undefined : `${entry.value} is known benign in ${routine.source}: ${routine.reason}`
     }
   }
+  // One investigation of a hunt at a time, and a ceiling on how many a hunt collects: each is up to five searches.
+  const investigating = new Set<string>()
   // The hunt list, paged by the database; the run files stay the record.
   const runIndex = databaseUrl === "" ? undefined : new PostgresHuntRunIndex(openedStore)
   if (runIndex !== undefined) huntJobs.runs.observe((runId, run) => runIndex.follow(runId, run))
@@ -1557,7 +1573,7 @@ export async function startFrontendServer(
       const view = ledgerView({
         ledger,
         events: huntJobs.events.list(runId),
-        labelNow: await labelsInForce(),
+        labelNow: await labelsInForce(ledger),
         ...(group === undefined ? {} : { group: group as LedgerGroup }),
         page: Number(url.searchParams.get("page") ?? 1) || 1,
         pageSize: Number(url.searchParams.get("pageSize") ?? 50) || 50,
@@ -1571,6 +1587,12 @@ export async function startFrontendServer(
     if (method === "POST" && huntInvestigate !== null) {
       const body = await readJson(req)
       const runId = decodeURIComponent(huntInvestigate[1] ?? "")
+      // What an investigation returns is the estate's own values, as the ledger and the events are: starting a
+      // search is not enough to read them. Checked before anything says whether the run or the entity exists.
+      if (authorize(principal, "data.unmask", `hunts/${runId}/investigate`).kind !== "allow") {
+        sendJson(res, 403, { ok: false, error: "forbidden", capability: "data.unmask" })
+        return
+      }
       const operatorId = actorId(body["operatorId"], "operatorId", principal, authMode, "local-soc")
       const entityId = requiredString(body["entityId"], "entityId")
       const run = huntJobs.runs.get(runId)
@@ -1592,6 +1614,18 @@ export async function startFrontendServer(
         sendJson(res, 404, { ok: false, error: "the hunt did not measure this entity" })
         return
       }
+      if (entry.value.includes(REDACTED)) {
+        sendJson(res, 409, { ok: false, error: "this entity's value held a secret, which the ledger does not keep: it cannot be searched for from here" })
+        return
+      }
+      if (investigating.has(runId)) {
+        sendJson(res, 409, { ok: false, error: "an investigation of this hunt is already running" })
+        return
+      }
+      if (huntJobs.events.list(runId).filter((event) => event.type === "entity.investigated").length >= MAX_INVESTIGATIONS_PER_RUN) {
+        sendJson(res, 409, { ok: false, error: `this hunt already holds ${MAX_INVESTIGATIONS_PER_RUN} investigations: start a hunt on what they showed` })
+        return
+      }
       if (entry.source === undefined || entry.window === undefined) {
         sendJson(res, 409, { ok: false, error: "no ranking measured this entity in a source: there is no source and period to investigate it in" })
         return
@@ -1610,17 +1644,25 @@ export async function startFrontendServer(
       }
       const slash = entry.source.indexOf("/")
       const sourcetype = entry.source.slice(slash + 1)
-      const investigation = await new EntityInvestigator({ provider: splunk, budget: DEFAULT_QUERY_BUDGET, now }).investigate({
-        runId,
-        field: entry.field,
-        value: entry.value,
-        index: entry.source.slice(0, slash),
-        ...(sourcetype === "" ? {} : { sourcetype }),
-        window,
-        otherSources: ledger.sources,
-      })
-      huntJobs.recordInvestigation({ runId, operatorId, investigation })
-      sendJson(res, 200, { ok: true, data: investigation as unknown as Json })
+      investigating.add(runId)
+      try {
+        // Returned as it is kept: without the secrets a value held.
+        const investigation = redactJson(
+          (await new EntityInvestigator({ provider: splunk, budget: DEFAULT_QUERY_BUDGET, now }).investigate({
+            runId,
+            field: entry.field,
+            value: entry.value,
+            index: entry.source.slice(0, slash),
+            ...(sourcetype === "" ? {} : { sourcetype }),
+            window,
+            otherSources: ledger.sources,
+          })) as unknown as Parameters<typeof redactJson>[0],
+        ) as unknown as EntityInvestigation
+        huntJobs.recordInvestigation({ runId, operatorId, investigation })
+        sendJson(res, 200, { ok: true, data: investigation as unknown as Json })
+      } finally {
+        investigating.delete(runId)
+      }
       return
     }
 
@@ -2073,10 +2115,11 @@ async function rememberVerdicts(memory: PostgresHuntMemory, run: HuntRunRecord, 
       ...(answer.note === undefined ? {} : { note: answer.note }),
     })
     // A confirmed finding teaches how it was reached: the measurements, never the entity's value.
-    const steps = answer.decision === "confirmed" && run.briefReading !== undefined ? lessonSteps(finding) : undefined
-    if (steps !== undefined && run.briefReading !== undefined) {
+    const signature = run.briefReading === undefined ? undefined : lessonSignature(run.briefReading)
+    const steps = answer.decision === "confirmed" && signature !== undefined ? lessonSteps(finding) : undefined
+    if (steps !== undefined && signature !== undefined) {
       await memory.recordLesson({
-        signature: lessonSignature(run.briefReading),
+        signature,
         runId: run.runId,
         title: run.threat.title,
         entityField: finding.field,
@@ -2181,6 +2224,8 @@ const DEFAULT_PAGE_SIZE = 20
 const MAX_PAGE_SIZE = 100
 /** How many hunts one stop or delete may name. */
 const MAX_BULK_RUNS = 100
+/** How many ordered investigations one hunt keeps: each is up to five searches and one event. */
+const MAX_INVESTIGATIONS_PER_RUN = 200
 
 type ProviderId = "deepseek" | "openai-compatible"
 

@@ -4,10 +4,15 @@
  * The ledger file is what the hunt held when it ended. Reading it adds two
  * things that change afterwards: the investigations an analyst ordered since
  * (`entity.investigated` events), and the labels in force now, so an entity
- * whitelisted after the hunt reads as whitelisted, and "next" skips it.
+ * whitelisted after the hunt reads as whitelisted and "next" skips it, and one
+ * whose rule was revoked since reads as open again. When the labels in force
+ * cannot be read, the label the hunt applied stands.
  *
  * Every entity is in exactly one group, the first that applies: investigated,
- * whitelisted, stands out, measured. Pure: no I/O.
+ * whitelisted, stands out, measured. Investigated means a search answered: one
+ * the hunt aimed at it, or an ordered investigation with a search that
+ * completed. An attempt that read nothing leaves the entity where it was.
+ * Pure: no I/O.
  */
 
 import { MIN_POPULATION, OUTLIER_RATIO } from "../analysis/observations.ts"
@@ -63,8 +68,8 @@ function standsOut(entry: LedgerEntry): boolean {
 export function ledgerView(input: {
   readonly ledger: HuntLedger
   readonly events: readonly HuntEvent[]
-  /** The label an entity carries now, from the rules and entries in force. */
-  readonly labelNow: (entry: LedgerEntry) => string | undefined
+  /** The label an entity carries now, from the rules and entries in force; undefined when those could not be read. */
+  readonly labelNow: ((entry: LedgerEntry) => string | undefined) | undefined
   readonly group?: LedgerGroup
   readonly page?: number
   readonly pageSize?: number
@@ -75,8 +80,9 @@ export function ledgerView(input: {
     const ordered = investigations.get(entry.entityId) ?? []
     // A rule this hunt found broken for the value does not label it here, whatever the rules say now.
     const labelBroken = input.ledger.unlabelled?.find((own) => own.value === entry.value)?.reason
-    const labelNow = labelBroken !== undefined ? undefined : (input.labelNow(entry) ?? entry.label)
-    const group: LedgerGroup = entry.steps.length > 0 || ordered.length > 0 ? "investigated" : labelNow !== undefined ? "whitelisted" : standsOut(entry) ? "outlier" : "measured"
+    const labelNow = labelBroken !== undefined ? undefined : input.labelNow === undefined ? entry.label : input.labelNow(entry)
+    const answered = ordered.some((investigation) => investigation.searches.some((search) => search.status === "ok"))
+    const group: LedgerGroup = entry.steps.length > 0 || answered ? "investigated" : labelNow !== undefined ? "whitelisted" : standsOut(entry) ? "outlier" : "measured"
     return { ...entry, group, ...(labelNow === undefined ? {} : { labelNow }), ...(labelBroken === undefined ? {} : { labelBroken }), investigations: ordered }
   })
   const counts: Record<LedgerGroup, number> = { investigated: 0, whitelisted: 0, outlier: 0, measured: 0 }

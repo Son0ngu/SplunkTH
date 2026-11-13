@@ -242,6 +242,12 @@ export interface PlannerCandidateEntity {
     distinctValues: number
     isLargest: boolean
   }
+  /**
+   * The filter the standing was measured inside (`src_ip="…"`). Present: the
+   * numbers compare the entity with the other values of that filter only.
+   * Absent: with every entity of its field.
+   */
+  within?: string
   /** The entity's other numbers from a profile aggregate: variety per field, first and last seen. */
   measures?: Readonly<Record<string, number | string>>
 }

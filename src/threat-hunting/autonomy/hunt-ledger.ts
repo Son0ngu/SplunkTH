@@ -10,6 +10,7 @@
  * afterwards. Pure: no I/O.
  */
 
+import { populationFilter } from "../analysis/observations.ts"
 import type { MeasuredObservation, ObservedEntity } from "../types/evidence.ts"
 import type { QueryRecord } from "../types/query.ts"
 import { searchIds } from "./hunt-summary.ts"
@@ -31,6 +32,12 @@ export interface LedgerEntry {
   readonly shareOfTotal?: number
   /** How many entities it was ranked among. */
   readonly population?: number
+  /**
+   * The filter that ranking ran inside (`src_ip="…"`), when it had one: the
+   * numbers then describe that filter's population, not the entity among all
+   * its peers. Absent: measured among every entity of its field.
+   */
+  readonly within?: string
   /** The search that gave that measurement, and where and when it looked. */
   readonly searchId?: string
   readonly source?: string
@@ -45,7 +52,7 @@ export interface LedgerEntry {
 
 export interface HuntLedger {
   readonly version: 1
-  /** Strongest ratio first, then the largest count. */
+  /** Entities measured among all their peers first, then those measured inside a filter; in each, strongest ratio first, then the largest count. */
   readonly entries: readonly LedgerEntry[]
   /** Entities left out past `MAX_LEDGER_ENTRIES`. */
   readonly omitted: number
@@ -53,6 +60,8 @@ export interface HuntLedger {
   readonly sources: readonly { readonly index: string; readonly sourcetype?: string }[]
   /** Values a whitelist rule names and a search of this hunt found outside the rule's condition: not whitelisted here, with why. */
   readonly unlabelled?: readonly { readonly value: string; readonly reason: string }[]
+  /** The fields of its entries the estate's profile showed holding addresses: where an address rule written later may label. */
+  readonly addressFields?: readonly string[]
 }
 
 type Ranked = { readonly queryId: string; readonly entities: readonly ObservedEntity[]; readonly ranked?: readonly ObservedEntity[] }
@@ -65,6 +74,8 @@ export function buildHuntLedger(input: {
   /** The label each entity carried in the hunt, by entity id. */
   readonly labels: ReadonlyMap<string, string>
   readonly unlabelled?: readonly { readonly value: string; readonly reason: string }[]
+  /** Whether the estate's profile shows a field holding addresses. */
+  readonly holdsAddresses?: (field: string) => boolean
 }): HuntLedger {
   const ids = searchIds(input.records)
   const ran = (record: QueryRecord): boolean => record.executionStatus === "ok" || record.executionStatus === "rewritten"
@@ -79,20 +90,29 @@ export function buildHuntLedger(input: {
     return known
   }
 
-  // What each ranking measured: the strongest standing wins, as in the summary.
+  // What each ranking measured. A ranking of one field over everything measures
+  // the entity among all its peers and wins over one made inside a filter,
+  // whose numbers describe that filter; between two of a kind the stronger wins.
+  const filtered = new Map<string, boolean>()
   for (const surfaced of input.surfaced) {
     const record = input.records.find((candidate) => candidate.id === surfaced.queryId)
     const searchId = ids.get(surfaced.queryId)
+    const within = record === undefined ? "" : populationFilter(record.intent)
+    const inside = within !== "" || (record?.intent.groupBy.length ?? 1) !== 1
     for (const entity of surfaced.ranked ?? surfaced.entities) {
       const known = touch(entity.field, entity.value)
       const ratio = entity.standing?.ratioToMedian
       const measured = known.entry.searchId !== undefined
-      if (measured && (known.entry.ratioToMedian ?? 0) >= (ratio ?? 0)) continue
+      const before = filtered.get(known.entry.entityId) ?? true
+      if (measured && (inside && !before ? true : inside === before && (known.entry.ratioToMedian ?? 0) >= (ratio ?? 0))) continue
+      filtered.set(known.entry.entityId, inside)
+      const { within: _dropped, ratioToMedian: _ratio, shareOfTotal: _share, population: _population, ...kept } = known.entry
       known.entry = {
-        ...known.entry,
+        ...kept,
         count: entity.count,
         ...(ratio === undefined ? {} : { ratioToMedian: ratio }),
         ...(entity.standing === undefined ? {} : { shareOfTotal: entity.standing.shareOfTotal, population: entity.standing.distinctValues }),
+        ...(within === "" ? {} : { within }),
         ...(searchId === undefined ? {} : { searchId }),
         ...(record === undefined
           ? {}
@@ -105,9 +125,11 @@ export function buildHuntLedger(input: {
   }
 
   // What the hunt aimed at an entity: a search narrowed to it or one that followed its value.
+  // Only one that returned something: a search that read nothing investigated nothing.
   for (const record of input.records) {
     const searchId = ids.get(record.id)
     if (searchId === undefined || !ran(record)) continue
+    if ((record.resultSummary?.totalEvents ?? 0) <= 0 && (record.resultSummary?.returnedRows ?? 0) <= 0) continue
     const step: LedgerStep = record.stage !== "AGGREGATION" ? "raw-read" : record.intent.aggregate?.kind === "describe" ? "described" : "narrowed"
     for (const own of record.intent.entities ?? []) touch(own.field, own.value).steps.push({ searchId, step })
     for (const term of record.intent.terms ?? []) touch(term.origin, term.value).steps.push({ searchId, step: record.stage !== "AGGREGATION" ? "raw-read" : "followed" })
@@ -130,7 +152,14 @@ export function buildHuntLedger(input: {
         ...(label === undefined ? {} : { label }),
       }
     })
-    .sort((left, right) => (right.ratioToMedian ?? 0) - (left.ratioToMedian ?? 0) || right.count - left.count || left.entityId.localeCompare(right.entityId))
+    .sort(
+      (left, right) =>
+        Number(left.within !== undefined) - Number(right.within !== undefined) ||
+        (right.ratioToMedian ?? 0) - (left.ratioToMedian ?? 0) ||
+        right.count - left.count ||
+        left.entityId.localeCompare(right.entityId),
+    )
+  const addressFields = input.holdsAddresses === undefined ? [] : [...new Set(all.map((entry) => entry.field))].filter(input.holdsAddresses).sort()
   const sources = new Map<string, { index: string; sourcetype?: string }>()
   for (const record of input.records.filter(ran)) {
     const index = record.intent.indexes[0]
@@ -144,5 +173,6 @@ export function buildHuntLedger(input: {
     omitted: Math.max(0, all.length - MAX_LEDGER_ENTRIES),
     sources: [...sources.values()],
     ...(input.unlabelled === undefined || input.unlabelled.length === 0 ? {} : { unlabelled: input.unlabelled }),
+    ...(addressFields.length === 0 ? {} : { addressFields }),
   }
 }

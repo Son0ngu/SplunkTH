@@ -43,6 +43,8 @@
  * status is settled from evidence and availability by `#settleStatus`.
  */
 
+import { isIP } from "node:net"
+
 import { recallLabel, type EntityHistory } from "./entity-history.ts"
 import {
   actionFingerprint,
@@ -178,7 +180,7 @@ import { SEED_FIELD, type HuntSeed } from "../planning/exploit-observables.ts"
 import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry } from "../analysis/whitelist.ts"
 import { buildHuntLedger, type HuntLedger } from "./hunt-ledger.ts"
 import { lessonLine, MAX_LESSONS, type HuntLesson } from "../analysis/hunt-lessons.ts"
-import { addressPair, IsolationChecker, type IsolationResult } from "./isolation-check.ts"
+import { addressPair, IsolationChecker, type IsolationHooks, type IsolationResult, type IsolationSearch } from "./isolation-check.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
 import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
@@ -417,6 +419,9 @@ export class HuntController {
   #labelsUnreadable: string[] = []
   /** What a search found about each `isolated` rule a member of which the hunt met, by rule and source. */
   readonly #isolation = new Map<string, IsolationResult>()
+  /** Values an `isolated` rule labelled that its check cannot read (a name, not an address), by rule name. */
+  readonly #unverifiedNames = new Map<string, Set<string>>()
+  #isolationSearches = 0
   readonly #entityHistory: EntityHistory | undefined
   readonly #briefReading: BriefReading | undefined
   readonly #seeds: readonly HuntSeed[]
@@ -534,6 +539,8 @@ export class HuntController {
     // A label now stops an automatic investigation, so the hunt says when it could read none.
     this.#labelsUnreadable = []
     this.#isolation.clear()
+    this.#unverifiedNames.clear()
+    this.#isolationSearches = 0
     this.#knownEntries =
       this.#knownBenign === undefined
         ? []
@@ -1112,6 +1119,7 @@ export class HuntController {
         surfaced: this.surfaced,
         observations: this.#observations,
         labels: new Map([...this.#routine.values()].filter((check) => check.verdict === "known-benign").map((check) => [check.entityId, check.reason])),
+        holdsAddresses: (field) => this.#holdsAddresses(field),
         unlabelled: [...this.#isolation.values()].flatMap((result) =>
           result.status === "broken" ? result.broken.map((member) => ({ value: member.value, reason: `whitelist rule "${result.ruleName}" does not hold for it: ${member.events} event(s) in ${result.source} with an address outside the rule` })) : [],
         ),
@@ -1391,10 +1399,22 @@ export class HuntController {
     // analyst orders that from the console. Leaving it out of a ranking is fine.
     // A seed is a value a person told the hunt to follow, so it is followed.
     if (!system) {
-      const labelled = (action.candidateEntityIds ?? [])
+      const named = (action.candidateEntityIds ?? [])
         .map((id) => context.candidateEntities.get(id))
-        .filter((entity): entity is CandidateEntity => entity !== undefined && entity.seed === undefined)
-        .map((entity) => ({ entity, label: this.#labelOf(entity) }))
+        .filter((entity): entity is CandidateEntity => entity !== undefined)
+      // A routine was approved in one source: its label stops a search of that source, and no other.
+      let source: string | undefined | null = null
+      const searched = (): string | undefined => {
+        if (source === null) {
+          const requested = action.concepts ?? [this.#surfacingConcept(named)].filter((concept) => concept !== undefined)
+          const mapping = selectConcept(target.behavior, this.#mappingResult(target, context.knowledge, context.profile, context.reconciled).mappings, requested)?.selected
+          source = mapping === undefined ? undefined : `${mapping.index}/${mapping.sourcetype ?? ""}`
+        }
+        return source
+      }
+      const labelled = named
+        .filter((entity) => entity.seed === undefined)
+        .map((entity) => ({ entity, label: this.#labelOf(entity, searched) }))
         .find((entry) => entry.label !== undefined)
       if (labelled !== undefined) {
         const detail =
@@ -2060,8 +2080,11 @@ export class HuntController {
             this.#observations[index] = observation
           }
         }
-        // Ranked inside a filter, the numbers describe that filter's population, not the entity among all its peers.
-        const wholePopulation = populationFilter(intent) === ""
+        // Ranked inside a filter, or with a second field splitting its count, the numbers
+        // describe that population and not the entity among all its peers: they are kept
+        // with the filter they came from, and give way to a ranking over everything.
+        const filter = populationFilter(intent)
+        const scope = filter !== "" ? filter : intent.groupBy.length > 1 ? `a ranking by ${intent.groupBy.join(", ")}` : undefined
         for (const entity of reduced.entities) {
           const id = `${entity.field}:${entity.value}`
           const known = context.candidateEntities.get(id)
@@ -2073,10 +2096,12 @@ export class HuntController {
             known !== undefined &&
             measured &&
             (known.standing === undefined ||
-              (wholePopulation && (entity.standing?.ratioToMedian ?? 0) > (known.standing.ratioToMedian ?? 0)))
+              (scope === undefined && (known.within !== undefined || (entity.standing?.ratioToMedian ?? 0) > (known.standing.ratioToMedian ?? 0))))
           if (known === undefined || stronger) {
+            const { within: _within, ...kept } = known ?? {}
             context.candidateEntities.set(id, {
-              ...(known ?? {}),
+              ...kept,
+              ...(scope === undefined || !measured ? {} : { within: scope }),
               id,
               field: entity.field,
               value: entity.value,
@@ -2381,7 +2406,7 @@ export class HuntController {
         ...input.mappingResult.unmappedConcepts.map((concept) => `${concept.concept}: ${concept.reason}`),
         ...this.#openLeads(),
         ...this.#unansweredQuestions(),
-        ...this.#uninvestigatedOutliers(input.hypotheses),
+        ...this.#uninvestigatedOutliers(input.hypotheses, (entityId) => input.candidateEntities.some((entity) => entity.id === entityId)),
         ...this.#dominanceHints(input.candidateEntities),
         // A claim about how much or how varied is open until it is measured
         // against the population; the analyzer supports nothing on it before.
@@ -2524,25 +2549,37 @@ export class HuntController {
     for (const entity of entities) {
       const id = `${entity.field}:${entity.value}`
       if (this.#routine.has(id)) continue
-      const rule = this.#whitelist.match(entity.value)
+      const rule = this.#whitelist.match(entity.value, { holdsAddresses: this.#holdsAddresses(entity.field) })
       if (rule !== undefined) {
         // An `isolated` rule says its members talk only to each other: checked once per rule and source, by a search.
         if (rule.condition === "isolated") {
           const key = `${rule.id}\u0000${source}`
-          if (!this.#isolation.has(key) && this.#isolation.size < MAX_ISOLATION_CHECKS) {
-            this.#isolation.set(
-              key,
-              await new IsolationChecker({ provider: this.#splunk, budget: this.#queryBudget, now: this.#now }).check({
-                rule,
-                index: mapping.index,
-                ...(mapping.sourcetype === undefined ? {} : { sourcetype: mapping.sourcetype }),
-                fields: addressPair(mapping, context.reconciled.profile.fields),
-                window,
-              }),
-            )
+          if (!this.#isolation.has(key)) {
+            // Only a check that searches counts against the cap: one that could not be made costs nothing.
+            const searched = [...this.#isolation.values()].filter((result) => result.searches.length > 0).length
+            const result: IsolationResult =
+              searched >= MAX_ISOLATION_CHECKS
+                ? {
+                    ruleId: rule.id, ruleName: rule.name, source, window: { earliest: window.earliest, latest: window.latest }, status: "unverified", broken: [], searches: [],
+                    reason: `a hunt checks at most ${MAX_ISOLATION_CHECKS} rule-and-source pairs by search`,
+                  }
+                : await new IsolationChecker({ provider: this.#splunk, budget: this.#queryBudget, now: this.#now, hooks: this.#isolationHooks(context.hypotheses[0]?.id ?? "") }).check({
+                    rule,
+                    index: mapping.index,
+                    ...(mapping.sourcetype === undefined ? {} : { sourcetype: mapping.sourcetype }),
+                    fields: addressPair(mapping, context.reconciled.profile.fields),
+                    window,
+                  })
+            this.#isolation.set(key, result)
+            // A member found outside loses a label an earlier ranking gave it, in whatever field that was.
+            for (const [known, check] of this.#routine) {
+              if (check.ruleId === rule.id && result.broken.some((member) => member.value === check.value)) this.#routine.delete(known)
+            }
           }
           // A member seen talking outside the set no longer carries the label: it is an entity like any other.
           if (this.#brokenRule(rule.id, entity.value) !== undefined) continue
+          // The check compares addresses: a member that is a name was not read by it.
+          if (isIP(entity.value) === 0) this.#unverifiedNames.set(rule.name, (this.#unverifiedNames.get(rule.name) ?? new Set<string>()).add(entity.value))
         }
         this.#routine.set(id, {
           entityId: id, field: entity.field, value: entity.value, source, verdict: "known-benign", daysChecked: 0, daysPresent: 0,
@@ -2569,13 +2606,88 @@ export class HuntController {
     if (touched.length > 0) await this.#knownBenign?.touch(touched).catch(() => undefined)
   }
 
-  /** The label an analyst's approval put on an entity: a whitelist rule its value belongs to, or a routine known benign in its source. */
-  #labelOf(entity: { readonly id: string; readonly value: string }): string | undefined {
+  /**
+   * The label an analyst's approval put on an entity: a whitelist rule its
+   * value belongs to, or a routine known benign in its source. A rule covers
+   * the value wherever it is seen, unless a check found it outside the rule's
+   * condition; a routine was approved in one source, so with `searched` (the
+   * source a search is about to read) it labels only there.
+   */
+  #labelOf(entity: { readonly id: string; readonly field: string; readonly value: string }, searched?: () => string | undefined): string | undefined {
     const check = this.#routine.get(entity.id)
-    if (check?.verdict === "known-benign") return check.reason
-    const rule = this.#whitelist.match(entity.value)
+    if (check?.verdict === "known-benign" && check.ruleId === undefined) {
+      const source = searched?.()
+      return source === undefined || source === check.source ? check.reason : undefined
+    }
+    const rule = this.#whitelist.match(entity.value, { holdsAddresses: this.#holdsAddresses(entity.field) })
     if (rule === undefined || this.#brokenRule(rule.id, entity.value) !== undefined) return undefined
-    return `${entity.value} is ${whitelistLabel(rule)}`
+    return check?.verdict === "known-benign" ? check.reason : `${entity.value} is ${whitelistLabel(rule)}`
+  }
+
+  /**
+   * Whether the estate's profile shows the field holding addresses: an address
+   * or range of a rule labels only there. A lone `-` is how a log writes "none".
+   */
+  #holdsAddresses(field: string): boolean {
+    return this.#currentProfile.fields.some((profile) => profile.name === field && fieldKind(profile.sampleValues.filter((sample) => sample.trim() !== "-")) === "address")
+  }
+
+  /**
+   * An isolation check's searches are the hunt's own: each is authorised like
+   * any other, stops with the hunt, and is on the query ledger as discovery,
+   * so the trace shows what was asked on a rule's behalf.
+   */
+  #isolationHooks(hypothesisId: string): IsolationHooks {
+    const open = new Map<IsolationSearch, { recordId: string; authorization: Extract<ThreatHuntSearchAuthorization, { kind: "allowed" }> }>()
+    return {
+      before: async (search) => {
+        if (this.#signal.aborted) return "the hunt was cancelled"
+        const recordId = `query-isolation-${(this.#isolationSearches += 1)}`
+        const record = {
+          id: recordId,
+          hypothesisId,
+          intentId: search.intent.id,
+          stage: "DISCOVERY" as const,
+          intent: search.intent,
+          generatedSPL: search.generatedSpl,
+          window: search.window,
+          guardDecision: search.decision,
+          ...(search.decision.rewrittenSpl !== undefined ? { executedSPL: search.decision.rewrittenSpl } : {}),
+          timestamp: this.#timestamp(),
+        }
+        const authorization = await this.#authorizeSearch({
+          runId: this.#currentHuntId,
+          stepId: recordId,
+          operation: "aggregate",
+          indexes: search.intent.indexes,
+          ...(search.intent.sourcetypes === undefined ? {} : { sourcetypes: search.intent.sourcetypes }),
+          lookbackSeconds: search.window.widthSeconds,
+          guardedSpl: search.executedSpl,
+          maxResultRows: this.#queryBudget.maxResultRows,
+          remainingSearches: this.#budget.remaining().totalQueriesRemaining,
+          reason: search.intent.purpose,
+        })
+        if (authorization.kind === "denied") {
+          this.queryLedger.append({ ...record, executionStatus: "not-run" })
+          return `not authorised: ${authorization.reason}`
+        }
+        this.queryLedger.append({ ...record, executionStatus: "pending" })
+        open.set(search, { recordId, authorization })
+        return undefined
+      },
+      after: (search, outcome) => {
+        const known = open.get(search)
+        if (known === undefined) return
+        open.delete(search)
+        this.#completeSearch(known.authorization, outcome.ok ? "completed" : "failed")
+        this.queryLedger.complete?.(
+          known.recordId,
+          outcome.ok
+            ? { executionStatus: search.decision.status === "REWRITE_REQUIRED" ? "rewritten" : "ok", resultSummary: { totalEvents: outcome.events ?? 0, returnedRows: outcome.rows ?? 0, elapsedMs: outcome.elapsedMs } }
+            : { executionStatus: "error", failure: { category: "provider-error", recoverable: true, message: outcome.reason ?? "the search did not complete" } },
+        )
+      },
+    }
   }
 
   /** The check that found a member of an `isolated` rule talking outside the rule's set, when one did. */
@@ -2586,8 +2698,14 @@ export class HuntController {
   /** What the labels left open, for the summary: outliers the hunt did not investigate because they are whitelisted, and a registry it could not read. */
   #labelNotes(): string[] {
     const notes: string[] = []
-    const labelled = [...new Set(this.#observations.filter((observation) => observation.dimension !== "linkage").map((observation) => `${observation.field}:${observation.value}`))]
-      .filter((id) => this.#labelOf({ id, value: id.slice(id.indexOf(":") + 1) }) !== undefined)
+    // Read from the observation itself: a field name or an address may hold a colon, so an id cannot be split back.
+    const labelled = [
+      ...new Set(
+        this.#observations
+          .filter((observation) => observation.dimension !== "linkage" && this.#labelOf({ id: `${observation.field}:${observation.value}`, field: observation.field, value: observation.value }) !== undefined)
+          .map((observation) => `${observation.field}:${observation.value}`),
+      ),
+    ]
     if (labelled.length > 0) {
       notes.push(
         `${labelled.length} entit${labelled.length === 1 ? "y that stands" : "ies that stand"} out ${labelled.length === 1 ? "is" : "are"} whitelisted and ${labelled.length === 1 ? "was" : "were"} not investigated: ` +
@@ -2596,15 +2714,24 @@ export class HuntController {
     }
     for (const registry of this.#labelsUnreadable) notes.push(`${registry} could not be read: this hunt applied no label from it`)
     for (const result of this.#isolation.values()) {
+      const period = `${result.window.earliest.slice(0, 16)} to ${result.window.latest.slice(0, 16)}`
       if (result.status === "broken") {
         notes.push(
-          `whitelist rule "${result.ruleName}" says its members talk only to each other, and in ${result.source} ` +
+          `whitelist rule "${result.ruleName}" says its members talk only to each other, and in ${result.source} from ${period} ` +
             `${result.broken.slice(0, 5).map((member) => `${member.value} (${member.events} event(s))`).join(", ")}${result.broken.length > 5 ? `, and ${result.broken.length - 5} more` : ""} ` +
-            `${result.broken.length === 1 ? "was" : "were"} seen with an address outside the rule: ${result.broken.length === 1 ? "it is" : "they are"} treated as not whitelisted`,
+            `${result.broken.length === 1 ? "was" : "were"} seen with an address outside the rule: ${result.broken.length === 1 ? "it is" : "they are"} treated as not whitelisted` +
+            (result.partial === true ? ". One direction of the check did not complete: the rule's other members are labelled unverified" : ""),
         )
       } else if (result.status === "unverified") {
-        notes.push(`whitelist rule "${result.ruleName}" (isolated) could not be checked in ${result.source}: ${result.reason ?? "unknown"}. Its label is applied unverified`)
+        notes.push(`whitelist rule "${result.ruleName}" (isolated) was not checked in ${result.source}: ${result.reason ?? "unknown"}. Its label is applied unverified`)
       }
+    }
+    for (const [rule, names] of this.#unverifiedNames) {
+      const list = [...names]
+      notes.push(
+        `whitelist rule "${rule}" (isolated) labels ${list.slice(0, 5).join(", ")}${list.length > 5 ? `, and ${list.length - 5} more` : ""} by name: ` +
+          `the isolation check compares addresses and did not read ${list.length === 1 ? "it" : "them"}. The label is applied unverified`,
+      )
     }
     return notes
   }
@@ -2940,21 +3067,23 @@ export class HuntController {
    * Entities that stand out on a dimension the brief claims and that no search
    * of the hunt was aimed at: a lead for the planner, strongest first. Advice,
    * not a rule: it never blocks a conclusion. Whitelisted entities are left out,
-   * since the hunt does not investigate those by itself.
+   * since the hunt does not investigate those by itself, and so is a row the
+   * planner cannot name: only a candidate entity can be searched for.
    */
-  #uninvestigatedOutliers(hypotheses: readonly HuntingHypothesis[]): string[] {
+  #uninvestigatedOutliers(hypotheses: readonly HuntingHypothesis[], isCandidate: (entityId: string) => boolean): string[] {
     const claimed = new Set(hypotheses.flatMap((hypothesis) => hypothesis.behavior.claimedDimensions ?? []))
+    // A search that did not run was aimed at nothing.
     const aimedAt = new Set(
       this.queryLedger
         .all()
-        .filter((record) => record.stage !== "DISCOVERY")
+        .filter((record) => record.stage !== "DISCOVERY" && (record.executionStatus === "ok" || record.executionStatus === "rewritten"))
         .flatMap((record) => [...(record.intent.entities ?? []).map((entity) => `${entity.field}:${entity.value}`), ...(record.intent.terms ?? []).map((term) => `${term.origin}:${term.value}`)]),
     )
     const strongest = new Map<string, number>()
     for (const observation of this.#observations) {
       if (!claimed.has(observation.dimension)) continue
       const id = `${observation.field}:${observation.value}`
-      if (aimedAt.has(id) || this.#labelOf({ id, value: observation.value }) !== undefined) continue
+      if (aimedAt.has(id) || !isCandidate(id) || this.#labelOf({ id, field: observation.field, value: observation.value }) !== undefined) continue
       strongest.set(id, Math.max(strongest.get(id) ?? 0, observation.ratioToMedian))
     }
     if (strongest.size === 0) return []
@@ -3672,6 +3801,8 @@ interface CandidateEntity {
   count: number
   /** §19: the entity's standing in its own field's distribution, when computed. */
   standing?: ObservedEntity["standing"]
+  /** The filter that standing was measured inside; absent when it is among every entity of the field. */
+  within?: string
   /** Its other numbers from a profile aggregate. */
   measures?: Readonly<Record<string, number | string>>
   /** Where a value the hunt started from came from (an approved observable set). */
@@ -3847,11 +3978,17 @@ const MAX_SHOWN_UNMEASURED = 20
  * ranking has measured yet. A long hunt surfaces hundreds; the rest are counted,
  * stay valid ids, and are in the ledger.
  */
-export function shownEntities<T extends { readonly seed?: string; readonly count: number; readonly standing?: { readonly ratioToMedian?: number } }>(all: readonly T[]): T[] {
+export function shownEntities<T extends { readonly seed?: string; readonly count: number; readonly within?: string; readonly standing?: { readonly ratioToMedian?: number } }>(all: readonly T[]): T[] {
   const seeds = all.filter((entity) => entity.seed !== undefined)
+  // Measured among all their peers before measured inside a filter: the second kind is strong only within what was filtered.
   const measured = all
     .filter((entity) => entity.seed === undefined && entity.standing !== undefined)
-    .sort((left, right) => (right.standing?.ratioToMedian ?? -1) - (left.standing?.ratioToMedian ?? -1) || right.count - left.count)
+    .sort(
+      (left, right) =>
+        Number(left.within !== undefined) - Number(right.within !== undefined) ||
+        (right.standing?.ratioToMedian ?? -1) - (left.standing?.ratioToMedian ?? -1) ||
+        right.count - left.count,
+    )
   const unmeasured = all.filter((entity) => entity.seed === undefined && entity.standing === undefined)
   return [...seeds, ...measured.slice(0, MAX_SHOWN_MEASURED), ...unmeasured.slice(0, MAX_SHOWN_UNMEASURED)]
 }

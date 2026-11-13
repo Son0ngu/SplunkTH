@@ -95,7 +95,11 @@ describe("a hunt that meets a member of an isolated rule", () => {
     assert.equal(refused(controller), 1)
     assert.equal(splunk.seen.filter((spl) => /NOT \(?(?:src|dest)_ip=/.test(spl)).length, 2, "the rule was checked once, in both directions")
     assert.equal(result.summary.traced.routine?.find((check) => check.value === LAB)?.ruleId, "5")
-    assert.equal(result.summary.open.some((line) => line.includes("could not be checked") || line.includes("outside the rule")), false)
+    assert.equal(result.summary.open.some((line) => line.includes("was not checked") || line.includes("outside the rule") || line.includes("unverified")), false)
+    // The check's two searches are the hunt's own: on its query ledger as discovery, with what they returned.
+    const checks = controller.queryLedger.all().filter((record) => record.id.startsWith("query-isolation-"))
+    assert.deepEqual(checks.map((record) => [record.stage, record.executionStatus, record.intent.concept]), [["DISCOVERY", "ok", "whitelist isolation"], ["DISCOVERY", "ok", "whitelist isolation"]])
+    assert.match(checks[0]?.generatedSPL ?? "", OUTBOUND)
   })
 
   it("drops the label of a member seen talking outside the rule, investigates it like any entity, and says why", async () => {
@@ -103,7 +107,7 @@ describe("a hunt that meets a member of an isolated rule", () => {
     const result = await outcome
     assert.equal(refused(controller), 0, "the read of its raw events ran")
     assert.equal(result.summary.traced.routine?.find((check) => check.value === LAB), undefined)
-    assert.ok(result.summary.open.some((line) => line === 'whitelist rule "lab range" says its members talk only to each other, and in web/web:access 10.50.0.7 (40 event(s)) was seen with an address outside the rule: it is treated as not whitelisted'), result.summary.open.join(" | "))
+    assert.ok(result.summary.open.some((line) => line === 'whitelist rule "lab range" says its members talk only to each other, and in web/web:access from 2026-08-22T00:00 to 2026-08-29T00:00 10.50.0.7 (40 event(s)) was seen with an address outside the rule: it is treated as not whitelisted'), result.summary.open.join(" | "))
     // The ledger does not label it again from the rules in force now, and says why.
     const view = ledgerView({ ledger: result.ledger!, events: [], labelNow: () => "10.50.0.7 is whitelisted by rule \"lab range\": an isolated test network" })
     const row = view.rows.find((entry) => entry.entityId === `src_ip:${LAB}`)
@@ -112,9 +116,26 @@ describe("a hunt that meets a member of an isolated rule", () => {
   })
 
   it("applies the label unverified, and says so, where the source cannot show a connection", async () => {
-    const { controller, outcome } = hunt([RANKING, EVENTS], webEstate())
+    // One address field only: the member is recognised, and no search can tell whom it talks to.
+    const base = webEstate()
+    const oneAddress: ScriptedEstate = { ...base, fields: base.fields.map((field) => (field.name === "src_ip" ? { ...field, sampleValues: ["10.0.0.5", "203.0.113.7"] } : field)) }
+    const { splunk, controller, outcome } = hunt([RANKING, EVENTS], oneAddress)
     const result = await outcome
     assert.equal(refused(controller), 1)
-    assert.ok(result.summary.open.some((line) => line === 'whitelist rule "lab range" (isolated) could not be checked in web/web:access: this source does not carry exactly two address fields. Its label is applied unverified'), result.summary.open.join(" | "))
+    assert.equal(splunk.seen.some((spl) => /NOT \(?(?:src|dest)_ip=/.test(spl)), false, "no search was made")
+    assert.ok(result.summary.open.some((line) => line === 'whitelist rule "lab range" (isolated) was not checked in web/web:access: this source does not carry exactly two address fields. Its label is applied unverified'), result.summary.open.join(" | "))
+  })
+
+  it("says that a member labelled by name was not read by the check, and that one direction was not read", async () => {
+    // The rule also names a host; the ranking is by a field that holds names.
+    const NAMES: ScriptedReply = { match: /\| stats count by site /, rows: [{ site: "lab-jump01", count: 9_000 }, ...[320, 300, 290, 280, 270].map((count, index) => ({ site: `site-${index}`, count }))] }
+    const bySite: HuntAction[] = [SCRIPT[0]!, { ...SCRIPT[1]!, objective: "rank sites", groupBy: ["site"] } as HuntAction, SCRIPT[3]!]
+    const splunk = new ScriptedSplunkProvider(estate(), [{ match: OUTBOUND, rows: [{ src_ip: "10.50.0.9", count: 3 }] }, { match: INBOUND, error: "down" }, NAMES])
+    const controller = new HuntController({ knowledge: webKnowledge(), splunk, planner: new FakeHuntPlanner(bySite), queryBudget: DEFAULT_HUNT_BUDGET, now: WEB_NOW, whitelist: registry })
+    const open = (await controller.run(WEB_SCAN_THREAT)).summary.open
+    assert.ok(open.some((line) => line === 'whitelist rule "lab range" (isolated) labels lab-jump01 by name: the isolation check compares addresses and did not read it. The label is applied unverified'), open.join(" | "))
+    assert.ok(open.some((line) => line.endsWith("it is treated as not whitelisted. One direction of the check did not complete: the rule's other members are labelled unverified")), open.join(" | "))
+    // The search that failed is on the ledger as failed, not as a reading.
+    assert.deepEqual(controller.queryLedger.all().filter((record) => record.id.startsWith("query-isolation-")).map((record) => record.executionStatus), ["ok", "error"])
   })
 })

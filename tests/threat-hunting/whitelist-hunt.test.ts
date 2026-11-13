@@ -15,7 +15,7 @@ import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.
 import { RecordingPlanner } from "../support/recording-planner.ts"
 import { FakeHuntPlanner } from "../support/scripted-planner.ts"
 import { ScriptedSplunkProvider, type ScriptedReply } from "../support/scripted-splunk-provider.ts"
-import { WEB_NOW, WEB_SCAN_HYPOTHESIS_ID, WEB_SCAN_THREAT, webEstate, webKnowledge } from "../support/web-estate.ts"
+import { WEB_NOW, WEB_SCAN_HYPOTHESIS_ID, WEB_SCAN_THREAT, webEstateWithAddresses as webEstate, webKnowledge } from "../support/web-estate.ts"
 
 const H = WEB_SCAN_HYPOTHESIS_ID
 const WEEK = 7 * 86_400
@@ -69,13 +69,40 @@ describe("a whitelist rule's members", () => {
     assert.equal(parseMember(7).ok, false)
   })
 
+  it("refuse an IPv6 member that reaches the IPv4 addresses written as IPv6", () => {
+    // Each of these would label IPv4 addresses while the approver reads an IPv6 range.
+    for (const member of ["::/32", "::ffff:0:0/96", "::ffff:10.0.0.0/104", "::ffff:10.9.0.4"]) {
+      const parsed = parseMember(member)
+      assert.equal(parsed.ok, false, member)
+      assert.match(parsed.ok ? "" : parsed.reason, /covers IPv4 addresses written as IPv6/)
+    }
+    assert.deepEqual(parseMember("2001:db8:50::/48"), { ok: true, member: "2001:db8:50::/48" })
+    assert.deepEqual(parseMember("fe80::1"), { ok: true, member: "fe80::1" })
+  })
+
+  const ADDRESSES = { holdsAddresses: true }
+  const TEXT = { holdsAddresses: false }
+
   it("match an address inside a range and an exact value whatever its case", () => {
     const matcher = new WhitelistMatcher([rule()])
-    assert.equal(matcher.match("10.9.0.4")?.name, "access gateways")
-    assert.equal(matcher.match("10.9.0.16"), undefined)
-    assert.equal(matcher.match("SVC-Backup")?.id, "3")
-    assert.equal(matcher.match("svc-backup-2"), undefined)
-    assert.equal(new WhitelistMatcher([]).match("10.9.0.4"), undefined)
+    assert.equal(matcher.match("10.9.0.4", ADDRESSES)?.name, "access gateways")
+    assert.equal(matcher.match("10.9.0.16", ADDRESSES), undefined)
+    assert.equal(matcher.match("SVC-Backup", TEXT)?.id, "3")
+    assert.equal(matcher.match("svc-backup-2", TEXT), undefined)
+    assert.equal(new WhitelistMatcher([]).match("10.9.0.4", ADDRESSES), undefined)
+  })
+
+  it("match an address only in a field that holds addresses, and only within its own family", () => {
+    const matcher = new WhitelistMatcher([rule({ members: ["10.9.0.0/28", "2001:db8:50::/48"] })])
+    // The same text in a field a client writes freely is not that address.
+    assert.equal(matcher.match("10.9.0.4", TEXT), undefined)
+    assert.equal(matcher.match("2001:db8:50::9", ADDRESSES)?.id, "3")
+    assert.equal(matcher.match("2001:db8:51::9", ADDRESSES), undefined)
+    // An IPv4 range does not label the IPv6 spelling of an address, nor an IPv6 range an IPv4 address.
+    assert.equal(matcher.match("::ffff:10.9.0.4", ADDRESSES), undefined)
+    assert.equal(new WhitelistMatcher([rule({ members: ["::/32"] })]).match("10.9.0.4", ADDRESSES), undefined)
+    // A stored member the address list refuses labels nothing and stops nothing.
+    assert.equal(new WhitelistMatcher([rule({ members: ["10.9.0.0/99", "10.9.0.4"] })]).match("10.9.0.4", ADDRESSES)?.id, "3")
   })
 })
 
@@ -138,6 +165,36 @@ describe("a hunt under a whitelist rule", () => {
     })
     await seeded.run(WEB_SCAN_THREAT)
     assert.deepEqual(refusals(seeded), [])
+  })
+})
+
+describe("a hunt under a rule whose address appears in a field that holds no addresses", () => {
+  // A client writes its own user agent: one that spells a whitelisted address is not that address.
+  const AGENTS: ScriptedReply = {
+    match: /\| stats count by user_agent /,
+    rows: [{ user_agent: GATEWAY, count: 9_000 }, ...[320, 300, 290, 280, 270].map((count, index) => ({ user_agent: `agent-${index}`, count }))],
+  }
+  const BY_AGENT: HuntAction = { ...RANK, objective: "rank user agents", groupBy: ["user_agent"] } as HuntAction
+  const narrowed: HuntAction = { ...RANK, objective: "what that agent asks for", groupBy: ["request"], candidateEntityIds: [`user_agent:${GATEWAY}`] } as HuntAction
+
+  it("gives no label there, and investigates the entity like any other", async () => {
+    const splunk = new ScriptedSplunkProvider(webEstate(), [AGENTS])
+    const planner = new RecordingPlanner(new FakeHuntPlanner([VERIFY, BY_AGENT, narrowed, DONE]))
+    const controller = new HuntController({ knowledge: webKnowledge(), splunk, planner, queryBudget: DEFAULT_HUNT_BUDGET, now: WEB_NOW, whitelist: registry([rule()]) })
+    const result = await controller.run(WEB_SCAN_THREAT)
+    const agent = planner.states.at(-1)!.evidence.candidateEntities.find((entity) => entity.id === `user_agent:${GATEWAY}`)
+    assert.notEqual(agent, undefined)
+    assert.equal(agent?.knownBenign, undefined)
+    assert.deepEqual(refusals(controller), [])
+    assert.ok(splunk.seen.some((spl) => spl.includes(`user_agent="${GATEWAY}"`)), "the search narrowed to the user agent ran")
+    assert.equal(result.ledger?.entries.find((entry) => entry.entityId === `user_agent:${GATEWAY}`)?.label, undefined)
+    // The ledger says which of its fields hold addresses, for a rule written after the hunt.
+    assert.deepEqual(result.ledger?.addressFields, undefined)
+  })
+
+  it("records the address fields of its ledger, where a rule written later may label", async () => {
+    const result = await hunt([VERIFY, RANK, DONE], registry([rule()])).outcome
+    assert.deepEqual(result.ledger?.addressFields, ["src_ip"])
   })
 })
 

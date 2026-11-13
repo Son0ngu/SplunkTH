@@ -43,6 +43,7 @@ describe("local console authentication", () => {
           const users = new ConsoleUserStore(store, { now: NOW })
           await users.upsertUser({ username: "admin", displayName: "SOC Administrator", password: "Test-password-987!", roles: ["soc-manager", "admin"] })
           await users.upsertUser({ username: "viewer", displayName: "Read only", password: "Viewer-password-987!", roles: ["viewer"] })
+          await users.upsertUser({ username: "intel", displayName: "Intel analyst", password: "Intel-password-987!", roles: ["intel-analyst"] })
         } finally {
           await store.close()
         }
@@ -110,6 +111,27 @@ describe("local console authentication", () => {
           })
           assert.equal(forbidden.status, 403)
           assert.equal(((await forbidden.json()) as ErrorBody).capability, "hunt.start")
+
+          // Starting searches is not reading the estate's values: an ordered investigation returns them, so it needs both.
+          const intelLogin = await request("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: "intel", password: "Intel-password-987!" }),
+          })
+          const intelBody = (await intelLogin.json()) as SessionBody
+          assert.ok(intelBody.data.capabilities.includes("hunt.start") && !intelBody.data.capabilities.includes("data.unmask"))
+          const intelCookie = intelLogin.headers.get("set-cookie")?.split(";", 1)[0]
+          const investigate = (cookieOf: string, csrf: string): Promise<Response> =>
+            request("/api/hunts/no-such-run/investigate", {
+              method: "POST",
+              headers: { Cookie: cookieOf, "Content-Type": "application/json", "X-SplunkTH-CSRF": csrf },
+              body: JSON.stringify({ entityId: "src_ip:10.0.0.5" }),
+            })
+          const masked = await investigate(intelCookie!, intelBody.data.csrfToken)
+          assert.equal(masked.status, 403)
+          assert.equal(((await masked.json()) as ErrorBody).capability, "data.unmask")
+          // With both capabilities the request reaches the handler, which then says the run is unknown.
+          assert.equal((await investigate(cookie!, loginBody.data.csrfToken)).status, 404)
 
           const logout = await request("/api/auth/logout", {
             method: "POST",

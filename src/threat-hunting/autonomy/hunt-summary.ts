@@ -31,6 +31,8 @@ export interface HuntSearchSummary {
   source: string
   /** What it asked, in words: `count by c_ip within uri_path="/x"`. */
   question: string
+  /** The same with every value left out: `count by c_ip, narrowed to a value of uri_path`. Absent on a summary rebuilt from an older run's trace. */
+  shape?: string
   window: { earliest: string; latest: string }
   status: string
   /** Events the search matched, when it completed. */
@@ -44,6 +46,8 @@ export interface HuntMeasurement {
   searchId: string
   source: string
   question: string
+  /** The question with every value left out; absent on a summary written before shapes were kept. */
+  shape?: string
   window: { earliest: string; latest: string }
   /** The entity's own number in that search: its count, its distinct count, or the raw events read. */
   value: number
@@ -175,9 +179,25 @@ export function searchIds(records: readonly QueryRecord[]): ReadonlyMap<string, 
 
 /** What a search asked, in words built from its intent. */
 export function searchQuestion(record: QueryRecord): string {
+  const within = populationFilter(record.intent)
+  return asked(record, within === "" ? "" : ` within ${within}`)
+}
+
+/**
+ * What a search asked with every value left out: the measure, the grouping and
+ * the fields it was narrowed on. A lesson is made of these, so it says how a
+ * finding was reached and never which entity it was.
+ */
+export function searchShape(record: QueryRecord): string {
   const intent = record.intent
-  const within = populationFilter(intent)
-  const scope = within === "" ? "" : ` within ${within}`
+  const fields = (items: readonly string[]): string => [...new Set(items)].join(", ")
+  const narrowed = fields([...(intent.entities ?? []).map((entity) => entity.field), ...(intent.terms ?? []).map((term) => term.origin)])
+  const without = fields((intent.exclude ?? []).map((entity) => entity.field))
+  return asked(record, `${narrowed === "" ? "" : `, narrowed to a value of ${narrowed}`}${without === "" ? "" : `, leaving out a leading ${without}`}`)
+}
+
+function asked(record: QueryRecord, scope: string): string {
+  const intent = record.intent
   if (record.stage !== "AGGREGATION") return `raw events${scope}`
   const by = intent.groupBy.length === 0 ? "" : ` by ${intent.groupBy.join(", ")}`
   const shape = intent.aggregate
@@ -199,6 +219,7 @@ export function searchSummary(record: QueryRecord, id: string): HuntSearchSummar
     kind: record.stage === "AGGREGATION" ? "aggregate" : "evidence",
     source: `${record.intent.indexes[0] ?? ""}/${record.intent.sourcetypes?.[0] ?? ""}`,
     question: searchQuestion(record),
+    shape: searchShape(record),
     window: { earliest: record.window.earliest, latest: record.window.latest },
     status: record.executionStatus,
     ...(record.resultSummary === undefined
@@ -245,6 +266,7 @@ export function measurementsOf(
       searchId: id,
       source: summary.source,
       question: summary.question,
+      ...(summary.shape === undefined ? {} : { shape: summary.shape }),
       window: summary.window,
       value: row?.count ?? (record.stage === "AGGREGATION" ? events : (record.resultSummary?.returnedRows ?? events)),
       ...(row?.standing?.ratioToMedian === undefined ? {} : { ratioToMedian: row.standing.ratioToMedian }),

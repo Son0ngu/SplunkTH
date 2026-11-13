@@ -9,6 +9,7 @@ import { describe, it, test } from "node:test"
 import { lessonLine, lessonSignature, lessonSteps, MAX_LESSON_STEPS, type HuntLesson } from "../src/threat-hunting/analysis/hunt-lessons.ts"
 import type { HuntAction } from "../src/threat-hunting/autonomy/actions.ts"
 import { HuntController } from "../src/threat-hunting/autonomy/hunt-controller.ts"
+import { searchQuestion, searchShape } from "../src/threat-hunting/autonomy/hunt-summary.ts"
 import { renderState } from "../src/threat-hunting/autonomy/model/prompt.ts"
 import { DEFAULT_HUNT_BUDGET } from "../src/threat-hunting/hunt-orchestrator.ts"
 import { PostgresHuntMemory } from "../src/threat-hunting/runtime/hunt-memory-store.ts"
@@ -20,7 +21,9 @@ import { WEB_NOW, WEB_SCAN_HYPOTHESIS_ID, WEB_SCAN_THREAT, webEstate, webKnowled
 
 const item = (value: string) => ({ value, quote: value, origin: "table" as const })
 const READING = { concepts: [item("http request")], dimensions: [item("volume"), item("breadth")], scope: item("external") }
-const measurement = (searchId: string, question: string) => ({ searchId, source: "web/web:access", question, window: { earliest: "a", latest: "b" }, value: 1 })
+// A measurement as a finding cites it: the question names the value it was narrowed to, the shape does not.
+const measurement = (searchId: string, shape: string) => ({ searchId, source: "web/web:access", question: `${shape} within src_ip="203.0.113.7"`, shape, window: { earliest: "a", latest: "b" }, value: 1 })
+const supported = (measurements: readonly ReturnType<typeof measurement>[]) => ({ conclusion: "supported" as const, measurements })
 const LESSON: HuntLesson = {
   runId: "run-a",
   title: "Scanning of a public web application",
@@ -34,15 +37,34 @@ describe("a lesson", () => {
   it("is keyed by how the brief was read, whatever the order", () => {
     assert.equal(lessonSignature(READING as never), "http request|breadth,volume|external")
     assert.equal(lessonSignature({ ...READING, dimensions: [item("breadth"), item("volume"), item("volume")] } as never), lessonSignature(READING as never))
-    assert.equal(lessonSignature({ concepts: [], dimensions: [] }), "||")
+    // A brief read to nothing has no kind: unrelated hunts would otherwise share its lessons.
+    assert.equal(lessonSignature({ concepts: [], dimensions: [] }), undefined)
+    assert.equal(lessonSignature({ concepts: [], dimensions: [item("volume")] } as never), "|volume|")
   })
 
   it("keeps the measurements a finding cites, once each, and none of the entity's values", () => {
-    const steps = lessonSteps({ measurements: [measurement("s1", "count by src_ip"), measurement("s3", "count by src_ip"), measurement("s2", "distinct uri_path by src_ip")] })
+    const steps = lessonSteps(supported([measurement("s1", "count by src_ip"), measurement("s3", "count by src_ip"), measurement("s2", "distinct uri_path by src_ip")]))
     assert.deepEqual(steps, LESSON.steps)
-    assert.equal(lessonSteps({ measurements: [] }), undefined)
-    assert.equal(lessonSteps({ measurements: Array.from({ length: 12 }, (_, index) => measurement(`s${index}`, `question ${index}`)) })?.length, MAX_LESSON_STEPS)
-    assert.equal(lessonLine(LESSON), 'an analyst confirmed a finding on a src_ip in "Scanning of a public web application" after: count by src_ip (web/web:access); distinct uri_path by src_ip (web/web:access)')
+    assert.ok(!JSON.stringify(steps).includes("203.0.113.7"), "the value a search was narrowed to is not part of a lesson")
+    assert.equal(lessonSteps(supported([])), undefined)
+    assert.equal(lessonSteps(supported(Array.from({ length: 12 }, (_, index) => measurement(`s${index}`, `question ${index}`))))?.length, MAX_LESSON_STEPS)
+    // A measurement kept before shapes were recorded holds only the question with its values: it teaches nothing.
+    assert.equal(lessonSteps({ conclusion: "supported", measurements: [{ searchId: "s1", source: "web/web:access", question: 'count by uri_path within src_ip="203.0.113.7"', window: { earliest: "a", latest: "b" }, value: 1 }] }), undefined)
+    // Only a finding proposed as supported teaches how one is reached.
+    assert.equal(lessonSteps({ conclusion: "refuted", measurements: [measurement("s1", "count by src_ip")] }), undefined)
+    // The planner reads the steps; the hunt's title is a person's free text and is not shown to it.
+    assert.equal(lessonLine(LESSON), "an analyst confirmed a finding on a src_ip after: count by src_ip (web/web:access); distinct uri_path by src_ip (web/web:access)")
+  })
+
+  it("reads a search's shape from its intent, with the fields it was narrowed on and none of their values", () => {
+    const record = (intent: Record<string, unknown>, stage = "AGGREGATION") => ({ stage, intent: { groupBy: [], ...intent } }) as never
+    assert.equal(searchShape(record({ groupBy: ["src_ip"] })), "count by src_ip")
+    assert.equal(
+      searchShape(record({ groupBy: ["uri_path"], aggregate: { kind: "distinct", field: "form_data" }, entities: [{ field: "src_ip", value: "203.0.113.7" }, { field: "src_ip", value: "203.0.113.8" }], exclude: [{ field: "uri_path", value: "/search?q=secret" }] })),
+      "distinct form_data by uri_path, narrowed to a value of src_ip, leaving out a leading uri_path",
+    )
+    assert.equal(searchShape(record({ terms: [{ origin: "query", value: "evil.example" }] }, "EVIDENCE")), "raw events, narrowed to a value of query")
+    assert.equal(searchQuestion(record({ groupBy: ["uri_path"], entities: [{ field: "src_ip", value: "203.0.113.7" }] })), 'count by uri_path within src_ip="203.0.113.7"')
   })
 })
 
@@ -50,7 +72,7 @@ describe("lessons in PostgreSQL", { skip: NEEDS_DATABASE }, () => {
   test("gives a hunt the two newest lessons of its kind of brief, never its own", async () => {
     await withTestStore(async (store) => {
       const memory = new PostgresHuntMemory(async () => store)
-      const signature = lessonSignature(READING as never)
+      const signature = lessonSignature(READING as never) ?? ""
       await memory.recordLesson({ signature, ...LESSON })
       await memory.recordLesson({ signature, ...LESSON, runId: "run-b", at: "2026-11-15T08:00:00.000Z" })
       await memory.recordLesson({ signature, ...LESSON, runId: "run-c", at: "2026-11-16T08:00:00.000Z" })

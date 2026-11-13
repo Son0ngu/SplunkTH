@@ -13,6 +13,7 @@ import type { HuntLedger } from "../../src/threat-hunting/autonomy/hunt-ledger.t
 import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
 import { ledgerView } from "../../src/threat-hunting/runtime/ledger-view.ts"
 import type { HuntEvent } from "../../src/threat-hunting/runtime/types.ts"
+import { RecordingPlanner } from "../support/recording-planner.ts"
 import { FakeHuntPlanner } from "../support/scripted-planner.ts"
 import { ScriptedSplunkProvider, type ScriptedReply } from "../support/scripted-splunk-provider.ts"
 import { WEB_NOW, WEB_SCAN_HYPOTHESIS_ID, WEB_SCAN_THREAT, webEstate, webKnowledge } from "../support/web-estate.ts"
@@ -68,15 +69,62 @@ describe("the investigation ledger a hunt leaves", () => {
   })
 })
 
+describe("a measurement made inside a filter", () => {
+  // The loudest source's own paths: one far above the others. Among every path of the estate it is ordinary.
+  const INSIDE: ScriptedReply = { match: /src_ip="203\.0\.113\.7".*\| stats count by uri_path /, rows: [{ uri_path: "/admin", count: 5_000 }, ...[22, 21, 20, 19, 18, 17].map((count, index) => ({ uri_path: `/p${index}`, count }))] }
+  const EVERY_PATH: ScriptedReply = { match: /\| stats count by uri_path /, rows: [{ uri_path: "/admin", count: 5_100 }, ...[2_600, 2_400, 2_200, 2_000, 1_800, 1_600].map((count, index) => ({ uri_path: `/busy${index}`, count }))] }
+  const narrowed: HuntAction = { ...SCRIPT[1]!, objective: "what the loudest asks for", groupBy: ["request"], candidateEntityIds: [`src_ip:${LOUD}`] } as HuntAction
+  const everyPath: HuntAction = { ...SCRIPT[1]!, objective: "rank paths", groupBy: ["request"] } as HuntAction
+  const run = async (script: readonly HuntAction[]) => {
+    const planner = new RecordingPlanner(new FakeHuntPlanner(script))
+    const controller = new HuntController({ knowledge: webKnowledge(), splunk: new ScriptedSplunkProvider(webEstate(), [INSIDE, EVERY_PATH, RANKING]), planner, queryBudget: DEFAULT_HUNT_BUDGET, now: WEB_NOW })
+    const outcome = await controller.run(WEB_SCAN_THREAT)
+    return { ledger: outcome.ledger!, shown: planner.states.at(-1)!.evidence.candidateEntities }
+  }
+
+  it("is kept with its filter, and ranks behind what was measured among every peer", async () => {
+    const { ledger, shown } = await run([SCRIPT[0]!, SCRIPT[1]!, narrowed, SCRIPT[3]!])
+    const admin = ledger.entries.find((entry) => entry.entityId === "uri_path:/admin")
+    // 5,000 against the median of the seven paths of that one source: 20.
+    assert.equal(admin?.ratioToMedian, 250)
+    assert.equal(admin?.within, `src_ip="${LOUD}"`)
+    assert.equal(ledger.entries.find((entry) => entry.entityId === `src_ip:${LOUD}`)?.within, undefined)
+    // Its ratio is the largest of the ledger, and it still comes after every source measured among all sources.
+    const position = ledger.entries.findIndex((entry) => entry.entityId === "uri_path:/admin")
+    assert.equal(position, ledger.entries.filter((entry) => entry.within === undefined).length)
+    // The planner reads the same: the filter beside the standing, and the order.
+    const candidate = shown.find((entity) => entity.id === "uri_path:/admin")
+    assert.equal(candidate?.within, `src_ip="${LOUD}"`)
+    assert.ok(shown.findIndex((entity) => entity.id === "uri_path:/admin") > shown.findIndex((entity) => entity.id === "src_ip:198.51.100.11"))
+  })
+
+  it("gives way to a ranking over everything, whatever the two ratios", async () => {
+    const { ledger, shown } = await run([SCRIPT[0]!, SCRIPT[1]!, narrowed, everyPath, SCRIPT[3]!])
+    const admin = ledger.entries.find((entry) => entry.entityId === "uri_path:/admin")
+    // 5,100 against the median of the seven busiest paths of the estate: 2,200.
+    assert.equal(admin?.ratioToMedian, 2.32)
+    assert.equal(admin?.within, undefined)
+    assert.equal(admin?.searchId, "s3")
+    const candidate = shown.find((entity) => entity.id === "uri_path:/admin")
+    assert.equal(candidate?.within, undefined)
+    assert.equal(candidate?.standing?.ratioToMedian, 2.32)
+  })
+})
+
 describe("the ledger as the console reads it", () => {
-  const event = (entityId: string): HuntEvent => ({
+  /** An ordered investigation: one search that answered, unless every search of it failed. */
+  const event = (entityId: string, status: "ok" | "failed" = "ok"): HuntEvent => ({
     version: 1,
     runId: "r",
     sequence: 9,
     eventId: "e9",
     type: "entity.investigated",
     at: "2026-08-29T01:00:00.000Z",
-    payload: { kind: "investigation", operatorId: "analyst-1", investigation: { entityId, field: "src_ip", value: entityId.slice(7), source: "web/web:access", window: { earliest: "a", latest: "b" }, presence: [], searches: [] } },
+    payload: {
+      kind: "investigation",
+      operatorId: "analyst-1",
+      investigation: { entityId, field: "src_ip", value: entityId.slice(7), source: "web/web:access", window: { earliest: "a", latest: "b" }, presence: [], searches: [{ step: "describe", spl: "search index=web", status }] },
+    },
   })
 
   it("puts each entity in one group and names who to investigate next", async () => {
@@ -102,6 +150,29 @@ describe("the ledger as the console reads it", () => {
     assert.deepEqual(view.next, ["src_ip:198.51.100.3", "src_ip:198.51.100.4", "src_ip:198.51.100.5"])
     const investigated = ledgerView({ ledger, events: [event("src_ip:198.51.100.2")], labelNow: () => undefined, group: "investigated" })
     assert.deepEqual(investigated.rows.find((row) => row.entityId === "src_ip:198.51.100.2")?.investigations.map((entry) => [entry.by, entry.at]), [["analyst-1", "2026-08-29T01:00:00.000Z"]])
+  })
+
+  it("leaves an entity where it was when an ordered investigation read nothing, and still lists the attempt", async () => {
+    const ledger = await ledgerOf()
+    const view = ledgerView({ ledger, events: [event("src_ip:198.51.100.2", "failed")], labelNow: () => undefined, pageSize: 200 })
+    const row = view.rows.find((entry) => entry.entityId === "src_ip:198.51.100.2")
+    assert.equal(row?.group, "outlier")
+    assert.equal(row?.investigations.length, 1)
+    assert.equal(view.counts.investigated, 1)
+    assert.ok(view.next.includes("src_ip:198.51.100.2"))
+  })
+
+  it("reads the labels in force now, and the hunt's own label only when those cannot be read", async () => {
+    const base = await ledgerOf()
+    const labelled = { ...base, entries: base.entries.map((entry) => (entry.entityId === "src_ip:198.51.100.1" ? { ...entry, label: "198.51.100.1 is whitelisted by rule \"partners\": a partner's gateway" } : entry)) }
+    // The rule was revoked since: the entity is open again, and is the first to investigate next.
+    const revoked = ledgerView({ ledger: labelled, events: [], labelNow: () => undefined, pageSize: 200 })
+    assert.equal(revoked.rows.find((row) => row.entityId === "src_ip:198.51.100.1")?.group, "outlier")
+    assert.equal(revoked.next[0], "src_ip:198.51.100.1")
+    // The rules could not be read: what the hunt applied stands.
+    const unread = ledgerView({ ledger: labelled, events: [], labelNow: undefined, pageSize: 200 })
+    assert.equal(unread.rows.find((row) => row.entityId === "src_ip:198.51.100.1")?.group, "whitelisted")
+    assert.equal(unread.next.includes("src_ip:198.51.100.1"), false)
   })
 
   it("pages the rows", async () => {

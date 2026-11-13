@@ -122,7 +122,10 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
 - "evidence.candidateEntities" lists the values the hunt started from, then the
   measured entities with the highest "ratioToMedian" first, then values no
   ranking has measured yet; "evidence.omittedEntities" counts the ones not
-  shown. Each measured entry carries
+  shown. An entry with "within" was measured inside that filter: its standing
+  compares it with the other values of that filter only, and those entries
+  come after the ones measured among every peer of their field. Each measured
+  entry carries
   "standing": "ratioToMedian" (how many times the median of that field's
   distribution), "shareOfTotal" and "isLargest". RANK BY "ratioToMedian", NOT by
   the order of the list and NOT by "count" alone: "count" is only meaningful

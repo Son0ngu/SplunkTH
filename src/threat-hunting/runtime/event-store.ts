@@ -103,7 +103,8 @@ export class HuntEventStore {
   }
 }
 
-function redactJson(value: JsonValue): JsonValue {
+/** Every string of a JSON value with the secret shapes taken out: what a run keeps on disk. */
+export function redactJson(value: JsonValue): JsonValue {
   if (typeof value === "string") return redactSecrets(value)
   if (Array.isArray(value)) return value.map(redactJson)
   if (value !== null && typeof value === "object") {

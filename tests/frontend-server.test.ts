@@ -1128,6 +1128,24 @@ describe("frontend server — hunt summary and the proposed finding", () => {
     })
   })
 
+  test("an entity whose value held a secret is listed and cannot be searched for again", async () => {
+    await withServer(async (server, stateRoot) => {
+      const { artifact } = await startHunt(server.url, body)
+      const runId = String(artifact.runId)
+      const runs = new HuntRunStore(stateRoot)
+      const ledger = runs.ledger(runId)!
+      const measured = ledger.entries.find((entry) => entry.source !== undefined)!
+      // As a hunt would have ranked it: the store keeps the row without the secret.
+      runs.writeLedger(runId, { ...ledger, entries: [{ ...measured, entityId: "uri_path:/reset?password=Hunter2!x", field: "uri_path", value: "/reset?password=Hunter2!x" }, ...ledger.entries] })
+      const page = (await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/ledger?pageSize=200`)).json.data as Record<string, any>
+      const row = (page.rows as Record<string, any>[]).find((entry) => entry.field === "uri_path" && String(entry.value).startsWith("/reset"))
+      assert.equal(row?.value, "/reset?password=[redacted]")
+      const refused = await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/investigate`, { method: "POST", body: { entityId: row?.entityId, operatorId: "analyst-1" } })
+      assert.equal(refused.status, 409, refused.text)
+      assert.match(String(refused.json.error), /held a secret, which the ledger does not keep/)
+    })
+  })
+
   test("records an answer per finding when the hunt proposed several", async () => {
     await withServer(async (server, stateRoot) => {
       const { artifact } = await startHunt(server.url, body)
