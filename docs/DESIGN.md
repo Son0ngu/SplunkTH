@@ -407,9 +407,9 @@ themes share the same token names.
 
 | Principle | Implementation |
 |---|---|
-| Aurora | One blurred light layer behind the page; motion stops under `prefers-reduced-motion` |
+| Aurora | Two fixed sheets of eased gradients behind the page hold four glows that drift slowly against each other; motion stops under `prefers-reduced-motion` |
 | Glass tiles | Translucent surfaces with backdrop blur and a hairline border |
-| Bento | 12-column grid: four metric cards, then an 8 + 4 split, then full-width tables |
+| Bento | 12-column grid. Overview: a hero tile beside a 2×2 block of metrics, then 8 + 4, then full-width tables. A run: its state, each block of its summary and its trace are tiles of the page |
 | Few words | A page title, the controls, the data; no explanatory paragraphs where the data speaks |
 | Tokens | Colour, spacing, radius, type and motion live in `frontend/styles/tokens.css` |
 | Contrast | Text, controls and status colours meet WCAG AA in all three themes (measured) |
@@ -427,7 +427,7 @@ themes share the same token names.
 │ Program  │  ┌───────────────────────────────┐ ┌──────────────┐  │
 │ Data     │  │ primary content (8)           │ │ side (4)     │  │
 │ Baseline │  └───────────────────────────────┘ └──────────────┘  │
-│ Benign   │  ┌────────────────────────────────────────────────┐  │
+│ Whitelist│  ┌────────────────────────────────────────────────┐  │
 │ Status   │  │ table: a row opens its summary in place (12)   │  │
 │ Access   │  └────────────────────────────────────────────────┘  │
 │ [account]│                                                      │
