@@ -9,7 +9,7 @@
 
 import { test, describe } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -24,6 +24,7 @@ import { FakeSplunkProvider } from "./support/fake-splunk-provider.ts"
 import { NEEDS_DATABASE, withTestSchema } from "./support/test-database.ts"
 import { unzip } from "./support/unzip.ts"
 import { appendSummary, summaryWithFinding } from "./support/hunt-summary-fixture.ts"
+import { HuntRunStore } from "../src/threat-hunting/runtime/run-store.ts"
 import type { ThreatInput } from "../src/threat-hunting/types/threat.ts"
 
 const TOKEN = "test-token-0123456789abcdef"
@@ -944,6 +945,80 @@ describe("frontend server — hunt export", () => {
   })
 })
 
+describe("frontend server — hunt list paging, stop and delete", () => {
+  const seed = (stateRoot: string, count: number) => {
+    const runs = new HuntRunStore(stateRoot)
+    for (let index = 0; index < count; index += 1) {
+      runs.create({
+        runId: `seed-${String(index).padStart(2, "0")}`,
+        threat: { ...THREAT, id: `seed-${index}` },
+        startedBy: "test",
+        planner: "deepseek",
+        startedAt: new Date(Date.UTC(2026, 10, 1, 0, index)).toISOString(),
+        state: "completed",
+        status: "inconclusive",
+      })
+    }
+  }
+
+  test("pages the hunt list twenty at a time, newest first, and leaves the unpaged list as it was", async () => {
+    await withServer(async (server, stateRoot) => {
+      seed(stateRoot, 25)
+      const first = await call(server.url, "/api/hunts?page=1&pageSize=20")
+      assert.equal((first.json.data as unknown[]).length, 20)
+      assert.deepEqual(first.json.page, { number: 1, size: 20, total: 25, pages: 2 })
+      assert.equal((first.json.data as Record<string, string>[])[0]?.runId, "seed-24")
+      const second = await call(server.url, "/api/hunts?page=2&pageSize=20")
+      assert.deepEqual((second.json.data as Record<string, string>[]).map((run) => run.runId), ["seed-04", "seed-03", "seed-02", "seed-01", "seed-00"])
+      // A page past the end is the last page.
+      assert.equal(((await call(server.url, "/api/hunts?page=9&pageSize=20")).json.page as { number: number }).number, 2)
+      const unpaged = await call(server.url, "/api/hunts")
+      assert.equal(unpaged.json.page, undefined)
+      assert.equal((unpaged.json.data as unknown[]).length, 25)
+    })
+  })
+
+  test("deletes ended hunts and their records, answers each run for itself, and refuses one still running", async () => {
+    await withServer(async (server, stateRoot) => {
+      seed(stateRoot, 2)
+      const waiting = await call(server.url, "/api/hunts", { method: "POST", body: { threat: THREAT, noExclusionsJustification: HUMAN_REASON, approvalMode: "manual" } })
+      const waitingId = String((waiting.json.data as Record<string, unknown>).runId)
+      const deleted = await call(server.url, "/api/hunts/delete", { method: "POST", body: { runIds: ["seed-00", "no-such-run", waitingId] } })
+      assert.equal(deleted.status, 200)
+      assert.equal(deleted.json.ok, false)
+      const results = deleted.json.data as { runId: string; ok: boolean; error?: string }[]
+      assert.deepEqual(results.map((result) => [result.runId, result.ok]), [["seed-00", true], ["no-such-run", false], [waitingId, false]])
+      assert.match(results[2]?.error ?? "", /stop it before deleting it/)
+      assert.equal(existsSync(join(stateRoot, "runs", "seed-00")), false)
+      assert.equal((await call(server.url, "/api/hunts/seed-00")).status, 404)
+
+      const stopped = await call(server.url, "/api/hunts/stop", { method: "POST", body: { runIds: [waitingId, "seed-01"] } })
+      const stopResults = stopped.json.data as { runId: string; ok: boolean; error?: string }[]
+      assert.deepEqual(stopResults.map((result) => [result.runId, result.ok]), [[waitingId, true], ["seed-01", false]])
+      assert.match(stopResults[1]?.error ?? "", /terminal state/)
+      assert.equal(((await call(server.url, `/api/hunts/${encodeURIComponent(waitingId)}`)).json.data as Record<string, string>).state, "cancelled")
+      assert.equal((await call(server.url, "/api/hunts/delete", { method: "POST", body: { runIds: [waitingId] } })).json.ok, true)
+      assert.equal((await call(server.url, "/api/hunts/stop", { method: "POST", body: { runIds: [] } })).status, 400)
+    })
+  })
+})
+
+describe("frontend server — planner provider", () => {
+  test("a hunt with no providerId uses the configured OpenAI-compatible server when MODEL_* is set", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, { threat: THREAT, noExclusionsJustification: HUMAN_REASON })
+      assert.equal(artifact.planner, "openai-compatible")
+    }, planner(), { MODEL_BASE_URL: "http://127.0.0.1:9/v1", MODEL_API_KEY: "test-key" })
+  })
+
+  test("and DeepSeek when only DEEPSEEK_* is set", async () => {
+    await withServer(async (server) => {
+      const { artifact } = await startHunt(server.url, { threat: THREAT, noExclusionsJustification: HUMAN_REASON })
+      assert.equal(artifact.planner, "deepseek")
+    }, planner(), { DEEPSEEK_API_KEY: "test-key" })
+  })
+})
+
 describe("frontend server — hunt summary and the proposed finding", () => {
   const body = { threat: THREAT, providerId: "deepseek", noExclusionsJustification: HUMAN_REASON }
   const AT = NOW().toISOString()
@@ -1171,6 +1246,10 @@ describe("frontend client contract", () => {
     assert.match(source, /run\.summary === undefined \? null : huntSummary\(run/)
     assert.match(source, /\/api\/hunts\/\$\{encodeURIComponent\(run\.runId\)\}\/finding/)
     assert.match(source, /\/api\/hunts\/\$\{encodeURIComponent\(run\.runId\)\}\/routine/)
+    // The server picks the planner from the deployment's configuration; the page never forces one.
+    assert.doesNotMatch(source, /providerId:/)
+    assert.match(source, /\/api\/hunts\/\$\{action\}/)
+    assert.match(source, /\/api\/hunts\?page=\$\{historyPage\}&pageSize=\$\{HISTORY_PAGE_SIZE\}/)
     assert.match(source, /It does not change the hunt's verdict/)
     assert.match(source, /The planner's words/)
   })

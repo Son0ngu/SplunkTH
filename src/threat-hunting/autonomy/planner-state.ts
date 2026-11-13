@@ -223,6 +223,11 @@ export interface PlannerCandidateEntity {
    * benign. A label, not a verdict: it may still be the answer.
    */
   knownBenign?: string
+  /**
+   * What earlier hunts know about this entity: analyst answers to findings on
+   * it, and other hunts that met it. Context, not a verdict.
+   */
+  history?: string
   standing?: {
     ratioToMedian?: number
     shareOfTotal: number

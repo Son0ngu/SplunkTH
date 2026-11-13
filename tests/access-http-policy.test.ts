@@ -15,6 +15,8 @@ describe("frontend HTTP policy", () => {
     assert.equal(policyFor("GET", "/api/hunts/run-1/events")?.capability, "data.unmask")
     assert.equal(policyFor("POST", "/api/hunts/run-1/finding")?.capability, "detection.review")
     assert.equal(policyFor("POST", "/api/hunts/run-1/routine")?.capability, "hunt.start")
+    assert.equal(policyFor("POST", "/api/hunts/stop")?.capability, "hunt.start")
+    assert.equal(policyFor("POST", "/api/hunts/delete")?.capability, "soc.manage")
     assert.equal(policyFor("POST", "/api/approvals/a-1/decision")?.capability, "evidence.approve")
   })
 })

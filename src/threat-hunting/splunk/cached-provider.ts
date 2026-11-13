@@ -68,13 +68,24 @@ export class ProviderCache {
   }
 }
 
+/**
+ * Field profiles kept between processes (the telemetry catalogue). `read`
+ * answers only a profile still fresh enough to trust; anything else is a miss.
+ */
+export interface FieldCatalogue {
+  read(index: string, sourcetype: string): Promise<readonly FieldProfile[] | undefined>
+  write(index: string, sourcetype: string, fields: readonly FieldProfile[]): Promise<void>
+}
+
 export class CachedSplunkProvider implements SplunkProvider {
   readonly #inner: SplunkProvider
   readonly #cache: ProviderCache
+  readonly #catalogue: FieldCatalogue | undefined
 
-  constructor(inner: SplunkProvider, cache: ProviderCache) {
+  constructor(inner: SplunkProvider, cache: ProviderCache, catalogue?: FieldCatalogue) {
     this.#inner = inner
     this.#cache = cache
+    this.#catalogue = catalogue
   }
 
   get sourceId(): string {
@@ -94,7 +105,17 @@ export class CachedSplunkProvider implements SplunkProvider {
   }
 
   profileFields(sourcetype: string, index: string): Promise<readonly FieldProfile[]> {
-    return this.#cache.get(`fields\u0000${index}\u0000${sourcetype}`, () => this.#inner.profileFields(sourcetype, index))
+    return this.#cache.get(`fields\u0000${index}\u0000${sourcetype}`, () => this.#catalogued(sourcetype, index))
+  }
+
+  /** The catalogue first; a miss profiles live and keeps a non-empty answer. A catalogue that fails is skipped, never fatal. */
+  async #catalogued(sourcetype: string, index: string): Promise<readonly FieldProfile[]> {
+    const kept = await this.#catalogue?.read(index, sourcetype).catch(() => undefined)
+    if (kept !== undefined && kept.length > 0) return kept
+    const fields = await this.#inner.profileFields(sourcetype, index)
+    // An empty profile may be a quiet window, not a sourcetype without fields: not kept.
+    if (fields.length > 0) await this.#catalogue?.write(index, sourcetype, fields).catch(() => undefined)
+    return fields
   }
 
   // An estimate is advisory and cheap; it is asked fresh.

@@ -634,12 +634,37 @@ export function modelOptionsFromEnv(
   const model = read("MODEL_NAME", "DEEPSEEK_MODEL")
   const key = read("MODEL_API_KEY", "DEEPSEEK_API_KEY")
   const apiKey = key ?? (baseUrl === undefined ? "" : "local")
+  const headers = headersFromEnv(env["MODEL_HEADERS"])
   return {
     options: {
       apiKey,
       ...(model === undefined ? {} : { model }),
       ...(baseUrl === undefined ? {} : { baseUrl }),
+      ...(headers === undefined ? {} : { headers }),
     },
     missing: apiKey === "" ? ["MODEL_API_KEY"] : [],
   }
+}
+
+/**
+ * `MODEL_HEADERS`: extra request headers some gateways require (a session or
+ * client id), as a JSON object of strings. The key travels only in the
+ * Authorization header the adapter sets, so that header is refused here.
+ */
+export function headersFromEnv(raw: string | undefined): Record<string, string> | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error("MODEL_HEADERS must be a JSON object of header names to string values")
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || !Object.values(parsed).every((value) => typeof value === "string")) {
+    throw new Error("MODEL_HEADERS must be a JSON object of header names to string values")
+  }
+  const headers = parsed as Record<string, string>
+  if (Object.keys(headers).some((name) => name.toLowerCase() === "authorization")) {
+    throw new Error("MODEL_HEADERS cannot set Authorization: the key goes in MODEL_API_KEY")
+  }
+  return headers
 }

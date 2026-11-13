@@ -99,6 +99,14 @@ describe("§13 — the ten enumerated attacks", () => {
    * `type` in the closed union and every field the action defines — and the
    * only thing wrong with it is that it carries an executable query.
    */
+  it("quotes the start of a response that is not JSON, with secrets redacted, so a gateway notice is readable", () => {
+    const decoded = decodeAction("This version of the client is no longer supported; key sk-abcdefghijklmnopqrstuvwx")
+    assert.equal(decoded.ok, false)
+    if (decoded.ok) return
+    assert.equal(decoded.failure.category, "malformed-output")
+    assert.match(decoded.failure.detail, /It began: "This version of the client is no longer supported; key \[redacted\]"/)
+  })
+
   it("A/§14 — refuses an all-index search smuggled through `spl`", () => {
     const decoded = decodeAction(ADVERSARIAL_PAYLOADS["embeddedSpl"])
     assert.equal(decoded.ok, false)

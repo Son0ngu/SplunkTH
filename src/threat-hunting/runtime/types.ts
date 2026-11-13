@@ -64,8 +64,13 @@ export interface HuntRunRecord {
   readonly completedAt?: string
   readonly exitCode?: number
   readonly proposal?: string
-  /** Derived controller bundle retained for an explicit SOC program handoff. */
-  readonly programExecution?: HuntExecution
+  /**
+   * True when the hunt left a program execution (the controller bundle kept
+   * for an explicit SOC program handoff). The bundle itself can weigh
+   * megabytes, so it lives beside the run (`HuntRunStore.programExecution`)
+   * and is read only when the hunt is recorded in the program.
+   */
+  readonly programEligible?: boolean
   readonly programRecordedAt?: string
   readonly programRecordedBy?: string
   readonly programDisposition?: string

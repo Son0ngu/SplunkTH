@@ -32,7 +32,11 @@
 import type { JsonValue } from "../../../types/json.ts"
 import type { Provider, ProviderEvent, ProviderRequest, ResponseFormat } from "../../../types/provider.ts"
 import { describeAction } from "./schema.ts"
+import { redactSecrets } from "../../../util/redact.ts"
 import { PlannerTransportError } from "./errors.ts"
+
+/** How much of a provider's failure message reaches the trace. */
+const MAX_FAILURE_DETAIL = 240
 import type { PlannerRequest, PlannerTransport } from "./planner-transport.ts"
 
 /** §11: how long a single planner call may take before it is a timeout. */
@@ -77,6 +81,14 @@ export class DeepSeekPlannerTransport implements PlannerTransport {
       const events = this.#provider.stream(this.#providerRequest(request), controller.signal)
       return await collect(events)
     } catch (error) {
+      // Our own deadline aborted the request, not the caller: that is a timeout
+      // a retry may beat, never the hunt being cancelled.
+      if (!signal.aborted && controller.signal.aborted) {
+        throw new PlannerTransportError("timeout", {
+          message: `the planner call did not complete in ${this.#timeoutMs}ms`,
+          recoverable: true,
+        })
+      }
       throw classify(error, signal.aborted)
     } finally {
       clearTimeout(timer)
@@ -163,8 +175,10 @@ async function collect(events: AsyncIterable<ProviderEvent>): Promise<unknown> {
   }
 
   if (failure !== undefined && failure.kind === "provider_error") {
+    // The provider's own words (a quota, a closed connection) are what an operator can act on; redacted and short.
+    const detail = redactSecrets(failure.error.message).replace(/\s+/g, " ").trim().slice(0, MAX_FAILURE_DETAIL)
     throw new PlannerTransportError(failure.error.kind === "ABORTED" ? "aborted" : "provider-error", {
-      message: `the planner provider failed: ${failure.error.kind}`,
+      message: `the planner provider failed: ${failure.error.kind}${detail === "" ? "" : ` (${detail})`}`,
       recoverable: isRecoverable(failure.error.kind),
     })
   }

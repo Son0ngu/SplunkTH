@@ -41,7 +41,7 @@ const RELATION = {
 const POLL_MS = 1_500
 const POLL_HIDDEN_MS = 5_000
 /** The cross-hunt answers change only when a hunt does; while one is live they are re-read this often. */
-const RELATED_MS = 10_000
+const RELATED_MS = 30_000
 const MAX_SELECTED_HUNTS = 6
 const NODE_SEARCH_RESULTS = 30
 const ENTITY_LIMITS = [40, 80, 120, 240, 480, 1000]

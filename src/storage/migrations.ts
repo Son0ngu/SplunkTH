@@ -129,4 +129,53 @@ UPDATE known_benign SET state = 'proposed' WHERE state = 'active';
 ALTER TABLE known_benign ADD CONSTRAINT known_benign_state_check CHECK (state IN ('proposed', 'approved', 'revoked'));
 `,
   },
+  {
+    id: 6,
+    name: "hunt_memory",
+    // What later hunts recall. analyst_verdicts: each answer an analyst gave to
+    // a finding, shown on the same entity in later hunts as a label.
+    // telemetry_catalogue: each sourcetype's field profile, reused for a day
+    // instead of profiling the estate again. Hunts that met an entity are read
+    // from graph_links, which already holds them.
+    sql: `
+CREATE TABLE analyst_verdicts (
+  run_id        TEXT NOT NULL,
+  entity_field  TEXT NOT NULL,
+  entity_value  TEXT NOT NULL,
+  decision      TEXT NOT NULL CHECK (decision IN ('confirmed', 'rejected')),
+  conclusion    TEXT NOT NULL,
+  hunt_title    TEXT NOT NULL,
+  decided_by    TEXT NOT NULL,
+  decided_at    TEXT NOT NULL,
+  note          TEXT,
+  PRIMARY KEY (run_id, entity_field, entity_value)
+);
+CREATE INDEX analyst_verdicts_by_entity ON analyst_verdicts(entity_field, entity_value);
+
+CREATE TABLE telemetry_catalogue (
+  index_name   TEXT NOT NULL,
+  sourcetype   TEXT NOT NULL,
+  fields       TEXT NOT NULL,
+  profiled_at  TEXT NOT NULL,
+  PRIMARY KEY (index_name, sourcetype)
+);
+`,
+  },
+  {
+    id: 7,
+    name: "hunt_runs",
+    // The hunt list, paged by the database instead of by reading every run's
+    // file. The files under the state directory stay the record; this table is
+    // an index of them, written on each change and rebuilt from them at start.
+    // record: the run as the list shows it (no trace lines, no program bundle).
+    sql: `
+CREATE TABLE hunt_runs (
+  run_id      TEXT PRIMARY KEY,
+  revision    INTEGER NOT NULL,
+  started_at  TEXT NOT NULL,
+  record      TEXT NOT NULL
+);
+CREATE INDEX hunt_runs_newest ON hunt_runs(started_at DESC, run_id);
+`,
+  },
 ]

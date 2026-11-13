@@ -23,6 +23,9 @@ export function policyFor(method: string, path: string): HttpPolicy | undefined 
   if (method === "POST" && path === "/api/reviews") return { capability: "detection.review", resource: "proposal" }
   if (method === "POST" && path === "/api/baselines") return { capability: "hunt.start", resource: "baseline" }
   if (method === "POST" && path === "/api/hunts") return { capability: "hunt.start", resource: "hunt:new" }
+  if (method === "POST" && path === "/api/hunts/stop") return { capability: "hunt.start", resource: "hunts" }
+  // Deleting a hunt destroys its record: a manager's decision.
+  if (method === "POST" && path === "/api/hunts/delete") return { capability: "soc.manage", resource: "hunts" }
   if (method === "GET" && path === "/api/hunts") return { capability: "hunt.read", resource: "hunts" }
   if (method === "GET" && path === "/api/graph") return { capability: "data.unmask", resource: "hunts" }
   if (method === "GET" && path === "/api/approvals") return { capability: "data.unmask", resource: "approvals" }

@@ -42,6 +42,7 @@ export function createProvider(options: CreateProviderOptions): Provider {
       const baseUrl = options.baseUrl ?? dsOptions.baseUrl
       if (baseUrl !== undefined) merged.baseUrl = baseUrl
       if (options.fetchImpl !== undefined) merged.fetchImpl = options.fetchImpl
+      if (dsOptions.headers !== undefined) merged.headers = dsOptions.headers
       return new DeepSeekProvider(merged)
     }
 

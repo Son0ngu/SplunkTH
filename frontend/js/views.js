@@ -57,6 +57,8 @@ function verdictCell(status) {
 }
 
 const TERMINAL_RUN_STATES = new Set(["completed", "denied", "cancelled", "failed"])
+/** Runs per page in the hunt list. */
+const HISTORY_PAGE_SIZE = 20
 const WAITING_RUN_STATES = new Set([
   "awaiting-plan-approval",
   "awaiting-evidence-approval",
@@ -332,7 +334,9 @@ function huntSummary(run, onDecide, onCheckRoutine) {
       table(
         ["Entity", "Routine", "Count", "Ratio to median", "Share"],
         list(traced.entities).map((entry) => [
-          h("span", { class: "cell-wrap code" }, entry.entityId),
+          entry.history === undefined
+            ? h("span", { class: "cell-wrap code" }, entry.entityId)
+            : h("div", {}, h("span", { class: "cell-wrap code" }, entry.entityId), h("span", { class: "cell-wrap small muted" }, `Earlier: ${entry.history}`)),
           routineCell(entry, list(traced.routine).find((check) => check.entityId === entry.entityId), onCheckRoutine),
           countText(entry.count),
           ratioText(entry.ratioToMedian),
@@ -717,7 +721,8 @@ function modeSwitch(current, onPick, ceiling = "auto") {
 // ── hunts ───────────────────────────────────────────────────────────────────
 
 export async function hunts(_segments, params = new URLSearchParams()) {
-  const historyPayload = await get("/api/hunts")
+  let historyPage = 1
+  const historyPayload = await get(`/api/hunts?page=${historyPage}&pageSize=${HISTORY_PAGE_SIZE}`)
   const history = Array.isArray(historyPayload.data) ? historyPayload.data : []
   // The durable store is the source of truth when the user returns from another
   // tab. Default to the newest run instead of resetting the detail panel to an
@@ -808,7 +813,9 @@ export async function hunts(_segments, params = new URLSearchParams()) {
   )
   makeCollapsible(historyTile, { label: "durable run history" })
   container.append(form, result, graph.node, historyTile)
-  renderHistory(history)
+  // Runs ticked in the history table, kept across a refresh of the same page.
+  const selectedRuns = new Set()
+  renderHistory(history, historyPayload.page)
   // What is on screen for the selected run. The trace and the graph live as
   // long as the run is shown; only the summary is rebuilt, and only when what
   // it displays changed. Rebuilding everything on each poll is what used to
@@ -830,33 +837,104 @@ export async function hunts(_segments, params = new URLSearchParams()) {
   }
   return container
 
-  function renderHistory(entries) {
-    historyCount.textContent = `${entries.length} ${entries.length === 1 ? "run" : "runs"}`
+  function renderHistory(entries, page) {
+    const total = page?.total ?? entries.length
+    historyCount.textContent = `${total} ${total === 1 ? "run" : "runs"}`
+    for (const runId of [...selectedRuns]) if (!entries.some((entry) => entry.runId === runId)) selectedRuns.delete(runId)
+    const canDelete = can("soc.manage")
+    const stopButton = h("button", { type: "button", class: "chip", onClick: () => void act("stop", [...selectedRuns]) }, "Stop selected")
+    const deleteButton = canDelete ? h("button", { type: "button", class: "chip chip-danger", onClick: () => void act("delete", [...selectedRuns]) }, "Delete selected") : null
+    const syncButtons = () => {
+      const count = selectedRuns.size
+      stopButton.disabled = count === 0
+      stopButton.textContent = count === 0 ? "Stop selected" : `Stop selected (${count})`
+      if (deleteButton !== null) {
+        deleteButton.disabled = count === 0
+        deleteButton.textContent = count === 0 ? "Delete selected" : `Delete selected (${count})`
+      }
+    }
+    const tick = (runId, checked) => {
+      if (checked) selectedRuns.add(runId)
+      else selectedRuns.delete(runId)
+      syncButtons()
+    }
+    const allBox = h("input", { type: "checkbox", "aria-label": "Select every run on this page", checked: entries.length > 0 && entries.every((entry) => selectedRuns.has(entry.runId)) })
+    allBox.addEventListener("change", () => {
+      for (const entry of entries) tick(entry.runId, allBox.checked)
+      for (const box of historyBody.querySelectorAll("input[data-run]")) box.checked = allBox.checked
+    })
+    const pages = page?.pages ?? 1
+    const number = page?.number ?? 1
+    const pager = h(
+      "div",
+      { class: "inline-actions pager" },
+      h("button", { type: "button", class: "chip", disabled: number <= 1, onClick: () => void goTo(number - 1) }, "‹ Previous"),
+      h("span", { class: "small muted" }, `Page ${number} of ${pages}`),
+      h("button", { type: "button", class: "chip", disabled: number >= pages, onClick: () => void goTo(number + 1) }, "Next ›"),
+    )
+    syncButtons()
     replaceContent(
       historyBody,
+      h("div", { class: "inline-actions history-actions" }, h("label", { class: "small" }, allBox, " Select page"), stopButton, deleteButton),
       runTable(
-        ["When", "Threat", "Verdict", "Artifact / Proposal"],
+        ["", "When", "Threat", "Verdict", "Artifact / Proposal"],
         entries,
-        (entry) => [
-          new Date(entry.completedAt ?? entry.startedAt).toLocaleString(),
-          entry.threat?.title ?? entry.threat?.id ?? "—",
-          verdictCell(entry.status ?? entry.state ?? entry.exitCode),
-          h(
-            "div",
-            { class: "inline-actions" },
-            h("a", { href: `#/hunts?run=${encodeURIComponent(entry.runId)}` }, "Inspect trace"),
-            entry.proposal === undefined ? null : h("a", { href: `#/proposal?name=${encodeURIComponent(entry.proposal)}` }, "Open proposal"),
-          ),
-        ],
+        (entry) => {
+          const ended = TERMINAL_RUN_STATES.has(entry.state) || entry.state === "awaiting-proposal-review"
+          const box = h("input", { type: "checkbox", "data-run": entry.runId, "aria-label": `Select ${entry.threat?.title ?? entry.runId}`, checked: selectedRuns.has(entry.runId) })
+          box.addEventListener("change", () => tick(entry.runId, box.checked))
+          return [
+            box,
+            new Date(entry.completedAt ?? entry.startedAt).toLocaleString(),
+            entry.threat?.title ?? entry.threat?.id ?? "—",
+            verdictCell(entry.status ?? entry.state ?? entry.exitCode),
+            h(
+              "div",
+              { class: "inline-actions" },
+              h("a", { href: `#/hunts?run=${encodeURIComponent(entry.runId)}` }, "Inspect trace"),
+              entry.proposal === undefined ? null : h("a", { href: `#/proposal?name=${encodeURIComponent(entry.proposal)}` }, "Open proposal"),
+              ended ? null : h("button", { type: "button", class: "chip", onClick: () => void act("stop", [entry.runId]) }, "Stop"),
+              ended && canDelete ? h("button", { type: "button", class: "chip chip-danger", onClick: () => void act("delete", [entry.runId]) }, "Delete") : null,
+            ),
+          ]
+        },
         "No durable run has been recorded.",
       ),
+      pages > 1 ? pager : null,
     )
   }
 
+  /** Stops or deletes the named runs; each answers for itself, and the page shows what is now recorded. */
+  async function act(action, runIds) {
+    if (runIds.length === 0) return
+    if (action === "delete" && !window.confirm(`Delete ${runIds.length} hunt(s) and their records? This cannot be undone.`)) return
+    try {
+      const payload = await post(`/api/hunts/${action}`, { runIds })
+      const results = Array.isArray(payload.data) ? payload.data : []
+      const failed = results.filter((result) => !result.ok)
+      for (const result of results) if (result.ok) selectedRuns.delete(result.runId)
+      const done = results.length - failed.length
+      toast(
+        failed.length === 0
+          ? `${action === "stop" ? "Stopped" : "Deleted"} ${done} hunt(s).`
+          : `${action === "stop" ? "Stopped" : "Deleted"} ${done}; ${failed.length} could not be: ${failed[0].error}`,
+        failed.length === 0 ? undefined : "error",
+      )
+    } catch (error) {
+      toast(error.message, "error")
+    }
+    await refreshHistory()
+  }
+
+  async function goTo(number) {
+    historyPage = number
+    await refreshHistory()
+  }
+
   async function refreshHistory() {
-    const payload = await get("/api/hunts")
+    const payload = await get(`/api/hunts?page=${historyPage}&pageSize=${HISTORY_PAGE_SIZE}`)
     const entries = Array.isArray(payload.data) ? payload.data : []
-    renderHistory(entries)
+    renderHistory(entries, payload.page)
     graph.setRuns(entries)
   }
 
@@ -1160,10 +1238,15 @@ export async function hunts(_segments, params = new URLSearchParams()) {
   async function watchRun(runId, onSettle) {
     const generation = ++watchGeneration
     let told = false
+    // Events only grow: each poll asks for the ones after the last it holds.
+    const events = []
+    let shown = ""
+    let view
     while (result.isConnected) {
+      const after = events.at(-1)?.sequence ?? 0
       const [payload, eventPayload] = await Promise.all([
         get(`/api/hunts/${encodeURIComponent(runId)}`),
-        get(`/api/hunts/${encodeURIComponent(runId)}/events`),
+        get(`/api/hunts/${encodeURIComponent(runId)}/events${after === 0 ? "" : `?after=${after}`}`),
       ])
       if (!result.isConnected) return undefined
       // A newer watcher (another run, or this one restarted) has taken over.
@@ -1174,13 +1257,19 @@ export async function hunts(_segments, params = new URLSearchParams()) {
         await refreshHistory().catch(() => {})
         if (!result.isConnected) return undefined
       }
-      const view = renderRun(run, eventPayload.data ?? [])
+      events.push(...(eventPayload.data ?? []))
+      // Rebuilding the page is the slow part; an unchanged poll keeps what is shown.
+      const seen = `${events.length}:${JSON.stringify(run)}`
+      if (seen !== shown || view === undefined) {
+        shown = seen
+        view = renderRun(run, events)
+      }
       if ((view.terminal || view.waiting) && !told) {
         told = true
         onSettle?.(run)
       }
       if (view.terminal) return run
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, view.waiting ? 2_500 : 1_000))
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, document.hidden ? 5_000 : view.waiting ? 2_500 : 1_000))
     }
     return undefined
   }
@@ -1203,7 +1292,6 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     try {
       const accepted = await post("/api/hunts", {
         threat: { id: text(data.id), kind: text(data.kind), title: text(data.title), text: text(data.text) },
-        providerId: "deepseek",
         approvalMode: composerMode,
         ...(text(data.operatorId) === "" ? {} : { operatorId: text(data.operatorId) }),
         ...(text(data.noExclusionsJustification) === ""
@@ -1575,7 +1663,6 @@ export async function program() {
     try {
       const payload = await post("/api/program/record", {
         threat: { id: text(data.id), kind: "threat-intelligence", title: text(data.title), text: text(data.text) },
-        providerId: "deepseek",
       })
       replaceContent(recordResult, logBlock(linesOf(payload)), h("a", { href: "#/program" }, "Refresh program"))
       toast(payload.ok ? "Execution recorded." : "The hunt stopped; inspect the trace.", payload.ok ? "info" : "error")

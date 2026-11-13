@@ -14,7 +14,8 @@ structured values are JSON text; booleans are `INTEGER` 0 or 1; an id the
 database assigns is `BIGINT GENERATED ALWAYS AS IDENTITY`, read back with
 `INSERT … RETURNING`; bytes are `BYTEA`. `CONVENTIONS.md`, section PostgreSQL,
 says how code reads and writes each. The existing hunt runs, proposals and
-reviews stay in their JSON files under `.splunkth/`.
+reviews stay in their JSON files under `.splunkth/`; `hunt_runs` is only an
+index of the run files.
 
 | Migration | Tables | Card |
 |---|---|---|
@@ -22,6 +23,8 @@ reviews stay in their JSON files under `.splunkth/`.
 | [`console_auth`](#console_auth) | `console_users`, `console_sessions` | implemented (id 2) |
 | [`console_roles`](#console_roles) | `console_roles` | implemented (id 3) |
 | [`known_benign`](#known_benign) | `known_benign` | implemented (id 4, states changed by id 5) |
+| [`hunt_memory`](#hunt_memory) | `analyst_verdicts`, `telemetry_catalogue` | implemented (id 6) |
+| [`hunt_runs`](#hunt_runs) | `hunt_runs` | implemented (id 7) |
 | [`audit_log`](#audit_log) | `audit_log` | P2-05 |
 | [`run_grants`](#run_grants) | `run_grants` | P2-04 |
 | [`kb_chunks`](#kb_chunks) | `kb_chunks` | P1-04 |
@@ -167,6 +170,67 @@ CREATE TABLE known_benign (
   UNIQUE (source, field, value)
 );
 CREATE INDEX known_benign_expiry ON known_benign(expires_at);
+```
+
+## hunt_memory
+
+What later hunts recall (`runtime/hunt-memory-store.ts`).
+
+`analyst_verdicts` holds each answer an analyst gave to a finding, one row per
+run and entity, written when the answer is recorded and, at console start, for
+answers given before the table existed. A later hunt that meets the same
+entity (`entity_field`, `entity_value`) shows the answer as a label.
+`telemetry_catalogue` holds each sourcetype's field profile as JSON; a profile
+younger than a day (`CATALOGUE_MAX_AGE_MS`) is used instead of profiling the
+estate, and an empty profile is never kept. The other hunts that met an entity
+are read from `graph_links` and `graph_runs` by the node id
+`ent:<field>=<value>`, excluding the hunt that asks.
+
+```sql
+CREATE TABLE analyst_verdicts (
+  run_id        TEXT NOT NULL,
+  entity_field  TEXT NOT NULL,
+  entity_value  TEXT NOT NULL,
+  decision      TEXT NOT NULL CHECK (decision IN ('confirmed', 'rejected')),
+  conclusion    TEXT NOT NULL,
+  hunt_title    TEXT NOT NULL,
+  decided_by    TEXT NOT NULL,
+  decided_at    TEXT NOT NULL,
+  note          TEXT,
+  PRIMARY KEY (run_id, entity_field, entity_value)
+);
+CREATE INDEX analyst_verdicts_by_entity ON analyst_verdicts(entity_field, entity_value);
+
+CREATE TABLE telemetry_catalogue (
+  index_name   TEXT NOT NULL,
+  sourcetype   TEXT NOT NULL,
+  fields       TEXT NOT NULL,
+  profiled_at  TEXT NOT NULL,
+  PRIMARY KEY (index_name, sourcetype)
+);
+```
+
+## hunt_runs
+
+The hunt list, paged by the database (`runtime/run-index-store.ts`). The run
+files (`.splunkth/runs/<runId>/run.json`) stay the record: the console follows
+each write and removal the run store makes (`HuntRunStore.observe`), in order,
+and rebuilds the table from the files at start (`sync`: changed revisions
+written, missing runs deleted). `record` is the run as the list shows it,
+without trace lines; the program bundle lives in
+`runs/<runId>/program-execution.json`, never here. A write that fails leaves
+the index unready: `GET /api/hunts?page=` then reads the files and a sync runs
+in the background. A run written by another process appears after the next
+sync.
+
+```sql
+CREATE TABLE hunt_runs (
+  run_id      TEXT PRIMARY KEY,
+  revision    INTEGER NOT NULL,
+  started_at  TEXT NOT NULL,
+  record      TEXT NOT NULL
+);
+CREATE INDEX hunt_runs_newest ON hunt_runs(started_at DESC, run_id);
 ```
 
 ## audit_log
