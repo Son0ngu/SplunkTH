@@ -30,6 +30,11 @@ Copy `.env.example` to `.env`. `.env` is git-ignored.
 | `SPLUNKTH_MAX_APPROVAL_MODE` | no | Highest approval mode allowed: `manual`, `plan` or `auto` (default `auto`). A value that is not a mode stops the server |
 | `SPLUNK_MCP_ENDPOINT` | yes | Splunk MCP URL. `http://` only for loopback; remote must be `https://` |
 | `SPLUNK_MCP_INDEXES` | yes | Comma-separated index allowlist. Wildcards are refused |
+| `SPLUNKTH_LAB_INDEX` | no | The one index a lab sends its telemetry to, read by a lab check ([Exploit intel](#exploit-intel)). SplunkTH does not require it in `SPLUNK_MCP_INDEXES` (keep it out where hunts must not read lab data), but the MCP server's Splunk account must be able to search it: a refusal there makes the check `inconclusive` with the provider's reason. Unset: a lab check answers `409` |
+| `SPLUNKTH_POC_LAB` | no | `on`/`off` (default `off`): lab kits ([Lab kits](#lab-kits)). Off, every `/labs` route answers `403`. On with `SPLUNKTH_AUTH=off` and self-approval off, the server refuses to start: one identity cannot have a second person approve |
+| `SPLUNKTH_LAB_SELF_APPROVE` | no | `on`/`off` (default `off`): the person who asked for a kit may approve it; each such approval is recorded as self-approved |
+| `SPLUNKTH_POC_LOOKUP` | no | `on`/`off` (default `off`): a kit's research reads NVD, the GitHub advisory database, the CVE Program record and up to three patches a public reference names. Only the CVE id and a public `owner/repo/commit` leave, but each lookup tells those services which CVE you are looking at. Off, the kit sees only the set's source and text you add |
+| `SPLUNKTH_POC_LOOKUP_GITHUB_TOKEN`, `NVD_API_KEY` | no | Raise the GitHub and NVD rate limits for the lookup; unset, it runs unauthenticated |
 | `SPLUNK_MCP_ESTATE_WINDOW` | no | `earliest,latest` ISO instants for data whose "now" is not the wall clock |
 | `SPLUNKTH_KNOWLEDGE_PACK` | no | Path to your estate's knowledge pack ([section 6](#6-knowledge-packs)) |
 | `SPLUNKTH_AUTH` | no | `local` enables database users, revocable sessions, CSRF and RBAC; `off` is single-operator development mode |
@@ -106,6 +111,7 @@ in the table below it:
 | Proposed finding | One block per entity the planner named (up to five): the entity, the conclusion it proposes, the planner's sentence, and a table of measurements (search, source, question, window, value, ratio to median, population) |
 | Measured suspects | Every entity the rules measured as an outlier on a dimension the brief claims, and every rarity lead, marked *named* or *not named* by the planner: code's list, never a verdict |
 | Searches, Measured, Entities that stood out, Evidence read, Activity peaks | What was traced |
+| Seed coverage | Only for a hunt started from an observable set: per value, `observed` (a completed search of that value alone matched events), `searched, not observed` (a completed search of that value, alone or beside other values of the set and narrowed by nothing else, matched none) or `unknown`, with the sources and the period each state was read from. *Not observed* holds only for those sources over that period: a hunt that read the last two weeks says nothing about the week before, and other sources were not searched. Counts per state, never a percentage |
 | Not established | What the hunt left open |
 
 A **proposed finding** is the planner's conclusion about one entity; a
@@ -262,8 +268,7 @@ reloads.
 From what you already have about a vulnerability to a hunt for it. Paste an
 advisory, writeup, report, patch or public PoC, give it a title and a source
 kind, and press **Read observables**. The text is masked (addresses, emails,
-host names, accounts) and read by the reading model as text: nothing is run,
-and no exploit is written. It lists what exploitation leaves in logs:
+host names, accounts) and read by the reading model as text. The server never runs a PoC, a container or a kit. With `SPLUNKTH_POC_LAB=on`, the reading model may write a benign reproducer for an isolated lab: it triggers the flaw and leaves only a marker from a closed list. Code scans it, a person holding `lab.approve` approves it, and only then can it be downloaded. It lists what exploitation leaves in logs:
 
 | Stage | Kinds |
 |---|---|
@@ -277,8 +282,129 @@ values too generic to search (a bare `/index.php`, a common header), then
 any other) whose brief names the kept values, whose reading searches the
 telemetry of their kinds, and which starts from each value as an entity
 `observable:<value>`: narrowing to one searches the value as a literal in
-every source. Replay the PoC only in a lab that sends logs to Splunk, hunt the
-lab's index, and record under **Lab replay** whether the hunt caught it.
+every source.
+
+Replay the PoC only in a lab that sends its logs to Splunk. On an approved set,
+**New lab run** makes a run and shows its marker (`splunkth-lab-<correlation id>`): put it
+into what you send, for example at the end of the User-Agent, so the lab's
+events can be told from anything else. Afterwards report the run under
+**Report run**: when it started and ended, and what the target showed (a
+response, a file listing, a command's output). The reproduction reads
+`verified` only when that text holds the marker, `inconclusive` when text was
+pasted without it, `failed` when you report the flaw was not reached,
+`attempted` when it ran and nothing was shown, and `not-tested` until then (a
+proof is at most 4,000 characters: paste the part that shows the marker).
+Telemetry reads `not-checked` and detection `not-tested` until a check.
+**Check** then searches the lab index (`SPLUNKTH_LAB_INDEX`)
+over the run's period:
+
+| Column | Reads | Meaning |
+|---|---|---|
+| Telemetry | `observed`, `not-observed`, `inconclusive` | Whether any event in the lab index carries the run's marker |
+| Detection | `matched` | A kept value was found in an event that also carries the marker |
+| | `not-matched` | The run's telemetry arrived and no kept value is in the index for that period |
+| | `inconclusive` | Anything else: the telemetry did not arrive, a value was seen without the marker, or a search did not complete |
+
+"What the check saw" lists each search and its count. A value *seen, not tied
+to this run* is common for what success leaves on the target (a process, a
+file): those events rarely carry what the request carried. Hunt the lab's index
+as well, and record under **A hunt of this run** whether that hunt caught it.
+
+### Lab kits
+
+With `SPLUNKTH_POC_LAB=on`, an approved set shows **Lab kits**. Choose one of
+the set's CVEs, say what target you will run (an image with its `sha256:`
+digest, port and version, or a target you run yourself with its version),
+optionally add text, and press **Make lab kit**. A target and its version are
+required: a kit is a reproducer, and without them none can be made. The kit is made in the
+background and the list refreshes until it is done.
+
+The reading model is shown the set's masked source, your added text (masked
+too) and, with `SPLUNKTH_POC_LOOKUP=on`, the CVE's public records and patches as
+fetched: they name nothing of your estate, and the mask would read the code of
+a patch as host names. It
+quotes evidence and may write a reproducer; code decides the rest:
+
+| Result | When |
+|---|---|
+| `benign reproducer`, `proposed` | Mechanism and trigger are quoted word for word from a source, a target is given, its version is in the affected versions (or quoted when no record lists them), and the reproducer has a known form and passes the scan |
+| `insufficient evidence`, `inconclusive` | Short of a reproducer — nothing that reaches the flaw is quoted, or the model itself judged the evidence insufficient (code never grants more than the model judged); no files |
+| `blocked` | The scan stopped the reproducer (a shell, a download, persistence, deletion, credentials, a URL or address in a script, a request step that points at a host outside the lab, a long encoded blob, an import off the list, `os` under another name); no files, never downgraded |
+| `failed` | The model did not answer or answered badly; not a judgement on the evidence. Make a new generation |
+
+| Kit | Files |
+|---|---|
+| benign reproducer | `README.md`, `poc.py`, `commands.sh`, `expected.json`, `assessment.json`, `research.json`, `safety-report.json`, and `compose.yaml` for an image target |
+
+No file holds a search. An `http-request` reproducer is rendered into `poc.py` by code; a
+`python-script` one is the model's text. The scan is best-effort and proves
+nothing: **Read files** shows every file, and the approver is the control.
+**Approve these files** is under the files, so it is pressed with them open; it
+needs `lab.approve` and, because an approval is of files read,
+`intel.manage` as well; it approves exactly those files (their digest)
+and is refused to the person who asked for the kit unless
+`SPLUNKTH_LAB_SELF_APPROVE=on`. Only then does **Download** save the files.
+**Withdraw** on an approved kit takes the approval back: the kit reads
+`rejected`, its files are no longer downloaded, and its note keeps who had
+approved it. Copies already downloaded are not recalled.
+Run them only in an isolated lab: an image kit's `compose.yaml` puts target and
+client on a network with no way out and publishes no port; an external target
+is yours to isolate, and its URL is never stored. Create a lab run (it may
+name the kit: **New run with kit** on an approved kit does) before running the
+kit, and set `CORRELATION_ID` to the run's correlation id, the part of its
+marker after `splunkth-lab-`. An image kit's `commands.sh` waits up to a minute
+for the target to listen before it runs the client, and takes the target down
+however the run ends.
+
+What a kit does not do, and what the controls are worth:
+
+- A benign reproducer is still a PoC written by a model. The scan is
+  best-effort; the person who approves is the control. The list of proof
+  commands (`echo <marker>`, `touch /tmp/<marker>`, `id`, `whoami`,
+  `hostname`, `uname -a`) is what the model is asked to keep to: the scan
+  refuses the commonest commands outside it, it cannot show that only those
+  run.
+- What the scan reads, and what it is known to miss. A request step is read as
+  written and URL-decoded once (`%20`, `+`), so `rm%20-rf` in a path is seen;
+  a command encoded twice (`%2520`) or spaced with `${IFS}` is not. In a
+  script, `from os import …` and `import os as …` are refused, since calls are
+  read as `os.<name>`; `o = os` and `getattr(os, …)` are not seen. It also
+  refuses some harmless code: a slice with a step (`x[::2]`) reads as an IPv6
+  address, and a comment that says "import the payload" reads as an import.
+  Rewrite and make a new generation.
+- A blocked kit has no files, but the model's answer is kept and anyone with
+  `intel.manage` can read it (**Read answer**), to see what was refused.
+- The CVE lookup is a collector of its own, ahead of the intelligence
+  collectors that are not built yet (cards P3-01, P3-03); it will be folded
+  into them.
+- Anyone with `intel.manage` can read a kit's files before it is approved, and
+  a downloaded kit can leave the lab. The approval is a process control, not a
+  barrier.
+- The reading model may refuse to write a reproducer; the kit then reads
+  `failed` with its reason, or `insufficient evidence` when the quotes do not
+  reach the flaw. Answers differ between runs of the same input.
+- Neither the kit nor the console sends the target's logs to Splunk: the lab
+  needs its own forwarder into `SPLUNKTH_LAB_INDEX`, running while the kit
+  runs. An image kit's `commands.sh` takes the target down when the run ends,
+  and its container's logs go with it. Without a forwarder, a check reads
+  `not-observed`.
+- The set's source and each text you add are masked separately, so `<IP_1>` in
+  one and `<IP_1>` in another may stand for different addresses. Public
+  records and patches are not masked: they are sent to the reading model as
+  fetched.
+- A `matched` value needs an event that carries both the value and the marker.
+  What success leaves on the target (a process, a file) rarely carries the
+  request's marker, so it often reads `seen, not tied to this run` and the
+  detection `inconclusive`. `not-matched` holds only for the lab index and the
+  run's period.
+- The version check compares dotted numbers only; a version it cannot compare
+  (`2.3.0-rc1`) does not make a reproducer. Nor does it tell products apart:
+  NVD's operating-system and hardware entries are left out (a distribution's
+  release number is not the software's version), but two applications listed
+  for one CVE are not told from each other. Each kit row records who asked and
+  who decided; there is no general audit log yet (card P2-05).
+- The reading model may take minutes (ten at most) to answer; the kit is made
+  in the background and reads `generating` meanwhile.
 
 ### Brief vocabulary
 
@@ -658,12 +784,19 @@ JSON, capped at 1 MiB.
 | `GET /api/me` | The acting account, its roles and capabilities |
 | `GET`, `POST /api/admin/users`; `POST /api/admin/users/:id` | List, create and change accounts (`admin.platform`) |
 | `GET`, `POST /api/admin/roles`; `POST /api/admin/roles/:id/delete` | List, create or change, and delete roles (`admin.platform`) |
-| `GET /api/observables` | Observable sets, newest first, and `readingModel` (`intel.read`); `503` without a database |
-| `GET /api/observables/:id` | One set with its masked source text (`intel.read`) |
+| `GET /api/observables` | Observable sets, newest first, each with its lab `runs`, and `readingModel`, `labKits`, `labSelfApprove` (`intel.read`); `503` without a database |
+| `GET /api/observables/:id` | One set with its masked source text and its lab `runs` (`intel.read`) |
 | `POST /api/observables` | Read a source: `{ title, sourceKind: advisory \| writeup \| report \| patch \| poc, text }` (at most 40,000 characters). `201` with the new set; `200` and `reused: true` for a source read before; `502` when the reading model fails; `503` without a reading model (`POC_MODEL_*` or `STRONG_MODEL_*`) (`intel.manage`) |
 | `POST /api/observables/:id/approve`, `…/reject` | `{ kept?: [positions], note? }`; once only, `409` after; an approved set keeps at least one value (`intel.manage`) |
 | `POST /api/observables/:id/hunt` | Start a hunt from an approved set: `{ approvalMode? }`; `202` with the run, which carries `seeds` and its `briefReading` (`hunt.start`) |
-| `POST /api/observables/:id/lab` | A person's lab replay: `{ result: caught \| missed, runId?, note? }`, approved sets only (`intel.manage`) |
+| `POST /api/observables/:id/runs` | A new lab run of an approved set: `{ labId?, note? }` (`labId` names an approved kit of this set); `201` with the run, its `correlationId` and `marker` (`intel.manage`) |
+| `POST /api/observables/:id/runs/:runId` | Report a run: `{ startedAt?, endedAt?, outcome?: failed, proofText?, result?: caught \| missed, huntRunId?, note? }`. `validation` is set by code: `verified` when `proofText` (at most 4,000 characters) holds the run's marker (`intel.manage`) |
+| `POST /api/observables/:id/runs/:runId/check` | A lab check: searches `SPLUNKTH_LAB_INDEX` over the run's period and records `telemetry`, `detection` and one evidence row per value. `409` before the run's period is reported, without a lab index, or for a period wider than 7 days (`hunt.start`) |
+| `POST /api/observables/:id/labs` | Make a lab kit for one CVE of an approved set: `{ cveId, target, sources? }` (`target` with its `version`, or `400`); `202` with `{ labId, state: generating, generation }`. `403` while `SPLUNKTH_POC_LAB` is off (every `/labs` route) (`intel.manage`) |
+| `GET /api/observables/:id/labs`, `…/labs/:labId` | The set's kits; one kit with its research, assessment and scan report (`intel.read`) |
+| `GET /api/observables/:id/labs/:labId/source` | Every file's content and the model's answer, to read before deciding (`intel.manage`) |
+| `GET /api/observables/:id/labs/:labId/files/:path` | One file of an approved kit, as an attachment (`intel.manage`) |
+| `POST /api/observables/:id/labs/:labId/approve`, `…/reject` | `{ expectedDigest, note? }` / `{ note? }`; approving also needs `intel.manage` (`403` without it); a `proposed`, `blocked` or `inconclusive` kit may be rejected, and an `approved` one too, which withdraws the approval; `409` for a digest that changed, a kit not proposed, or self-approval when not allowed (`lab.approve`) |
 | `GET /api/vocabulary` | The brief vocabulary, proposed first, and `readingModel` (whether a reading model is configured) (`hunt.read`); `503` without a database |
 | `GET /api/vocabulary/needs` | Needs no concept covers, with how many briefs asked (`hunt.read`) |
 | `POST /api/vocabulary/:id/approve`, `…/reject` | An analyst's answer to a phrase, with an optional `note` (`soc.manage`) |

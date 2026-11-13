@@ -111,6 +111,22 @@ function ratioText(value) {
   return value === undefined || value === null ? "—" : `${Number(value).toLocaleString("en-US")}×`
 }
 
+/** How a lab run's states read: seen is good, not seen is a finding, anything else is open. */
+const LAB_TONE = { verified: "supported", observed: "supported", matched: "supported", failed: "refuted", "not-observed": "refuted", "not-matched": "refuted", "not-seen": "refuted", inconclusive: "open", "seen-uncorrelated": "open", unknown: "open", attempted: "info" }
+const LAB_CHECK_LABEL = { matched: "seen with the marker", "seen-uncorrelated": "seen, not tied to this run", "not-seen": "not seen", unknown: "unknown: the search did not complete" }
+
+const LAB_STATE_TONE = { generating: "info", proposed: "info", approved: "supported", rejected: "refuted", failed: "refuted", blocked: "refuted", inconclusive: "open" }
+// "Reproduced", "validated" and "safe" are never used for a kit: a scan proves nothing and only a lab run verifies.
+const LAB_MODE_LABEL = { "benign-reproducer": "benign reproducer", "insufficient-evidence": "insufficient evidence" }
+
+// Where and when a seed's state was read: a value "not seen" is not seen there and then, nowhere else.
+const seedWhere = (seed) =>
+  !Array.isArray(seed.periods) || seed.periods.length === 0
+    ? (Array.isArray(seed.sources) ? seed.sources : []).join(", ")
+    : seed.periods.map((period) => `${period.source} (${windowText(period)})`).join(", ")
+
+const SEED_COVERAGE_LABEL = { observed: "observed", "searched-not-observed": "searched, not observed", unknown: "unknown" }
+
 function summaryBlock(span, label, badge, ...body) {
   const node = h("section", { class: `tile tile--${span}` }, h("div", { class: "tile-head" }, h("div", { class: "tile-label" }, label), badge), ...body)
   return makeCollapsible(node, { label }).node
@@ -306,6 +322,38 @@ function huntSummary(run, onDecide, onCheckRoutine) {
         { scroll: true, empty: "The planner ran no search." },
       ),
     ),
+    list(summary.seedCoverage).length === 0
+      ? null
+      : summaryBlock(
+          "full",
+          "Seed coverage · what the hunt's own searches saw of each value it started from",
+          pill(
+            ["observed", "searched-not-observed", "unknown"]
+              .map((state) => `${list(summary.seedCoverage).filter((seed) => seed.state === state).length} ${SEED_COVERAGE_LABEL[state]}`)
+              .join(" · "),
+            "neutral",
+          ),
+          table(
+            ["Seed", "State", "Searches", "Where"],
+            list(summary.seedCoverage).map((seed) => [
+              h("span", { class: "cell-wrap code" }, seed.value),
+              pill(SEED_COVERAGE_LABEL[seed.state] ?? seed.state, seed.state === "observed" ? "supported" : seed.state === "unknown" ? "open" : "neutral"),
+              list(seed.searches).join(", ") || "—",
+              h(
+                "span",
+                { class: "cell-wrap" },
+                seed.state === "observed"
+                  ? `seen in ${seedWhere(seed)}`
+                  : seed.state === "searched-not-observed"
+                  ? `not seen in ${seedWhere(seed)}; other sources and other periods were not searched for it`
+                  : list(seed.searches).length === 0
+                  ? "no search followed it"
+                  : "no search could tell: shared with other seeds, narrowed further, or not completed",
+              ),
+            ]),
+            { scroll: true },
+          ),
+        ),
     summaryBlock(
       "full",
       "Measured",
@@ -2468,16 +2516,20 @@ const SOURCE_KIND_LABEL = { advisory: "Advisory", writeup: "Writeup", report: "R
  * What an advisory, writeup, report, patch or PoC says exploitation leaves in
  * logs. The source is read as text by the reading model (masked first, never
  * run); an analyst keeps or drops each value, approves the set, starts a hunt
- * from it, and records whether a lab replay of the PoC was caught.
+ * from it, and records each lab replay of the PoC as a run.
  */
 export async function observables() {
   let sets = []
   let readingModel = false
+  let labKits = false
+  let labSelfApprove = false
   let unavailable
   try {
     const payload = await get("/api/observables")
     sets = Array.isArray(payload.data) ? payload.data : []
     readingModel = payload.readingModel === true
+    labKits = payload.labKits === true
+    labSelfApprove = payload.labSelfApprove === true
   } catch (error) {
     if (error.status !== 503) throw error
     unavailable = error.message
@@ -2493,7 +2545,7 @@ export async function observables() {
     ),
     h("div", { class: "field" }, h("label", {}, "Text"), h("textarea", { name: "text", rows: "10", required: true, placeholder: "Paste the advisory, writeup, report, patch or PoC. It is masked before it is read, and never run." })),
     h("div", { class: "form-actions" }, h("button", { class: "btn-primary", type: "submit", disabled: !canManage || !readingModel }, "Read observables")),
-    readingModel ? null : h("p", { class: "small muted" }, "No reading model is configured (STRONG_MODEL_*): sets already read can still be reviewed and hunted."),
+    readingModel ? null : h("p", { class: "small muted" }, "No reading model is configured (POC_MODEL_* or STRONG_MODEL_*): sets already read can still be reviewed and hunted."),
   )
 
   async function read(event) {
@@ -2525,6 +2577,167 @@ export async function observables() {
     }
   }
 
+  /**
+   * Lab kits of an approved set: asked for per CVE, generated in the
+   * background (polled), read before a decision, downloaded once a person
+   * holding lab.approve approved the exact files read.
+   */
+  function labsBlock(set) {
+    const labsPath = `/api/observables/${encodeURIComponent(set.id)}/labs`
+    const list = h("div", { class: "stack" }, h("p", { class: "small muted" }, "Loading lab kits…"))
+    const detail = h("div", { class: "stack" })
+    let timer
+    const refresh = async () => {
+      window.clearTimeout(timer)
+      // Once the page moved on, stop polling.
+      if (timer !== undefined && !list.isConnected) return
+      try {
+        const labs = (await get(labsPath)).data ?? []
+        replaceContent(list, labTable(labs))
+        timer = labs.some((lab) => lab.state === "generating") ? window.setTimeout(() => void refresh(), 3000) : undefined
+      } catch (error) {
+        replaceContent(list, h("p", { class: "small muted" }, error.message))
+      }
+    }
+    const show = async (button, lab, withSource) => {
+      button.disabled = true
+      try {
+        const full = (await get(`${labsPath}/${encodeURIComponent(lab.id)}`)).data
+        const files = withSource ? (await get(`${labsPath}/${encodeURIComponent(lab.id)}/source`)).data : undefined
+        replaceContent(detail, labDetail(full, files))
+      } catch (error) {
+        toast(error.message, "error")
+      } finally {
+        button.disabled = false
+      }
+    }
+    const decide = async (button, lab, action) => {
+      button.disabled = true
+      try {
+        await post(`${labsPath}/${encodeURIComponent(lab.id)}/${action}`, action === "approve" ? { expectedDigest: lab.artifactDigest } : {})
+        toast(action === "approve" ? "Approved: the files can be downloaded." : lab.state === "approved" ? "Approval withdrawn: the files are no longer downloaded." : "Rejected.")
+        replaceContent(detail)
+        void refresh()
+      } catch (error) {
+        button.disabled = false
+        toast(error.message, "error")
+      }
+    }
+    const save = async (button, lab) => {
+      button.disabled = true
+      try {
+        for (const file of lab.manifest) await download(`${labsPath}/${encodeURIComponent(lab.id)}/files/${encodeURIComponent(file.path)}`)
+        toast(`Saved ${lab.manifest.length} file(s). Run them only in an isolated lab.`)
+      } catch (error) {
+        toast(error.message, "error")
+      } finally {
+        button.disabled = false
+      }
+    }
+    const mine = (lab) => lab.createdBy === identity()?.user?.id
+    function labTable(labs) {
+      return table(
+        ["Kit", "Mode", "State", "Reason", ""],
+        labs.map((lab) => [
+          h("div", {},
+            // A title often opens with the CVE id already.
+            h("div", {}, `#${lab.generation} `, lab.title && lab.title.includes(lab.cveId) ? lab.title : h("span", {}, h("span", { class: "code" }, lab.cveId), lab.title ? ` ${lab.title}` : "")),
+            h("span", { class: "cell-wrap" }, `lab kit ${lab.id} · asked by ${lab.createdBy}${lab.decidedBy === undefined ? "" : ` · ${lab.state} by ${lab.decidedBy}${lab.selfApproved && lab.state === "approved" ? " (self-approved)" : ""}`}`),
+          ),
+          lab.mode === undefined ? "—" : h("div", {},
+            pill(LAB_MODE_LABEL[lab.mode] ?? lab.mode, lab.mode === "benign-reproducer" ? "info" : "neutral"),
+          ),
+          pill(lab.state, LAB_STATE_TONE[lab.state] ?? "neutral"),
+          h("span", { class: "cell-wrap small muted" }, lab.reason),
+          h("div", { class: "inline-actions" },
+            lab.state === "generating" ? null : h("button", { type: "button", onClick: (event) => void show(event.currentTarget, lab, false) }, "Details"),
+            canManage && lab.state !== "generating" ? h("button", { type: "button", onClick: (event) => void show(event.currentTarget, lab, true) }, lab.manifest.length > 0 ? "Read files" : "Read answer") : null,
+            // Approve is under the files (Read files): an approval is of files read.
+            ["proposed", "blocked", "inconclusive", "approved"].includes(lab.state) && can("lab.approve")
+              ? h("button", { type: "button", class: "btn-danger", ...(lab.state === "approved" ? { title: "Withdraws the approval: the files are no longer downloaded" } : {}), onClick: (event) => void decide(event.currentTarget, lab, "reject") }, lab.state === "approved" ? "Withdraw" : "Reject")
+              : null,
+            lab.state === "approved" && canManage ? h("button", { type: "button", onClick: (event) => void save(event.currentTarget, lab) }, "Download") : null,
+            lab.state === "approved" && canManage
+              ? h("button", { type: "button", title: "A lab run that names this kit: its correlation id is what CORRELATION_ID is set to", onClick: (event) => void act(event.currentTarget, `/api/observables/${encodeURIComponent(set.id)}/runs`, { labId: lab.id }, (payload) => `Run created for kit #${lab.generation}. Set CORRELATION_ID=${payload.data?.correlationId}`) }, "New run with kit")
+              : null,
+          ),
+        ]),
+        { scroll: true, empty: "No lab kit yet. A kit is optional: a public PoC can be replayed with a lab run alone." },
+      )
+    }
+    function labDetail(lab, source) {
+      const research = lab.research ?? {}
+      const assessment = lab.assessment ?? {}
+      const lists = [["Why not a reproducer", assessment.gate], ["Still missing", assessment.missingRequirements], ["Assumed", assessment.assumptions], ["Scan findings (best-effort, proves nothing)", lab.safety?.findings]]
+      return h("div", { class: "stack" },
+        h("strong", {}, `Kit #${lab.generation} for ${lab.cveId}`),
+        h("p", { class: "small muted" }, `Sources: ${research.sourceQuality ?? "—"} quality · ${(research.sources ?? []).map((entry) => `${entry.sourceId}${entry.truncated ? " (cut)" : ""}`).join(", ") || "none"}${(research.cwe ?? []).length > 0 ? ` · ${research.cwe.join(", ")}` : ""}`),
+        research.publicPocFound ? h("p", { class: "small" }, "A public PoC is referenced; the system does not fetch or run it. The reviewer reads it themselves.") : null,
+        (research.failures ?? []).length === 0 ? null : h("p", { class: "small muted" }, `Not reached: ${research.failures.map((failure) => `${failure.provider} (${failure.reason})`).join("; ")}`),
+        (research.references ?? []).length === 0 ? null : h("details", {}, h("summary", { class: "small" }, `${research.references.length} reference(s)`),
+          h("ul", { class: "small" }, ...research.references.map((reference) => h("li", {}, h("span", { class: "code" }, reference.url), reference.tags.length > 0 ? ` · ${reference.tags.join(", ")}` : "")))),
+        table(["Evidence", "Source", "Quote"], (assessment.evidence ?? []).map((entry) => [entry.kind, entry.sourceId, h("span", { class: "cell-wrap small" }, `“${entry.quote}”`)]), { empty: "No quote survived the check against its source." }),
+        ...lists.filter(([, entries]) => Array.isArray(entries) && entries.length > 0)
+          .map(([label, entries]) => h("div", {}, h("span", { class: "small" }, label), h("ul", { class: "small muted" }, ...entries.map((entry) => h("li", {}, entry))))),
+        lab.artifactDigest === undefined ? null : h("p", { class: "small muted code" }, `digest ${lab.artifactDigest}`),
+        lab.target === undefined ? null : h("p", { class: "small muted" }, lab.target.strategy === "image" ? `Target: ${lab.target.image}@${lab.target.digest}, port ${lab.target.port}, version ${lab.target.version ?? "not given"}` : `Target: run by the operator, version ${lab.target.version ?? "not given"}`),
+        source === undefined ? null : h("div", { class: "stack" },
+          ...source.files.map((file) => h("details", {}, h("summary", { class: "small code" }, `${file.path} · ${file.sha256.slice(0, 12)}`), h("pre", { class: "code" }, file.content))),
+          // Kept for every kit, a blocked one included: what the reviewer of a refusal reads.
+          text(source.pocSource) === "" ? null : h("details", {}, h("summary", { class: "small" }, "The model's answer, as received"), h("pre", { class: "code" }, source.pocSource)),
+          // Only here, under the files just read, and for their digest.
+          lab.state === "proposed" && can("lab.approve") && (!mine(lab) || labSelfApprove)
+            ? h("div", { class: "form-actions" }, h("button", { type: "button", class: "btn-primary", title: "Approves exactly the files shown above; a kit that changed is refused", onClick: (event) => void decide(event.currentTarget, lab, "approve") }, "Approve these files"))
+            : null,
+        ),
+      )
+    }
+    const target = (values) => {
+      const version = text(values.version) === "" ? {} : { version: text(values.version) }
+      if (values.strategy === "image") return { strategy: "image", image: text(values.image), digest: text(values.digest), port: Number(values.port), ...version }
+      if (values.strategy === "external") return { strategy: "external", ...version }
+      return undefined
+    }
+    const form = !canManage ? null : h("form", { class: "stack", onSubmit: async (event) => {
+      event.preventDefault()
+      const values = formData(event.currentTarget)
+      const button = event.currentTarget.querySelector("button[type=submit]")
+      button.disabled = true
+      try {
+        const payload = await post(labsPath, { cveId: text(values.cveId), target: target(values), sources: text(values.source) === "" ? [] : [values.source] })
+        toast(`Kit #${payload.data?.generation} is being made: read, assessed and checked by code before anyone may approve it.`)
+        void refresh()
+      } catch (error) {
+        toast(error.message, "error")
+      } finally {
+        button.disabled = false
+      }
+    } },
+      h("div", { class: "form-row" },
+        h("div", { class: "field" }, h("label", {}, "CVE"), set.cveIds.length > 0
+          ? h("select", { name: "cveId" }, ...set.cveIds.map((id) => h("option", { value: id }, id)))
+          : h("input", { name: "cveId", type: "text", required: true, placeholder: "CVE-2024-12345" })),
+        h("div", { class: "field" }, h("label", {}, "Target"), h("select", { name: "strategy" }, h("option", { value: "image" }, "an image I name"), h("option", { value: "external" }, "a target I run myself"))),
+        h("div", { class: "field" }, h("label", {}, "Version"), h("input", { name: "version", type: "text", required: true, placeholder: "the version you deploy" })),
+      ),
+      h("div", { class: "form-row" },
+        h("div", { class: "field" }, h("label", {}, "Image"), h("input", { name: "image", type: "text", placeholder: "vulhub/product:2.3.0" })),
+        h("div", { class: "field" }, h("label", {}, "Digest"), h("input", { name: "digest", type: "text", placeholder: "sha256:…" })),
+        h("div", { class: "field" }, h("label", {}, "Port"), h("input", { name: "port", type: "number", min: "1", max: "65535" })),
+      ),
+      h("div", { class: "field" }, h("label", {}, "More source (optional)"), h("textarea", { name: "source", rows: "3", placeholder: "Text to add to the assessment, masked before it is read" })),
+      h("div", { class: "form-actions" }, h("button", { class: "btn-primary", type: "submit" }, "Make lab kit")),
+    )
+    void refresh()
+    return h("div", { class: "stack" },
+      h("strong", {}, "Lab kits"),
+      h("p", { class: "small muted" }, "The server never runs a PoC, a container or a kit. A kit's reproducer is written by a model, scanned by code (best-effort) and downloadable only after a person holding lab.approve approves it."),
+      form,
+      list,
+      detail,
+    )
+  }
+
   function setCard(set) {
     const proposed = set.state === "proposed"
     const keep = new Map(set.observables.map((observable) => [observable.position, observable.kept]))
@@ -2550,17 +2763,76 @@ export async function observables() {
         button.disabled = false
       }
     }
-    const labForm = h("form", { class: "form-row", onSubmit: (event) => {
+    const runs = Array.isArray(set.runs) ? set.runs : []
+    const runsPath = `/api/observables/${encodeURIComponent(set.id)}/runs`
+    const instant = (value) => (text(value) === "" ? undefined : new Date(value).toISOString())
+    // One form reports any run of the set: when it ran, what the target showed, and how a hunt of it read.
+    const reportForm = runs.length === 0 ? null : h("form", { class: "stack", onSubmit: (event) => {
       event.preventDefault()
       const values = formData(event.currentTarget)
-      void act(event.currentTarget.querySelector("button"), `/api/observables/${encodeURIComponent(set.id)}/lab`,
-        { result: values.result, ...(text(values.runId) === "" ? {} : { runId: text(values.runId) }), ...(text(values.note) === "" ? {} : { note: text(values.note) }) },
-        () => "Lab replay recorded.")
+      const body = {
+        startedAt: instant(values.startedAt),
+        endedAt: instant(values.endedAt),
+        outcome: values.outcome === "failed" ? "failed" : undefined,
+        proofText: text(values.proofText) === "" ? undefined : values.proofText,
+        result: values.result === "" ? undefined : values.result,
+        huntRunId: text(values.huntRunId) === "" ? undefined : text(values.huntRunId),
+        note: text(values.note) === "" ? undefined : text(values.note),
+      }
+      void act(event.currentTarget.querySelector("button"), `${runsPath}/${encodeURIComponent(values.run)}`, body, (payload) => `Run reported: reproduction ${payload.data?.validation ?? "unchanged"}.`)
     } },
-      h("div", { class: "field" }, h("label", {}, "Lab replay"), h("select", { name: "result" }, h("option", { value: "caught" }, "caught by the hunt"), h("option", { value: "missed" }, "missed by the hunt"))),
-      h("div", { class: "field" }, h("label", {}, "Hunt run id"), h("input", { name: "runId", type: "text", value: set.huntRunId ?? "", placeholder: "the run that hunted the lab replay" })),
-      h("div", { class: "field" }, h("label", {}, "Note"), h("input", { name: "note", type: "text", placeholder: "what was replayed, where" })),
-      h("div", { class: "field" }, h("label", {}, "\u00a0"), h("div", {}, h("button", { type: "submit" }, "Record"))),
+      h("div", { class: "form-row" },
+        h("div", { class: "field" }, h("label", {}, "Report run"), h("select", { name: "run" }, ...runs.map((run) => h("option", { value: run.id }, run.marker)))),
+        h("div", { class: "field" }, h("label", {}, "Started"), h("input", { name: "startedAt", type: "datetime-local" })),
+        h("div", { class: "field" }, h("label", {}, "Ended"), h("input", { name: "endedAt", type: "datetime-local" })),
+        h("div", { class: "field" }, h("label", {}, "Outcome"), h("select", { name: "outcome" }, h("option", { value: "" }, "ran"), h("option", { value: "failed" }, "failed: the flaw was not reached"))),
+      ),
+      h("div", { class: "field" }, h("label", {}, "What the target showed"), h("textarea", { name: "proofText", rows: "3", placeholder: "Paste the response, file listing or command output. The reproduction is verified only if it holds the run's marker." })),
+      h("div", { class: "form-row" },
+        h("div", { class: "field" }, h("label", {}, "A hunt of this run"), h("select", { name: "result" }, h("option", { value: "" }, "not judged"), h("option", { value: "caught" }, "caught by the hunt"), h("option", { value: "missed" }, "missed by the hunt"))),
+        h("div", { class: "field" }, h("label", {}, "Hunt run id"), h("input", { name: "huntRunId", type: "text", value: set.huntRunId ?? "", placeholder: "the run that hunted the lab replay" })),
+        h("div", { class: "field" }, h("label", {}, "Note"), h("input", { name: "note", type: "text", placeholder: "what was replayed, where" })),
+        h("div", { class: "field" }, h("label", {}, "\u00a0"), h("div", {}, h("button", { type: "submit" }, "Report"))),
+      ),
+    )
+    const runsBlock = set.state !== "approved" ? null : h("div", { class: "stack" },
+      h("div", { class: "inline-actions" },
+        h("strong", {}, "Lab runs"),
+        canManage ? h("button", { type: "button", onClick: (event) => void act(event.currentTarget, runsPath, {}, (payload) => `Run created. Put its marker into what you send: ${payload.data?.marker}`) }, "New lab run") : null,
+      ),
+      table(
+        ["Marker", "Ran", "Reproduction", "Telemetry", "Detection", "Hunt", "Note", ""],
+        runs.map((run) => [
+          h("div", {}, h("span", { class: "code" }, run.marker), run.labId === undefined ? null : h("div", { class: "small muted" }, `made with lab kit ${run.labId}`)),
+          run.startedAt === undefined ? "not reported" : windowText({ earliest: run.startedAt, latest: run.endedAt ?? run.startedAt }),
+          pill(run.validation, LAB_TONE[run.validation] ?? "neutral"),
+          pill(run.telemetry, LAB_TONE[run.telemetry] ?? "neutral"),
+          pill(run.detection, LAB_TONE[run.detection] ?? "neutral"),
+          run.analystResult === undefined
+            ? "—"
+            : h("span", {}, pill(run.analystResult.result, run.analystResult.result === "caught" ? "supported" : "refuted"), ` by ${run.analystResult.by}`, run.analystResult.huntRunId ? h("a", { href: `#/hunts?run=${encodeURIComponent(run.analystResult.huntRunId)}` }, " · run") : null),
+          h("span", { class: "cell-wrap small muted" }, run.note ?? ""),
+          canHunt && run.startedAt !== undefined
+            ? h("button", { type: "button", title: "Searches the lab index for this run's marker and for each kept value", onClick: (event) => void act(event.currentTarget, `${runsPath}/${encodeURIComponent(run.id)}/check`, {}, (payload) => `Checked: telemetry ${payload.data?.telemetry}, detection ${payload.data?.detection}.`) }, run.checkedAt === undefined ? "Check" : "Check again")
+            : "",
+        ]),
+        { scroll: true, empty: "No lab run yet. Create one before replaying: its marker is what ties the lab's events to the run." },
+      ),
+      ...runs.filter((run) => run.checkedAt !== undefined).map((run) =>
+        h("details", {},
+          h("summary", { class: "small" }, `What the check of ${run.marker} saw · ${new Date(run.checkedAt).toLocaleString()} by ${run.checkedBy}`),
+          table(
+            ["Looked for", "Result", "Searches"],
+            run.evidence.filter((entry) => entry.source === "lab-check").map((entry) => [
+              entry.position === undefined ? "the run's marker" : h("span", { class: "code" }, entry.detail?.value ?? `value ${entry.position}`),
+              pill(LAB_CHECK_LABEL[entry.result] ?? entry.result, LAB_TONE[entry.result] ?? "neutral"),
+              h("span", { class: "cell-wrap small code" }, (entry.position === undefined ? [entry.detail] : entry.detail?.searches ?? []).map((search) => `${search.spl} → ${search.status === "ok" ? `${search.events} event(s)` : `${search.status}: ${search.reason}`}`).join("\n")),
+            ]),
+            { scroll: true },
+          ),
+        ),
+      ),
+      canManage ? reportForm : null,
     )
     return tile({
       span: "12",
@@ -2571,7 +2843,6 @@ export async function observables() {
         set.summary === "" ? null : h("p", {}, set.summary),
         table(["Keep", "Stage", "Kind", "Value", "In the source"], rows, { empty: "The reading model found no value specific enough to search. Reject this set or read a fuller source." }),
         set.note === undefined ? null : h("p", { class: "small muted" }, `${set.decidedBy}: ${set.note}`),
-        set.lab === undefined ? null : h("p", { class: "small" }, pill(`lab: ${set.lab.result}`, set.lab.result === "caught" ? "supported" : "refuted"), ` by ${set.lab.by}`, set.lab.runId ? h("a", { href: `#/hunts?run=${encodeURIComponent(set.lab.runId)}` }, " · run") : null, set.lab.note ? ` — ${set.lab.note}` : ""),
         h("div", { class: "inline-actions" },
           proposed && canManage ? h("button", { type: "button", class: "btn-primary", onClick: (event) => void act(event.currentTarget, `/api/observables/${encodeURIComponent(set.id)}/approve`, { kept: [...keep].filter(([, kept]) => kept).map(([position]) => position) }, () => "Approved: a hunt can start from the kept values.") }, "Approve kept") : null,
           proposed && canManage ? h("button", { type: "button", class: "btn-danger", onClick: (event) => void act(event.currentTarget, `/api/observables/${encodeURIComponent(set.id)}/reject`, {}, () => "Rejected.") }, "Reject") : null,
@@ -2583,18 +2854,20 @@ export async function observables() {
           h("button", { type: "button", onClick: (event) => void showSource(event.currentTarget) }, "Source"),
         ),
         source,
-        set.state === "approved" && canManage ? labForm : null,
+        set.state === "approved" && labKits ? labsBlock(set) : null,
+        runsBlock,
       ),
     })
   }
 
   const count = (state) => sets.filter((set) => set.state === state).length
+  const judged = (set, result) => (Array.isArray(set.runs) ? set.runs : []).some((run) => run.analystResult?.result === result)
   return [
     pageIntro("Evidence", "Exploit intel", "From an advisory, writeup, report, patch or PoC to what exploitation leaves in logs, and a hunt for it. Sources are read as text, masked first; nothing is run here. Replay a PoC only in a lab, and record whether the hunt caught it."),
     metricCard("Awaiting review", String(count("proposed")), "read, not yet hunted", "R", "amber"),
     metricCard("Approved", String(count("approved")), "a hunt can start from them", "A", "mint"),
-    metricCard("Caught in the lab", String(sets.filter((set) => set.lab?.result === "caught").length), "replayed by a person, caught by the hunt", "L", "blue"),
-    metricCard("Missed in the lab", String(sets.filter((set) => set.lab?.result === "missed").length), "the hunt needs other values or telemetry", "M", "slate"),
+    metricCard("Caught in the lab", String(sets.filter((set) => judged(set, "caught")).length), "replayed by a person, caught by the hunt", "L", "blue"),
+    metricCard("Missed in the lab", String(sets.filter((set) => judged(set, "missed")).length), "the hunt needs other values or telemetry", "M", "slate"),
     tile({ span: "12", label: "Read a source", body: unavailable !== undefined ? h("p", { class: "small muted" }, unavailable) : form }),
     ...(unavailable !== undefined ? [] : sets.map(setCard)),
     unavailable === undefined && sets.length === 0 ? tile({ span: "12", label: "Sets", body: emptyState("No source read yet", "Paste an advisory or a PoC above.") }) : null,

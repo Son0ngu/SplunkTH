@@ -22,6 +22,7 @@ export type Capability =
   | "response.approve"
   | "intel.read"
   | "intel.manage"
+  | "lab.approve"
   | "asset.manage"
   | "finding.triage"
   | "soc.manage"
@@ -55,6 +56,7 @@ export const CAPABILITIES: readonly Capability[] = [
   "response.approve",
   "intel.read",
   "intel.manage",
+  "lab.approve",
   "asset.manage",
   "finding.triage",
   "soc.manage",
@@ -80,7 +82,7 @@ export const ROLE_CAPABILITIES: Readonly<Record<Role, readonly Capability[]>> = 
   "analyst-t2": ["hunt.read", "hunt.start", "hunt.approve-plan", "evidence.approve", "program.record", "data.read", "data.unmask", "case.read", "case.dispose", "case.escalate", "response.propose", "intel.read", "finding.triage", "chat.link"],
   hunter: ["hunt.read", "hunt.start", "hunt.approve-plan", "evidence.approve", "program.record", "data.read", "data.unmask", "case.read", "intel.read", "chat.link"],
   "intel-analyst": ["hunt.read", "hunt.start", "data.read", "intel.read", "intel.manage", "asset.manage", "finding.triage", "chat.link"],
-  "soc-manager": ["hunt.read", "hunt.start", "hunt.approve-plan", "evidence.approve", "detection.review", "program.record", "data.read", "data.unmask", "case.read", "case.dispose", "case.escalate", "response.propose", "response.approve", "intel.read", "intel.manage", "asset.manage", "finding.triage", "soc.manage", "audit.read", "chat.link"],
+  "soc-manager": ["hunt.read", "hunt.start", "hunt.approve-plan", "evidence.approve", "detection.review", "program.record", "data.read", "data.unmask", "case.read", "case.dispose", "case.escalate", "response.propose", "response.approve", "intel.read", "intel.manage", "lab.approve", "asset.manage", "finding.triage", "soc.manage", "audit.read", "chat.link"],
   admin: ["admin.platform"],
   auditor: ["hunt.read", "case.read", "intel.read", "audit.read"],
 }
@@ -110,6 +112,7 @@ export const CAPABILITY_INFO: Readonly<Record<Capability, { readonly area: strin
   "response.approve": { area: "Response", label: "Approve a response action" },
   "intel.read": { area: "Intelligence", label: "See vulnerabilities, findings and sources" },
   "intel.manage": { area: "Intelligence", label: "Manage intelligence sources and schedules" },
+  "lab.approve": { area: "Intelligence", label: "Approve a lab kit for download" },
   "asset.manage": { area: "Intelligence", label: "Manage the asset inventory" },
   "finding.triage": { area: "Intelligence", label: "Triage exposure findings" },
   "soc.manage": { area: "Administration", label: "Manage SOC settings" },

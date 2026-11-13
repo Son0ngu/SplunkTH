@@ -8,6 +8,7 @@ a route changes this file in the same task.
 - [Identity and audit](#identity-and-audit) (P2)
 - [Model plane](#model-plane) (P1)
 - [ChatOps](#chatops) (CH)
+- [Exploit intel, lab runs and lab kits](#exploit-intel-lab-runs-and-lab-kits) (implemented)
 - [Intelligence](#intelligence) (P3)
 - [Assets](#assets) (P3)
 - [Findings, leaks, watchlist](#findings-leaks-watchlist) (P3)
@@ -188,6 +189,85 @@ export interface ChatLinkResponse {
 export interface ChatStatusResponse {
   readonly channels: readonly { readonly channel: string; readonly lastPollAt?: string; readonly lastError?: string }[]
   readonly outbox: { readonly queued: number; readonly failed: number }
+}
+```
+
+## Exploit intel, lab runs and lab kits
+
+Implemented (`src/cli/frontend-server.ts`). Every route needs the database:
+without `SPLUNKTH_DATABASE_URL` it is `503`. Errors from the stores are `404`
+(no such set, run or lab) and `409` (a state that does not allow the act); an
+id with a malformed percent-escape is `400`.
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/observables` | `intel.read` | Every set with its lab runs, newest first; `readingModel`, `labKits`, `labSelfApprove` say what this deployment allows |
+| `POST /api/observables` | `intel.manage` | `{ title, sourceKind, text }`: read a source into a proposed set; `201`; `200` with `reused: true` for a source read before; `400` for a text over 40,000 characters; `503` without a reading model; `502` when the model fails |
+| `GET /api/observables/:id` | `intel.read` | One set with its masked source and runs |
+| `POST /api/observables/:id/approve` | `intel.manage` | `{ kept?, note? }`; `409` when not proposed or nothing kept |
+| `POST /api/observables/:id/reject` | `intel.manage` | `{ note? }`; `409` when not proposed |
+| `POST /api/observables/:id/hunt` | `hunt.start` | `{ approvalMode? }`: a hunt from the kept values; `202`; `400` for a mode that is not one; `403` for a mode above `SPLUNKTH_MAX_APPROVAL_MODE`; `409` when not approved |
+| `POST /api/observables/:id/runs` | `intel.manage` | `{ labId?, note? }`: a lab run with its correlation id; `201`; `409` when the set is not approved or `labId` names a kit that is not `approved`; `404` when `labId` is not a kit of this set |
+| `POST /api/observables/:id/runs/:runId` | `intel.manage` | `{ startedAt?, endedAt?, outcome?, proofText?, result?, huntRunId?, note? }`: report a run; `validation` is set by code; `400` for a bad time, an end before the start in one report, a `proofText` over 4,000 characters or an unknown `huntRunId`; `409` for an end before a start reported earlier |
+| `POST /api/observables/:id/runs/:runId/check` | `hunt.start` | Lab check over `SPLUNKTH_LAB_INDEX`; `409` before the start is reported, without a lab index, or wider than 7 days; `503` without a Splunk evidence plane |
+| `POST /api/observables/:id/labs` | `intel.manage` | `{ cveId, target, sources? }`: begin a kit; `202` with `{ labId, state: "generating", generation }`; `400` bad CVE, a CVE the set does not name, no target, a target without a version, a bad target or sources; `409` set not approved or a generation of that CVE still running; `503` without a reading model |
+| `GET /api/observables/:id/labs` | `intel.read` | The set's kits, newest first, with each file's path and sha256 |
+| `GET /api/observables/:id/labs/:labId` | `intel.read` | One kit with `research`, `assessment`, `safety` |
+| `GET /api/observables/:id/labs/:labId/source` | `intel.manage` | Every file's content and the model's answer, to read before a decision |
+| `GET /api/observables/:id/labs/:labId/files/:path` | `intel.manage` | One file as an attachment; `409` unless `approved`; `404` unless `path` is exactly one of the kit's |
+| `POST /api/observables/:id/labs/:labId/approve` | `lab.approve` | `{ expectedDigest, note? }`; `400` for a digest that is not 64 hex digits; `403` (`capability: "intel.manage"`) for an approver who cannot read the files; `409` when not `proposed`, the digest differs, or the approver asked for the kit (unless `SPLUNKTH_LAB_SELF_APPROVE=on`) |
+| `POST /api/observables/:id/labs/:labId/reject` | `lab.approve` | `{ note? }`: reject a `proposed`, `blocked` or `inconclusive` kit, or withdraw the approval of an `approved` one (its files are no longer downloaded; `note` then keeps who had approved it); `409` for any other state |
+
+Every `/labs` route answers `403` while `SPLUNKTH_POC_LAB` is off. `target` is
+`{ strategy: "image", image, digest: "sha256:<64 hex>", port, version }` or
+`{ strategy: "external", version }`; an external target's URL is never taken.
+A kit is a reproducer, so a target and its version are required.
+
+```ts
+export interface PocLab {
+  readonly id: string
+  readonly setId: string
+  readonly cveId: string
+  readonly generation: number
+  readonly state: "generating" | "failed" | "proposed" | "approved" | "rejected" | "blocked" | "inconclusive"
+  readonly mode?: "benign-reproducer" | "insufficient-evidence"
+  readonly target?: { readonly strategy: "image" | "external"; readonly image?: string; readonly digest?: string; readonly port?: number; readonly version?: string }
+  readonly title: string
+  readonly reason: string
+  readonly model: string
+  readonly artifactDigest?: string
+  readonly createdBy: string
+  readonly createdAt: string
+  readonly decidedBy?: string
+  readonly decidedAt?: string
+  readonly selfApproved: boolean
+  readonly note?: string
+  readonly manifest: readonly { readonly path: string; readonly sha256: string }[]
+  /** By id only. An `analyst-input` source's text is masked; a fetched record or patch is kept as fetched. */
+  readonly research?: {
+    readonly cveId: string
+    readonly cwe: readonly string[]
+    readonly affected: readonly { readonly product?: string; readonly versions: readonly string[]; readonly ranges: readonly { readonly introduced?: string; readonly fixed?: string; readonly lastAffected?: string }[] }[]
+    readonly references: readonly { readonly url: string; readonly tags: readonly string[] }[]
+    readonly sources: readonly { readonly sourceId: string; readonly sourceType: "analyst-input" | "nvd" | "github-advisory" | "cve-record" | "patch"; readonly url?: string; readonly text: string; readonly truncated: boolean; readonly digest: string }[]
+    readonly publicPocFound: boolean
+    readonly sourceQuality: "high" | "medium" | "low"
+    readonly fetchedAt: string
+    readonly failures: readonly { readonly provider: string; readonly reason: string }[]
+  }
+  /** By id only. `gate` says why code did not grant a reproducer. */
+  readonly assessment?: {
+    readonly feasibility?: "benign-reproducer" | "insufficient-evidence"
+    readonly reason: string
+    readonly title: string
+    readonly missingRequirements: readonly string[]
+    readonly evidence: readonly { readonly kind: "vulnerability-mechanism" | "trigger-condition" | "affected-version" | "expected-telemetry" | "patch-change"; readonly sourceId: string; readonly quote: string }[]
+    readonly droppedEvidence: number
+    readonly assumptions: readonly string[]
+    readonly gate: readonly string[]
+  }
+  /** By id only. */
+  readonly safety?: { readonly passed: boolean; readonly notAProof: true; readonly findings: readonly string[] }
 }
 ```
 

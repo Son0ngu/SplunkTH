@@ -272,4 +272,102 @@ CREATE TABLE observables (
 );
 `,
   },
+  {
+    id: 10,
+    name: "lab_runs",
+    // Every replay of a set in a lab, where migration 9 kept only the last
+    // result. A run carries a correlation id the person puts into what they
+    // send, so its telemetry can be told from anything else in the lab index.
+    // validation_status: what the target showed (set by code from the proof a
+    // person pastes). telemetry_status, detection_status: what a lab check's
+    // searches saw. analyst_result: a person's reading of a hunt, as before.
+    // lab_evidence: the proof text, and one row per search a lab check ran.
+    sql: `
+CREATE TABLE lab_runs (
+  id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  set_id            BIGINT NOT NULL REFERENCES observable_sets(id) ON DELETE CASCADE,
+  lab_id            BIGINT,
+  correlation_id    TEXT NOT NULL UNIQUE,
+  started_at        TEXT,
+  ended_at          TEXT,
+  note              TEXT,
+  created_by        TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  validation_status TEXT NOT NULL DEFAULT 'not-tested' CHECK (validation_status IN ('not-tested', 'attempted', 'verified', 'failed', 'inconclusive')),
+  telemetry_status  TEXT NOT NULL DEFAULT 'not-checked' CHECK (telemetry_status IN ('not-checked', 'observed', 'not-observed', 'inconclusive')),
+  detection_status  TEXT NOT NULL DEFAULT 'not-tested' CHECK (detection_status IN ('not-tested', 'matched', 'not-matched', 'inconclusive')),
+  checked_by        TEXT,
+  checked_at        TEXT,
+  analyst_result    TEXT CHECK (analyst_result IN ('caught', 'missed')),
+  hunt_run_id       TEXT,
+  result_by         TEXT,
+  result_at         TEXT
+);
+CREATE INDEX lab_runs_by_set ON lab_runs(set_id, created_at DESC);
+
+CREATE TABLE lab_evidence (
+  id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  run_id   BIGINT NOT NULL REFERENCES lab_runs(id) ON DELETE CASCADE,
+  source   TEXT NOT NULL CHECK (source IN ('target-proof', 'lab-check')),
+  position INTEGER,
+  result   TEXT NOT NULL,
+  detail   TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX lab_evidence_by_run ON lab_evidence(run_id);
+
+INSERT INTO lab_runs (set_id, correlation_id, note, created_by, created_at, validation_status, analyst_result, hunt_run_id, result_by, result_at)
+  SELECT id, 'legacy-' || id, lab_note, lab_by, lab_at, 'attempted', lab_result, lab_run_id, lab_by, lab_at
+  FROM observable_sets WHERE lab_result IS NOT NULL;
+
+ALTER TABLE observable_sets
+  DROP COLUMN lab_result, DROP COLUMN lab_run_id, DROP COLUMN lab_by, DROP COLUMN lab_at, DROP COLUMN lab_note;
+`,
+  },
+  {
+    id: 11,
+    name: "poc_labs",
+    // A lab kit for one CVE of an approved set. state and mode are set by code
+    // (planning/poc-lab.ts) from the model's quoted evidence, the operator's
+    // target and the scan; generating and failed are the generation's own
+    // states, failed meaning the model did not answer, not that evidence was
+    // missing. research, assessment, safety: JSON. poc_source: the model's
+    // answer as received. artifact_digest: sha256 of the sorted (path, sha256)
+    // list, which an approval must name. poc_lab_files has no update path.
+    sql: `
+CREATE TABLE poc_labs (
+  id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  set_id          BIGINT NOT NULL REFERENCES observable_sets(id) ON DELETE CASCADE,
+  cve_id          TEXT NOT NULL,
+  generation      INTEGER NOT NULL,
+  state           TEXT NOT NULL CHECK (state IN ('generating', 'failed', 'proposed', 'approved', 'rejected', 'blocked', 'inconclusive')),
+  mode            TEXT CHECK (mode IN ('benign-reproducer', 'insufficient-evidence')),
+  target          TEXT NOT NULL DEFAULT '{}',
+  title           TEXT NOT NULL DEFAULT '',
+  reason          TEXT NOT NULL DEFAULT '',
+  model           TEXT NOT NULL,
+  research        TEXT NOT NULL DEFAULT '{}',
+  assessment      TEXT NOT NULL DEFAULT '{}',
+  safety          TEXT NOT NULL DEFAULT '{}',
+  poc_source      TEXT NOT NULL DEFAULT '',
+  artifact_digest TEXT,
+  created_by      TEXT NOT NULL,
+  created_at      TEXT NOT NULL,
+  decided_by      TEXT,
+  decided_at      TEXT,
+  self_approved   INTEGER NOT NULL DEFAULT 0 CHECK (self_approved IN (0, 1)),
+  note            TEXT,
+  UNIQUE (set_id, cve_id, generation)
+);
+
+CREATE TABLE poc_lab_files (
+  lab_id  BIGINT NOT NULL REFERENCES poc_labs(id) ON DELETE CASCADE,
+  path    TEXT NOT NULL,
+  sha256  TEXT NOT NULL,
+  content TEXT NOT NULL,
+  PRIMARY KEY (lab_id, path)
+);
+
+ALTER TABLE lab_runs ADD CONSTRAINT lab_runs_lab FOREIGN KEY (lab_id) REFERENCES poc_labs(id) ON DELETE SET NULL;
+`,
+  },
 ]

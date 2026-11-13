@@ -47,8 +47,8 @@ these cards; the next one to hand out is P0-04. Their tests are
 Where the code differs from a card, the card's **As built** section says how.
 Three things later cards must know:
 
-- `MIGRATIONS` already holds migration 1, `hunt_graph` (`DATA-MODEL.md`). The
-  next migration takes id 2.
+- `MIGRATIONS` already holds migrations 1 to 11, `hunt_graph` to `poc_labs`
+  (`DATA-MODEL.md` lists each). The next migration takes id 12.
 - Tests that use the store need a PostgreSQL database and run under
   `npm run test:db`; `npm test` skips them (`CONVENTIONS.md`, Tests that need
   the store). The console needs no database until card P2-04, which makes it

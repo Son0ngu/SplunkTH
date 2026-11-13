@@ -1046,6 +1046,7 @@ export class HuntController {
       routine: [...this.#routine.values()],
       recalled: this.#recalledLabels(),
       open: this.#openQuestions,
+      ...(this.#seeds.length === 0 ? {} : { seeds: { origin: SEED_FIELD, values: this.#seeds.map((seed) => seed.value) } }),
     })
     return {
       huntId: input.huntId,

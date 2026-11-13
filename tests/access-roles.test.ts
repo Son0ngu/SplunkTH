@@ -6,7 +6,7 @@ import { CAPABILITIES, parseRole, ROLE_CAPABILITIES, ROLES } from "../src/access
 
 describe("console roles and capabilities", () => {
   test("lists every closed-set member once", () => {
-    assert.equal(CAPABILITIES.length, 21)
+    assert.equal(CAPABILITIES.length, 22)
     assert.equal(new Set(CAPABILITIES).size, CAPABILITIES.length)
     assert.equal(new Set(ROLES).size, ROLES.length)
   })
@@ -15,6 +15,7 @@ describe("console roles and capabilities", () => {
     assert.deepEqual(ROLE_CAPABILITIES.admin, ["admin.platform"])
     assert.equal(ROLES.filter((role) => ROLE_CAPABILITIES[role].includes("detection.review")).length, 1)
     assert.equal(ROLES.filter((role) => ROLE_CAPABILITIES[role].includes("response.approve")).length, 1)
+    assert.equal(ROLES.filter((role) => ROLE_CAPABILITIES[role].includes("lab.approve")).length, 1)
   })
 
   test("gives the unauthenticated legacy operator every capability", () => {

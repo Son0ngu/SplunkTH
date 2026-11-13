@@ -350,6 +350,12 @@ export class SplOptimizer {
         reason: "the tstats path supports only the count shape; raw search used",
       }
     }
+    if ((intent.terms ?? []).length > 0) {
+      return {
+        useDataModel: false,
+        reason: "the search follows a literal value, which tstats cannot express; raw search used",
+      }
+    }
     if (!this.#allowDataModels) {
       return {
         useDataModel: false,

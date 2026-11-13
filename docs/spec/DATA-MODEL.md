@@ -26,7 +26,9 @@ index of the run files.
 | [`hunt_memory`](#hunt_memory) | `analyst_verdicts`, `telemetry_catalogue` | implemented (id 6) |
 | [`hunt_runs`](#hunt_runs) | `hunt_runs` | implemented (id 7) |
 | [`brief_vocabulary`](#brief_vocabulary) | `brief_vocabulary`, `brief_readings`, `unsupported_needs` | implemented (id 8) |
-| [`exploit_observables`](#exploit_observables) | `observable_sets`, `observables` | implemented (id 9) |
+| [`exploit_observables`](#exploit_observables) | `observable_sets`, `observables` | implemented (id 9, lab columns moved out by id 10) |
+| [`lab_runs`](#lab_runs) | `lab_runs`, `lab_evidence` | implemented (id 10; `lab_id` foreign key added by id 11) |
+| [`poc_labs`](#poc_labs) | `poc_labs`, `poc_lab_files` | implemented (id 11) |
 | [`audit_log`](#audit_log) | `audit_log` | P2-05 |
 | [`run_grants`](#run_grants) | `run_grants` | P2-04 |
 | [`kb_chunks`](#kb_chunks) | `kb_chunks` | P1-04 |
@@ -304,8 +306,9 @@ supplied (`runtime/observable-store.ts`, `planning/exploit-reader.ts`).
 (sha256 of the normalised text): `source_text` is the masked text the model
 read, never run. `cve_ids` (JSON) are read from the source by code. A set is
 `proposed` until an analyst approves or rejects it, once. `hunt_run_id` is the
-last hunt started from it; `lab_*` is a person's replay of the PoC in a lab and
-whether that hunt caught it.
+last hunt started from it. Migration 9 also kept one lab result per set in five
+`lab_*` columns, shown below as migration 9 created them; migration 10 moved
+them into [`lab_runs`](#lab_runs) and dropped them.
 
 `observables` holds the values, in the order read: `stage`, `kind` (checked
 against the list by code), the literal `value` and the `quote` around it. `kept`
@@ -345,6 +348,141 @@ CREATE TABLE observables (
   kept      INTEGER NOT NULL DEFAULT 1 CHECK (kept IN (0, 1)),
   PRIMARY KEY (set_id, position)
 );
+```
+
+## lab_runs
+
+Every replay of an approved observable set that a person ran in a lab
+(`runtime/lab-run-store.ts`, `runtime/lab-checker.ts`).
+
+`lab_runs` holds one row per replay. `correlation_id` is made when the run is
+created, before anything is sent; the run's marker is `splunkth-lab-` followed
+by it. `started_at` and `ended_at` are what the person reports. The three
+states are set by code, never chosen by a person: `validation_status` from the
+report (`verified` only when the pasted proof holds the marker, `inconclusive`
+when it does not, `failed` when the person says the flaw was not reached,
+`attempted` when only the period was reported),
+`telemetry_status` and `detection_status` from a lab check's searches.
+`analyst_result`, `hunt_run_id`, `result_by` and `result_at` are a person's
+reading of a hunt of the run. `lab_id` names the lab kit the run used, when
+there is one; migration 11 makes it a foreign key to `poc_labs` (`ON DELETE SET NULL`).
+
+`lab_evidence` holds what the states were read from: one `target-proof` row
+with the pasted text (`detail.text`; `result` is `marker-seen` or
+`marker-not-seen`), and for the newest check one `lab-check` row for the marker
+(`position` null; `result` is the telemetry state) and one per kept observable (`position`,
+`result` one of `matched`, `seen-uncorrelated`, `not-seen`, `unknown`, and the
+searches in `detail`). A new check replaces the rows of the one before.
+
+The migration also copies each `lab_result` migration 9 held into a run with
+`correlation_id` `legacy-<set id>` and drops the five `lab_*` columns.
+
+```sql
+CREATE TABLE lab_runs (
+  id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  set_id            BIGINT NOT NULL REFERENCES observable_sets(id) ON DELETE CASCADE,
+  lab_id            BIGINT,
+  correlation_id    TEXT NOT NULL UNIQUE,
+  started_at        TEXT,
+  ended_at          TEXT,
+  note              TEXT,
+  created_by        TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  validation_status TEXT NOT NULL DEFAULT 'not-tested' CHECK (validation_status IN ('not-tested', 'attempted', 'verified', 'failed', 'inconclusive')),
+  telemetry_status  TEXT NOT NULL DEFAULT 'not-checked' CHECK (telemetry_status IN ('not-checked', 'observed', 'not-observed', 'inconclusive')),
+  detection_status  TEXT NOT NULL DEFAULT 'not-tested' CHECK (detection_status IN ('not-tested', 'matched', 'not-matched', 'inconclusive')),
+  checked_by        TEXT,
+  checked_at        TEXT,
+  analyst_result    TEXT CHECK (analyst_result IN ('caught', 'missed')),
+  hunt_run_id       TEXT,
+  result_by         TEXT,
+  result_at         TEXT
+);
+CREATE INDEX lab_runs_by_set ON lab_runs(set_id, created_at DESC);
+
+CREATE TABLE lab_evidence (
+  id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  run_id   BIGINT NOT NULL REFERENCES lab_runs(id) ON DELETE CASCADE,
+  source   TEXT NOT NULL CHECK (source IN ('target-proof', 'lab-check')),
+  position INTEGER,
+  result   TEXT NOT NULL,
+  detail   TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX lab_evidence_by_run ON lab_evidence(run_id);
+
+INSERT INTO lab_runs (set_id, correlation_id, note, created_by, created_at, validation_status, analyst_result, hunt_run_id, result_by, result_at)
+  SELECT id, 'legacy-' || id, lab_note, lab_by, lab_at, 'attempted', lab_result, lab_run_id, lab_by, lab_at
+  FROM observable_sets WHERE lab_result IS NOT NULL;
+
+ALTER TABLE observable_sets
+  DROP COLUMN lab_result, DROP COLUMN lab_run_id, DROP COLUMN lab_by, DROP COLUMN lab_at, DROP COLUMN lab_note;
+```
+
+## poc_labs
+
+A lab kit for one CVE of an approved observable set
+(`planning/poc-lab.ts`, `runtime/poc-lab-store.ts`, `runtime/lab-generation.ts`).
+Written only with `SPLUNKTH_POC_LAB=on`.
+
+`poc_labs` holds one row per generation; `generation` counts from 1 per set and
+CVE, under an advisory lock, and a new one is refused while another is
+`generating`. `state` and `mode` are set by code, never by the model or a
+person, except `approved`/`rejected`: `generating` while it runs; `failed` when
+the model did not answer or answered badly (not a judgement on evidence; a
+restart also marks a running generation `failed`); otherwise `proposed`,
+`blocked` (the scan stopped the reproducer, no files) or `inconclusive`
+(`insufficient-evidence`, no files). `target` is the operator's target as JSON
+(an external target's URL is never stored). `research` is the research
+dossier as the model saw it (the analyst's text masked, public records as fetched), `assessment` the evidence that survived the quote check with the gate's
+reasons, `safety` the scan report (`notAProof: true`), `poc_source` the model's
+answer as received. `artifact_digest` is the sha256 of the sorted
+`path\0sha256\n` lines of the files; an approval must name it, and
+for an approval `decided_by` must differ from `created_by` unless
+`SPLUNKTH_LAB_SELF_APPROVE=on`, which sets `self_approved = 1`. A rejection
+may be anyone's who holds `lab.approve`, of a `proposed`, `blocked` or
+`inconclusive` kit, or of an `approved` one: that withdraws the approval, and
+`note` then begins with who had approved it and when.
+
+`poc_lab_files` holds a kit's files, flat names from a closed list
+(`README.md`, `poc.py`, `compose.yaml`, `commands.sh`, `expected.json`,
+`assessment.json`, `research.json`, `safety-report.json`),
+written once with the outcome; there is no update path.
+
+```sql
+CREATE TABLE poc_labs (
+  id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  set_id          BIGINT NOT NULL REFERENCES observable_sets(id) ON DELETE CASCADE,
+  cve_id          TEXT NOT NULL,
+  generation      INTEGER NOT NULL,
+  state           TEXT NOT NULL CHECK (state IN ('generating', 'failed', 'proposed', 'approved', 'rejected', 'blocked', 'inconclusive')),
+  mode            TEXT CHECK (mode IN ('benign-reproducer', 'insufficient-evidence')),
+  target          TEXT NOT NULL DEFAULT '{}',
+  title           TEXT NOT NULL DEFAULT '',
+  reason          TEXT NOT NULL DEFAULT '',
+  model           TEXT NOT NULL,
+  research        TEXT NOT NULL DEFAULT '{}',
+  assessment      TEXT NOT NULL DEFAULT '{}',
+  safety          TEXT NOT NULL DEFAULT '{}',
+  poc_source      TEXT NOT NULL DEFAULT '',
+  artifact_digest TEXT,
+  created_by      TEXT NOT NULL,
+  created_at      TEXT NOT NULL,
+  decided_by      TEXT,
+  decided_at      TEXT,
+  self_approved   INTEGER NOT NULL DEFAULT 0 CHECK (self_approved IN (0, 1)),
+  note            TEXT,
+  UNIQUE (set_id, cve_id, generation)
+);
+
+CREATE TABLE poc_lab_files (
+  lab_id  BIGINT NOT NULL REFERENCES poc_labs(id) ON DELETE CASCADE,
+  path    TEXT NOT NULL,
+  sha256  TEXT NOT NULL,
+  content TEXT NOT NULL,
+  PRIMARY KEY (lab_id, path)
+);
+
+ALTER TABLE lab_runs ADD CONSTRAINT lab_runs_lab FOREIGN KEY (lab_id) REFERENCES poc_labs(id) ON DELETE SET NULL;
 ```
 
 ## audit_log

@@ -77,6 +77,9 @@ ssh -N -L 127.0.0.1:3008:127.0.0.1:3008 user@splunk-host
 | Routine behaviour | The analyst orders a check of one entity for a daily routine (three days, a week, a month); a clean routine is proposed as known benign, a daily contact with the outside never is; once approved it is a label in hunts, never a filter |
 | Proposed findings | The planner names up to five entities, each with the searches that measured it; code reads the numbers and lists every measured outlier it did not name; an analyst confirms or rejects each |
 | Hunt summary | Searches, events, sources, period, plan coverage, measurements, entities and evidence, for every run |
+| Exploit intel | An advisory, writeup, patch or PoC read as text into the values exploitation leaves in logs; an analyst keeps or drops each, and a hunt starts from the kept values, with per-value seed coverage (`observed`, `searched, not observed`, `unknown`) |
+| Lab runs | A person's replay of a set in an isolated lab, tied to its events by a marker; a lab check searches the lab index for the marker and each kept value |
+| Lab kits | Off by default (`SPLUNKTH_POC_LAB`). For one CVE and a target with its version, a model may write a benign reproducer; code checks its quotes, the affected version and a deny-list, and a second person approves the exact files before they can be downloaded. The server never runs it |
 | Approval modes | Manual, plan, or auto accept; a new index, an unusual query and a detection proposal always wait for a person |
 | Query guard | Bounded window, named index, row and raw-event caps on every search |
 | Hunt graph | Live 3D graph of a hunt; selected hunts and all hunts combined, with a chosen entity limit kept by priority |
@@ -114,6 +117,8 @@ Every feature, with the exact screen, command and API route, is in
 - A finding the evidence rules do not carry stays a proposal; only a person
   confirms it, and the decision never rewrites the verdict.
 - There is no publish, deploy, enable or schedule route anywhere.
+- The server never runs a PoC, a container or a lab kit. A kit's scan is
+  best-effort and proves nothing; the person who approves it is the control.
 - The console binds to loopback, requires a per-run token, signs in local
   accounts with revocable sessions, and checks a capability on every route.
 

@@ -5,7 +5,8 @@
  * One set per source (by digest): the same text read again returns the set it
  * already made. A set is proposed until an analyst approves it, keeping or
  * dropping each observable; only an approved set may start a hunt. The source
- * is kept masked and is never run; a lab replay is a person's, recorded here.
+ * is kept masked and is never run; a lab replay is a person's, recorded as a
+ * lab run (`lab-run-store.ts`).
  */
 
 import type { Store } from "../../storage/database.ts"
@@ -30,7 +31,6 @@ export interface ObservableSet {
   readonly decidedAt?: string
   readonly note?: string
   readonly huntRunId?: string
-  readonly lab?: { readonly result: "caught" | "missed"; readonly runId?: string; readonly by: string; readonly at: string; readonly note?: string }
   readonly observables: readonly StoredObservable[]
   /** The masked source; only on a set read by id. */
   readonly sourceText?: string
@@ -64,7 +64,6 @@ export class PostgresObservableStore {
   }
 
   #set(row: Record<string, unknown>, observables: readonly StoredObservable[], withSource: boolean): ObservableSet {
-    const labResult = text(row["lab_result"])
     return {
       id: String(row["id"]),
       title: String(row["title"]),
@@ -79,17 +78,6 @@ export class PostgresObservableStore {
       ...(text(row["decided_at"]) === undefined ? {} : { decidedAt: text(row["decided_at"])! }),
       ...(text(row["note"]) === undefined ? {} : { note: text(row["note"])! }),
       ...(text(row["hunt_run_id"]) === undefined ? {} : { huntRunId: text(row["hunt_run_id"])! }),
-      ...(labResult === "caught" || labResult === "missed"
-        ? {
-            lab: {
-              result: labResult,
-              ...(text(row["lab_run_id"]) === undefined ? {} : { runId: text(row["lab_run_id"])! }),
-              by: String(row["lab_by"]),
-              at: String(row["lab_at"]),
-              ...(text(row["lab_note"]) === undefined ? {} : { note: text(row["lab_note"])! }),
-            },
-          }
-        : {}),
       observables,
       ...(withSource ? { sourceText: String(row["source_text"]) } : {}),
     }
@@ -193,16 +181,5 @@ export class PostgresObservableStore {
 
   async recordHunt(id: string, runId: string): Promise<void> {
     await (await this.#store()).query("UPDATE observable_sets SET hunt_run_id = $2 WHERE id = $1", [idOf(id), runId])
-  }
-
-  /** A person's lab replay: whether the hunt caught the PoC they ran in a lab. */
-  async recordLab(id: string, input: { readonly result: "caught" | "missed"; readonly by: string; readonly runId?: string; readonly note?: string }): Promise<ObservableSet> {
-    const current = await this.get(id)
-    if (current.state !== "approved") throw new ObservableSetError("only an approved set is replayed in a lab", 409)
-    await (await this.#store()).query(
-      "UPDATE observable_sets SET lab_result = $2, lab_run_id = $3, lab_by = $4, lab_at = $5, lab_note = $6 WHERE id = $1",
-      [idOf(id), input.result, input.runId ?? null, input.by, this.#now().toISOString(), input.note ?? null],
-    )
-    return await this.get(id)
   }
 }
