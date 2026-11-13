@@ -457,8 +457,12 @@ needs, the dimensions it says stand out (`volume`, `breadth`, `length`,
    brief") for up to 60 seconds.
 
 The model only chooses from the lists and must quote the brief for each choice;
-anything else is dropped. Where the table and the model disagree on the side,
-no side is assumed. A model that fails leaves the table's reading, with the
+anything else is dropped. The side is where the **actor** is (the client that
+sends, the host that downloads or runs), never where a destination or a remote
+site is: workstations fetching from outside sites act from inside. A brief
+about something rare or a one-off claims no dimension for that (rare is the
+opposite of volume); see the roadmap's limits. Where the table and the model
+disagree on the side, no side is assumed. A model that fails leaves the table's reading, with the
 reason shown on the plan. The analyst may change the reading when approving
 the plan, and the hunt acts on the approved one.
 
@@ -523,8 +527,12 @@ change to the code: the agent reads the field names and chooses.
 - A value followed into another source and found there is recorded as a
   `linkage` observation. A brief that speaks of stages ("followed by",
   "subsequently", "correlate", "chain") claims linkage, and is supported only
-  when one entity's value was found in a second source and its events there
-  were read.
+  when one entity's value was found in a second source and its events **there**
+  were read: a count of the value in that source, with a read of the first
+  source's events, does not carry it. The link has to be something the actor
+  touched (a file, a name, a destination, a process). The acting source's own
+  address found in a second source is the same actor seen twice: it is
+  recorded, and it carries no claim about stages.
 
 **Routine behaviour.** The hunt does not check routine by itself: a hunt that
 surfaces a hundred entities would read millions of events. The analyst orders

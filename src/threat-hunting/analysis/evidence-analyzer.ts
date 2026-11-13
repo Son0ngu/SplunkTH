@@ -550,12 +550,16 @@ export class EvidenceAnalyzer {
     // The brief may place the acting source inside or outside the estate. An
     // address in the source role on the other side is somebody else's activity.
     const scope = input.hypothesis.behavior.claimedSourceScope
-    const sourceFields = Object.entries(
-      input.mapping.mappings.find((entry) => entry.concept === input.intent.concept)?.fieldMapping ?? {},
+    // The fields that hold the acting source, in whichever telemetry showed the entity: read in a later
+    // stage's source, an entity is still the actor it was in the first.
+    const sourceFields = input.mapping.mappings.flatMap((entry) =>
+      Object.entries(entry.fieldMapping)
+        .filter(([role]) => role.startsWith("source"))
+        .map(([, field]) => field),
     )
-      .filter(([role]) => role.startsWith("source"))
-      .map(([, field]) => field)
     const misplaced: string[] = []
+    // Acting sources whose only link to a later stage is their own address found there.
+    const actors: { value: string; linkedTo: string[] }[] = []
     // Entities whose value was counted in a later stage's source, with those sources: counted there, not read there.
     const unread: { value: string; linkedTo: string[] }[] = []
     for (const entity of entities) {
@@ -573,6 +577,13 @@ export class EvidenceAnalyzer {
       // there; what it did there is in its events. The hypothesis is carried by a read of THOSE events, so
       // a read in the source that first showed the entity does not carry a claim about the next one.
       const links = own.filter((observation) => observation.dimension === "linkage")
+      // The actor's address is in every record of what the actor did. Finding it in a second source is the
+      // same actor seen twice: it says nothing about one stage following another. A link is something the
+      // actor touched (a file, a name, a destination) found in the next stage's source.
+      if (claimed.includes("linkage") && placed !== undefined) {
+        actors.push({ value: entity.value, linkedTo: [...new Set(links.map((link) => link.linkedTo ?? ""))].filter((concept) => concept !== "").sort() })
+        continue
+      }
       if (claimed.includes("linkage") && !links.some((link) => link.linkedTo === input.intent.concept)) {
         unread.push({ value: entity.value, linkedTo: [...new Set(links.map((link) => link.linkedTo ?? ""))].filter((concept) => concept !== "").sort() })
         continue
@@ -615,6 +626,16 @@ export class EvidenceAnalyzer {
         )
       }
       return { indicators, identities, missing: "" }
+    }
+    if (actors.length > 0) {
+      const first = actors[0]!
+      return {
+        indicators,
+        identities,
+        missing:
+          ` ${actors.map((entry) => entry.value).join(", ")} is the acting source, and its address was found in ${first.linkedTo.join(", ") || "another source"}: that is the same actor seen twice, not a later stage. ` +
+          `Follow what it touched (a file, a name, a destination) into that source, and conclude on that.`,
+      }
     }
     if (unread.length > 0) {
       const first = unread[0]!

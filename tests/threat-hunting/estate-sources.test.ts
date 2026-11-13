@@ -338,6 +338,28 @@ describe("a claim that one stage is linked to another", () => {
     assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
   })
 
+  it("is not carried by the acting source's own address found in the later stage's source", async () => {
+    // The busiest client is ranked in HTTP; its address is then found in process starts and those events are read.
+    // An address is in every record of what its owner did: that is one actor seen twice, not a file that arrived and ran.
+    const ACTOR = "src_ip:203.0.113.7"
+    const bySource: HuntAction = { type: "RUN_AGGREGATE_SEARCH", hypothesisId: CH, objective: "who sends requests", concepts: ["http request"], desiredTimeRangeSeconds: WEEK, groupBy: ["source"], reason: "rank the clients" }
+    const followActor: HuntAction = { type: "RUN_EVIDENCE_SEARCH", hypothesisId: CH, objective: "is the client in process starts", concepts: [PROC], candidateEntityIds: [ACTOR], desiredTimeRangeSeconds: WEEK, maxSamplesRequested: 10, reason: "follow the client" }
+    const clients: ScriptedReply = { match: /\| stats count by src_ip/, rows: rows("src_ip", [["203.0.113.7", 900], ["10.0.0.5", 3], ["10.0.0.6", 2], ["10.0.0.7", 2], ["10.0.0.8", 2]]) }
+    const seenThere: ScriptedReply = { match: /sourcetype=proc:start "203\.0\.113\.7".*\| head/, events: [{ host: "web-01", image: "c:\\windows\\system32\\svchost.exe", parent_image: "services.exe", command_line: "netstat 203.0.113.7", md5: "0a0a" }] }
+    const { planner, controller, outcome } = chain([verify, bySource, followActor, supported, inconclusive], [clients, seenThere])
+    const result = await outcome
+    assert.notEqual(result.finalStatus, "supported")
+    // The link is recorded as what it is; it does not carry the claim.
+    assert.deepEqual(planner.states.at(-1)?.evidence.observations.filter((observation) => observation.dimension === "linkage"), [{ entityId: ACTOR, dimension: "linkage", linkedTo: PROC, events: 1 }])
+    assert.equal(controller.evidenceLedger.all()[0]?.stance, "neutral")
+    assert.match(
+      planner.states.at(-1)?.evidence.lastVerdictReason ?? "",
+      /203\.0\.113\.7 is the acting source, and its address was found in proc:start: that is the same actor seen twice, not a later stage\. Follow what it touched/,
+    )
+    const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
+    assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
+  })
+
   it("is not carried when the value was followed and is not there", async () => {
     const { planner, controller, outcome } = chain([verify, byPath, follow, supported, inconclusive], [BY_PATH])
     const result = await outcome

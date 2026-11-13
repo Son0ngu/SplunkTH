@@ -93,6 +93,11 @@ HOW TO CHOOSE
   address or a file name seen in one source is found in another, and how a
   claim that B followed A is checked: without the second source, say that the
   first stage was seen and the second was not looked at.
+- A STAGE IS LINKED BY WHAT THE ACTOR TOUCHED. Follow a file, a name, a
+  destination or a process into the next stage's source, and read its events
+  THERE. The actor's own address found in a second source is the same actor
+  seen twice: it carries no claim that one stage followed another, however
+  many events hold it.
 - If the threat gives no explicit time interval, use
   "environment.searchWindowMaxSeconds" as "desiredTimeRangeSeconds" (never more:
   a larger request is refused). Do not shrink an unspecified proactive hunt to
