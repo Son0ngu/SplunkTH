@@ -54,10 +54,10 @@
   --space-7: 48px;
   --space-8: 64px;
 
-  --radius-sm: 8px;
-  --radius-md: 16px;
-  --radius-lg: 22px;
-  --radius-pill: 999px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-pill: 5px; /* controls and chips: squared, not capsules */
 
   --shadow-1: 0 1px 0 var(--tile-highlight) inset, 0 12px 32px rgba(0, 0, 0, 0.22);
   --shadow-2: 0 18px 46px rgba(0, 0, 0, 0.28);
@@ -150,4 +150,49 @@
   --graph-analysis: #7c5cd6;
   --graph-edge: rgba(18, 52, 44, 0.34);
   --graph-edge-strong: rgba(16, 32, 28, 0.85);
+}
+
+/* Graphite: neutral charcoal with a blue → pink → orange gradient accent. */
+:root[data-theme="graphite"] {
+  color-scheme: dark;
+  --bg-canvas: #262626;
+  --bg-base: #1c1c1c;
+  --surface-1: #1c1c1c;
+  --surface-2: #2a2a2a;
+  --surface-hover: #313131;
+  --surface-inset: #171717;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --border-control: rgba(255, 255, 255, 0.18);
+  --divider: rgba(255, 255, 255, 0.06);
+  --text-primary: #fafafa;
+  --text-secondary: #b4b4b4;
+  --text-muted: #969696;
+  --text-inverse: #0a0a0a;
+  /* white on --accent and --accent-hover >= 4.5:1 */
+  --accent: #2b5cf6;
+  --accent-strong: #93acff;
+  --accent-soft: rgba(43, 92, 246, 0.16);
+  --accent-contrast: #ffffff;
+  --accent-hover: #1f4fe0;
+  --accent-blue: #f45ba6;
+  --accent-blue-soft: rgba(244, 91, 166, 0.13);
+  --aurora-glow: rgba(59, 92, 246, 0.2);
+  --aurora-blue-glow: rgba(244, 91, 166, 0.14);
+  --aurora-violet-glow: rgba(255, 106, 43, 0.1);
+  --glass: rgba(28, 28, 28, 0.78);
+  --tile-highlight: rgba(255, 255, 255, 0.05);
+  --scrim: rgba(0, 0, 0, 0.6);
+  --shadow-1: 0 1px 0 var(--tile-highlight) inset, 0 12px 32px rgba(0, 0, 0, 0.3);
+  --shadow-2: 0 18px 46px rgba(0, 0, 0, 0.4);
+  --graph-run: #93acff;
+  --graph-hypothesis: #c4a1ff;
+  --graph-query: #5b8cff;
+  --graph-telemetry: #ff8fc8;
+  --graph-entity: #b5b5b5;
+  --graph-outlier: #fbbf24;
+  --graph-drilled: #ff7a3d;
+  --graph-analysis: #e9a8ff;
+  --graph-edge: rgba(255, 255, 255, 0.26);
+  --graph-edge-strong: rgba(255, 255, 255, 0.9);
 }

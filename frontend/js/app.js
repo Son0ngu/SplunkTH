@@ -104,11 +104,19 @@ async function loadEnvironment() {
   }
 }
 
+const THEMES = ["dark", "light", "graphite"]
+const THEME_ICONS = { dark: "◐", light: "◑", graphite: "●" }
+
+function nextTheme() {
+  const index = THEMES.indexOf(document.documentElement.dataset.theme ?? "dark")
+  return THEMES[(index + 1) % THEMES.length]
+}
+
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme
-  themeButton.textContent = theme === "dark" ? "◐" : "◑"
-  accountTheme.querySelector("span").textContent = theme === "dark" ? "◐" : "◑"
-  themeButton.setAttribute("aria-label", theme === "dark" ? "Switch to light theme" : "Switch to dark theme")
+  themeButton.textContent = THEME_ICONS[theme]
+  accountTheme.querySelector("span").textContent = THEME_ICONS[theme]
+  themeButton.setAttribute("aria-label", `Switch to ${nextTheme()} theme`)
   try {
     localStorage.setItem("splunkth.theme", theme)
   } catch {
@@ -119,7 +127,8 @@ function setTheme(theme) {
 function initTheme() {
   let theme = "dark"
   try {
-    theme = localStorage.getItem("splunkth.theme") === "light" ? "light" : "dark"
+    const stored = localStorage.getItem("splunkth.theme")
+    if (THEMES.includes(stored)) theme = stored
   } catch {
     // keep dark
   }
@@ -217,10 +226,10 @@ for (const link of document.querySelectorAll("[data-route]")) {
 }
 
 themeButton.addEventListener("click", () => {
-  setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark")
+  setTheme(nextTheme())
 })
 accountTheme.addEventListener("click", () => {
-  setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark")
+  setTheme(nextTheme())
   accountMenu.removeAttribute("open")
 })
 accountSignout.addEventListener("click", async () => {
