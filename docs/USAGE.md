@@ -533,8 +533,8 @@ change to the code: the agent reads the field names and chooses.
   The planner may conclude with the entity and the searches that measured it;
   that is a proposed finding, the verdict stays `inconclusive`, and a person
   decides. (Until TH8 a link plus a read of the linked events gave `supported`;
-  in a round of fifteen hunts that rule named the wrong entity three times out
-  of five.) Measuring the order of two stages on one host is on the roadmap.
+  in a round of fifteen hunts that rule carried four verdicts, and three of
+  them were on the wrong entity.) Measuring the order of two stages on one host is on the roadmap.
 
 **Routine behaviour.** The hunt does not check routine by itself: a hunt that
 surfaces a hundred entities would read millions of events. The analyst orders
