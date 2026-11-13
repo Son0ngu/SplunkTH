@@ -846,3 +846,10 @@ pre.code {
 .access-yes { color: var(--accent); }
 .access-no { color: var(--text-muted); }
 @media (max-width: 760px) { .form-row--3 { grid-template-columns: 1fr; } }
+
+/* The investigation ledger: an ordered investigation opens under its entity, and a row's link sits beside its button. */
+a.chip { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); text-decoration: none; }
+a.chip:hover { border-color: var(--accent); color: var(--accent-strong); }
+.ledger-detail { margin-top: var(--space-2); padding-left: var(--space-3); border-left: 2px solid var(--border-strong); }
+.ledger-detail > summary { cursor: pointer; color: var(--text-secondary); }
+.ledger-detail[open] > summary { margin-bottom: var(--space-2); }

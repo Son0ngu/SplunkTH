@@ -15,6 +15,8 @@ const STEP_LABEL = { narrowed: "narrowed to", described: "described", "raw-read"
 const RULE_TONE = { proposed: "info", approved: "supported", revoked: "refuted", expired: "open" }
 const PAGE_SIZE = 25
 
+/** The marker the server leaves where a value held a secret. */
+const kept = (entry) => String(entry.value).includes("[redacted]")
 const number = (value) => (typeof value === "number" ? value.toLocaleString("en-US") : "—")
 const day = (iso) => (typeof iso === "string" && iso !== "" ? iso.slice(0, 16).replace("T", " ") : "—")
 
@@ -79,6 +81,8 @@ export function ledgerBlock(runId) {
   let group
   let page = 1
   let busy = false
+  // An investigation runs searches and returns the estate's own values: it needs both capabilities.
+  const canInvestigate = can("hunt.start") && can("data.unmask")
 
   const investigate = async (button, entityIds) => {
     if (busy) return
@@ -111,6 +115,8 @@ export function ledgerBlock(runId) {
           {},
           h("div", {}, number(entry.count), entry.ratioToMedian === undefined ? "" : ` · ${entry.ratioToMedian}× the median`),
           h("div", { class: "small muted" }, `${entry.searchId}${entry.population === undefined ? "" : ` · among ${number(entry.population)}`}${entry.source ? ` · ${entry.source}` : ""}`),
+          // Measured inside a filter, the numbers compare it with that filter's values only.
+          entry.within === undefined ? null : h("div", { class: "cell-wrap small muted" }, `inside ${entry.within}`),
         ),
     h("div", {}, pill(GROUP_LABEL[entry.group] ?? entry.group, GROUP_TONE[entry.group] ?? "neutral"), (entry.outlierOn ?? []).length === 0 ? null : h("div", { class: "small muted" }, `on ${entry.outlierOn.join(", ")}`)),
     h(
@@ -122,10 +128,11 @@ export function ledgerBlock(runId) {
     h(
       "div",
       { class: "inline-actions" },
-      can("hunt.start") && entry.source !== undefined
+      // A value that held a secret is kept without it: there is nothing left to search for, or to write a rule on.
+      canInvestigate && entry.source !== undefined && !kept(entry)
         ? h("button", { type: "button", class: "chip", title: "Fields, hours and presence in other sources: aggregates only, no raw events", onClick: (event) => void investigate(event.currentTarget, [entry.entityId]) }, "Investigate")
         : null,
-      can("hunt.start") && entry.labelNow === undefined
+      can("hunt.start") && entry.labelNow === undefined && !kept(entry)
         ? h("a", { class: "chip", href: `#/known-benign?member=${encodeURIComponent(entry.value)}`, title: "Propose a whitelist rule for this value" }, "Whitelist")
         : null,
     ),
@@ -144,7 +151,7 @@ export function ledgerBlock(runId) {
         { class: "inline-actions" },
         filter(undefined, "All", all),
         ...GROUP_ORDER.map((name) => filter(name, GROUP_LABEL[name][0].toUpperCase() + GROUP_LABEL[name].slice(1), view.counts[name] ?? 0)),
-        can("hunt.start") && view.next.length > 0
+        canInvestigate && view.next.length > 0
           ? h(
               "button",
               { type: "button", class: "btn-primary", title: `Next, not investigated and not whitelisted: ${view.next.join(", ")}`, onClick: (event) => void investigate(event.currentTarget, view.next) },
@@ -232,7 +239,7 @@ export function whitelistRules(prefill = "") {
             return [
               h("div", {}, h("strong", {}, rule.name), h("div", { class: "cell-wrap small muted" }, rule.reason)),
               h("span", { class: "cell-wrap small code" }, `${rule.members.slice(0, 4).join(", ")}${rule.members.length > 4 ? ` +${rule.members.length - 4} more` : ""}`),
-              rule.condition === "isolated" ? h("span", { class: "small" }, "isolated: members talk only to each other; a hunt checks it") : h("span", { class: "small muted" }, "nothing a search can check"),
+              rule.condition === "isolated" ? h("span", { class: "small" }, "isolated: members talk only to each other; a hunt checks its addresses by a search") : h("span", { class: "small muted" }, "nothing a search can check"),
               h("div", {}, pill(state, RULE_TONE[state] ?? "neutral"), rule.state === "approved" && rule.expiresAt ? h("div", { class: "small muted" }, `review by ${rule.expiresAt.slice(0, 10)}`) : null),
               h("span", { class: "cell-wrap small muted" }, `proposed by ${rule.createdBy}${rule.decidedBy ? ` · ${rule.state} by ${rule.decidedBy}` : ""}${rule.note ? ` · ${rule.note}` : ""}`),
               h(
@@ -303,7 +310,7 @@ export function whitelistRules(prefill = "") {
     "section",
     { class: "tile tile--full", id: "whitelist-rules" },
     h("div", { class: "tile-head" }, h("div", {}, h("div", { class: "tile-label" }, "Whitelist rules"), h("h3", {}, "What you know about your own network"))),
-    h("p", { class: "small muted" }, "A member stays in every ranking and list with its numbers and this label. A hunt does not investigate it by itself; an analyst can order that from the hunt's ledger."),
+    h("p", { class: "small muted" }, "A member stays in every ranking and list with its numbers and this label. A hunt does not investigate it by itself; an analyst can order that from the hunt's ledger. An address or range labels a value only in a field that holds addresses."),
     form,
     list,
   )
