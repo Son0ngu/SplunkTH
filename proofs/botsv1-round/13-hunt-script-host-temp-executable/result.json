@@ -1,0 +1,183 @@
+{
+ "number": 13,
+ "id": "hunt-script-host-temp-executable",
+ "title": "Script interpreter launching an executable from a user-writable folder",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "121214.tmp",
+   "we8105desk",
+   "osk.exe"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T21-30-04-898Z-hunt-script-host-temp-executable-mwfhpzny-5c6f7690",
+ "state": "completed",
+ "status": "insufficient-environment (concluded) — the planner concluded `insufficient-environment`",
+ "verdict": {
+  "status": "insufficient-environment",
+  "termination": "concluded",
+  "detail": "the planner concluded `insufficient-environment`",
+  "analyzerReason": "The search returned no rows, but the telemetry required for this hypothesis is not usable: file creation rests on field file name (filename observed at 0% coverage on suricata); process creation rests on field process name (new_process_name observed at 26% coverage on WinEventLog). A null result here describes the data, not the absence of the behaviour."
+ },
+ "statistics": {
+  "plannerTurns": 22,
+  "refusedActions": 1,
+  "plannerFailures": 1,
+  "searches": {
+   "timeProfile": 17,
+   "samples": 12,
+   "aggregate": 8,
+   "evidence": 5,
+   "failed": 2,
+   "notRun": 0
+  },
+  "eventsCounted": 210097,
+  "rawEventsRead": 20,
+  "sources": [
+   "botsv1/WinEventLog",
+   "botsv1/XmlWinEventLog",
+   "botsv1/suricata"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [],
+ "suspects": [],
+ "entities": [
+  "parent_process_name:splunkd.exe",
+  "new_process_name:splunk-powershell.exe",
+  "new_process_name:splunk-MonitorNoHandle.exe",
+  "new_process_name:splunk-regmon.exe",
+  "new_process_name:splunk-admon.exe",
+  "new_process_name:splunk-winprintmon.exe",
+  "new_process_name:splunk-netmon.exe",
+  "Image:C:\\Windows\\System32\\dns.exe",
+  "Image:C:\\Windows\\System32\\svchost.exe",
+  "parent_process_name:svchost.exe",
+  "parent_process_name:CompatTelRunner.exe",
+  "parent_process_name:igfxEM.exe"
+ ],
+ "open": [
+  "EventCode:3 holds 100% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"EventCode:3\"] before settling on an entity"
+ ],
+ "ledger": {
+  "total": 98,
+  "counts": {
+   "investigated": 2,
+   "whitelisted": 0,
+   "outlier": 21,
+   "measured": 75
+  },
+  "next": [
+   "parent_process_name:splunkd.exe",
+   "new_process_name:splunk-powershell.exe",
+   "new_process_name:splunk-MonitorNoHandle.exe"
+  ]
+ },
+ "grade": "FAIL",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": false,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "parent_process_name:splunkd.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 41510,
+     "activeHours": 25,
+     "firstHour": "2016-08-26T05:00:00.000Z",
+     "lastHour": "2016-08-27T05:00:00.000Z",
+     "peakHour": "2016-08-26T20:00:00.000Z",
+     "peakEvents": 1793
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     },
+     {
+      "source": "botsv1/suricata",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "new_process_name:splunk-powershell.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 27044,
+     "activeHours": 19,
+     "firstHour": "2016-08-28T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-28T07:00:00.000Z",
+     "peakEvents": 1598
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     },
+     {
+      "source": "botsv1/suricata",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "new_process_name:splunk-MonitorNoHandle.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 13674,
+     "activeHours": 19,
+     "firstHour": "2016-08-28T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-28T07:00:00.000Z",
+     "peakEvents": 811
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     },
+     {
+      "source": "botsv1/suricata",
+      "events": 0
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 986,
+ "pageErrors": []
+}

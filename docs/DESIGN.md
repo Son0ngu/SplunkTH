@@ -238,7 +238,10 @@ in a sample is a lead, not support.
 A conclusion may name up to five entities, because a hunt often surfaces more
 than one actor; each is its own finding. The planner writes no number into a
 finding: it names an entity and the ids of searches that measured it, and a
-cited search that did not measure that entity is refused. The analyst decides
+cited search that did not measure that entity is refused. A search narrowed to
+several values of one field, or that followed several values at once, read the
+events of any of them: it measured no single one, records no link for one, and
+cannot be cited for one. The analyst decides
 each finding once, beside it, and the decision never changes the verdict.
 Naming a false lead costs an analyst a click; leaving a true one out costs a
 missed attacker, so the summary also lists every measured suspect the planner

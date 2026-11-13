@@ -1,0 +1,710 @@
+[
+ {
+  "number": 1,
+  "id": "hunt-web-server-outbound-download",
+  "title": "Internet-facing web server downloading content from an external host",
+  "expect": {
+   "verdict": "supported",
+   "findingAnyOf": [
+    "poisonivy-is-coming-for-you-batman.jpeg",
+    "23.22.63.114",
+    "prankglassinebracket.jumpingcrab.com"
+   ]
+  },
+  "form": {
+   "filled": [
+    "ok",
+    "ok",
+    "ok",
+    "ok"
+   ],
+   "clicked": "clicked"
+  },
+  "runId": "2026-11-13T22-11-06-178Z-hunt-web-server-outbound-download-mwfj6qoe-6186aaa6",
+  "state": "completed",
+  "status": "inconclusive (concluded) — the planner proposed `supported` on c_ip:192.168.250.70, dest_ip:108.161.187.134, uri_path:/poisonivy-is-coming-for-you-batman.jpeg from 7 recorded measurement(s); the evidence rules do not carry them, so a person decides",
+  "verdict": {
+   "status": "inconclusive",
+   "termination": "concluded",
+   "detail": "the planner proposed `supported` on c_ip:192.168.250.70, dest_ip:108.161.187.134, uri_path:/poisonivy-is-coming-for-you-batman.jpeg from 7 recorded measurement(s); the evidence rules do not carry them, so a person decides",
+   "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that."
+  },
+  "statistics": {
+   "plannerTurns": 19,
+   "refusedActions": 0,
+   "plannerFailures": 0,
+   "searches": {
+    "timeProfile": 16,
+    "samples": 10,
+    "aggregate": 9,
+    "evidence": 5,
+    "failed": 1,
+    "notRun": 0
+   },
+   "eventsCounted": 216008,
+   "rawEventsRead": 30,
+   "sources": [
+    "botsv1/fortigate_traffic",
+    "botsv1/iis",
+    "botsv1/stream:http"
+   ],
+   "covered": {
+    "earliest": "2016-08-01T00:00:00.000Z",
+    "latest": "2016-08-29T05:58:59.000Z"
+   }
+  },
+  "findings": [
+   {
+    "entityId": "c_ip:192.168.250.70",
+    "carriedByEvidence": false
+   },
+   {
+    "entityId": "dest_ip:108.161.187.134",
+    "carriedByEvidence": false
+   },
+   {
+    "entityId": "uri_path:/poisonivy-is-coming-for-you-batman.jpeg",
+    "carriedByEvidence": false
+   }
+  ],
+  "suspects": [],
+  "entities": [
+   "c_ip:40.80.148.42",
+   "src_ip:192.168.2.5",
+   "src_ip:192.168.225.111",
+   "src_ip:23.22.63.114",
+   "src_ip:192.168.69.104",
+   "src_ip:192.168.250.100",
+   "c_ip:23.22.63.114",
+   "src_ip:192.168.229.203",
+   "dest_ip:71.39.18.126",
+   "dest_ip:108.161.187.134",
+   "uri_path:/core/extensions/com_joomlaupdate.xml",
+   "uri_path:/core/list.xml"
+  ],
+  "open": [
+   "dest_ip:71.39.18.126 holds 99% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"dest_ip:71.39.18.126\"] before settling on an entity"
+  ],
+  "ledger": {
+   "total": 271,
+   "counts": {
+    "investigated": 4,
+    "whitelisted": 0,
+    "outlier": 249,
+    "measured": 18
+   },
+   "next": [
+    "c_ip:40.80.148.42",
+    "src_ip:192.168.2.5",
+    "src_ip:192.168.225.111"
+   ]
+  },
+  "grade": "ENTITY-NAMED (verdict differs)",
+  "shots": {
+   "verdict": true,
+   "plan": true,
+   "finding": true,
+   "ledger": true
+  },
+  "investigated": {
+   "pressed": "Investigating 1 of 3…",
+   "entities": [
+    {
+     "entityId": "c_ip:40.80.148.42",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 21029,
+      "activeHours": 2,
+      "firstHour": "2016-08-10T21:00:00.000Z",
+      "lastHour": "2016-08-10T22:00:00.000Z",
+      "peakHour": "2016-08-10T21:00:00.000Z",
+      "peakEvents": 10869
+     },
+     "presence": [
+      {
+       "source": "botsv1/iis",
+       "events": 20968
+      },
+      {
+       "source": "botsv1/fortigate_traffic",
+       "events": 193
+      }
+     ]
+    },
+    {
+     "entityId": "src_ip:192.168.2.5",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 1706,
+      "activeHours": 2,
+      "firstHour": "2016-08-10T21:00:00.000Z",
+      "lastHour": "2016-08-10T22:00:00.000Z",
+      "peakHour": "2016-08-10T21:00:00.000Z",
+      "peakEvents": 881
+     },
+     "presence": [
+      {
+       "source": "botsv1/iis",
+       "events": 0
+      },
+      {
+       "source": "botsv1/stream:http",
+       "events": 0
+      }
+     ]
+    },
+    {
+     "entityId": "src_ip:192.168.225.111",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 1520,
+      "activeHours": 24,
+      "firstHour": "2016-08-10T00:00:00.000Z",
+      "lastHour": "2016-08-10T23:00:00.000Z",
+      "peakHour": "2016-08-10T18:00:00.000Z",
+      "peakEvents": 76
+     },
+     "presence": [
+      {
+       "source": "botsv1/iis",
+       "events": 0
+      },
+      {
+       "source": "botsv1/stream:http",
+       "events": 4
+      }
+     ]
+    }
+   ]
+  },
+  "elapsedSeconds": 521,
+  "pageErrors": []
+ },
+ {
+  "number": 2,
+  "id": "hunt-disguised-image-payload",
+  "title": "Download whose name claims an image, fetched just before an executable appears",
+  "expect": {
+   "verdict": "supported",
+   "findingAnyOf": [
+    "mhtr.jpg",
+    "37.187.37.150",
+    "solidaritedeproximite.org"
+   ]
+  },
+  "form": {
+   "filled": [
+    "ok",
+    "ok",
+    "ok",
+    "ok"
+   ],
+   "clicked": "clicked"
+  },
+  "runId": "2026-11-13T22-19-47-606Z-hunt-disguised-image-payload-mwfjhx15-ddcca246",
+  "state": "completed",
+  "status": "insufficient-environment (concluded) — the planner concluded `insufficient-environment`",
+  "verdict": {
+   "status": "insufficient-environment",
+   "termination": "concluded",
+   "detail": "the planner concluded `insufficient-environment`",
+   "analyzerReason": "The search returned no rows, but the telemetry required for this hypothesis is not usable: file creation rests on field file name (filename observed at 0% coverage on suricata); http request rests on field request (uri_path observed at 28% coverage on stream:http); payload download rests on field url (uri observed at 28% coverage on stream:http); process creation rests on field process name (new_process_name observed at 26% coverage on WinEventLog). A null result here describes the data, not the absence of the behaviour."
+  },
+  "statistics": {
+   "plannerTurns": 19,
+   "refusedActions": 0,
+   "plannerFailures": 0,
+   "searches": {
+    "timeProfile": 16,
+    "samples": 9,
+    "aggregate": 10,
+    "evidence": 5,
+    "failed": 0,
+    "notRun": 0
+   },
+   "eventsCounted": 241517,
+   "rawEventsRead": 21,
+   "sources": [
+    "botsv1/WinEventLog",
+    "botsv1/stream:http",
+    "botsv1/suricata"
+   ],
+   "covered": {
+    "earliest": "2016-08-01T00:00:00.000Z",
+    "latest": "2016-08-29T05:58:59.000Z"
+   }
+  },
+  "findings": [],
+  "suspects": [],
+  "entities": [
+   "uri_path:/joomla/index.php/component/search/",
+   "new_process_name:splunk-powershell.exe",
+   "filename:/joomla/index.php/component/search/",
+   "new_process_name:splunk-netmon.exe",
+   "new_process_name:splunk-admon.exe",
+   "new_process_name:splunk-winprintmon.exe",
+   "new_process_name:splunk-MonitorNoHandle.exe",
+   "new_process_name:splunk-regmon.exe",
+   "filename:/joomla/administrator/index.php",
+   "filename:/joomla/index.php",
+   "host:we8105desk",
+   "host:we1149srv"
+  ],
+  "open": [
+   "host:we8105desk holds 51% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"host:we8105desk\"] before settling on an entity",
+   "filename:/joomla/index.php/component/search/ holds 59% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"filename:/joomla/index.php/component/search/\"] before settling on an entity"
+  ],
+  "ledger": {
+   "total": 625,
+   "counts": {
+    "investigated": 6,
+    "whitelisted": 0,
+    "outlier": 79,
+    "measured": 540
+   },
+   "next": [
+    "uri_path:/joomla/index.php/component/search/",
+    "new_process_name:splunk-powershell.exe",
+    "filename:/joomla/index.php/component/search/"
+   ]
+  },
+  "grade": "FAIL",
+  "shots": {
+   "verdict": true,
+   "plan": true,
+   "finding": false,
+   "ledger": true
+  },
+  "investigated": {
+   "pressed": "Investigating 1 of 3…",
+   "entities": [
+    {
+     "entityId": "uri_path:/joomla/index.php/component/search/",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 13415,
+      "activeHours": 2,
+      "firstHour": "2016-08-10T21:00:00.000Z",
+      "lastHour": "2016-08-10T22:00:00.000Z",
+      "peakHour": "2016-08-10T22:00:00.000Z",
+      "peakEvents": 8032
+     },
+     "presence": [
+      {
+       "source": "botsv1/WinEventLog",
+       "events": 0
+      },
+      {
+       "source": "botsv1/suricata",
+       "events": 0
+      }
+     ]
+    },
+    {
+     "entityId": "new_process_name:splunk-powershell.exe",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 36250,
+      "activeHours": 24,
+      "firstHour": "2016-08-10T00:00:00.000Z",
+      "lastHour": "2016-08-10T23:00:00.000Z",
+      "peakHour": "2016-08-10T22:00:00.000Z",
+      "peakEvents": 1697
+     },
+     "presence": [
+      {
+       "source": "botsv1/stream:http",
+       "events": 0
+      },
+      {
+       "source": "botsv1/suricata",
+       "events": 0
+      }
+     ]
+    },
+    {
+     "entityId": "filename:/joomla/index.php/component/search/",
+     "searches": [
+      "describe:ok",
+      "activity:failed",
+      "presence:ok",
+      "presence:ok"
+     ],
+     "presence": [
+      {
+       "source": "botsv1/stream:http",
+       "events": 16925
+      },
+      {
+       "source": "botsv1/WinEventLog",
+       "events": 0
+      }
+     ]
+    }
+   ]
+  },
+  "elapsedSeconds": 680,
+  "pageErrors": []
+ },
+ {
+  "number": 3,
+  "id": "hunt-office-spawns-shell",
+  "title": "Office application starting a command shell",
+  "expect": {
+   "verdict": "supported",
+   "findingAnyOf": [
+    "we8105desk",
+    "bob.smith",
+    "WINWORD"
+   ]
+  },
+  "form": {
+   "filled": [
+    "ok",
+    "ok",
+    "ok",
+    "ok"
+   ],
+   "clicked": "clicked"
+  },
+  "runId": "2026-11-13T22-31-07-507Z-hunt-office-spawns-shell-mwfjwhm0-d784376c",
+  "state": "completed",
+  "status": "inconclusive (concluded) — the planner concluded `inconclusive`",
+  "verdict": {
+   "status": "inconclusive",
+   "termination": "concluded",
+   "detail": "the planner concluded `inconclusive`",
+   "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that."
+  },
+  "statistics": {
+   "plannerTurns": 21,
+   "refusedActions": 1,
+   "plannerFailures": 1,
+   "searches": {
+    "timeProfile": 6,
+    "samples": 11,
+    "aggregate": 7,
+    "evidence": 5,
+    "failed": 3,
+    "notRun": 0
+   },
+   "eventsCounted": 214015,
+   "rawEventsRead": 40,
+   "sources": [
+    "botsv1/WinEventLog",
+    "botsv1/XmlWinEventLog"
+   ],
+   "covered": {
+    "earliest": "2016-08-01T00:00:00.000Z",
+    "latest": "2016-08-29T05:58:59.000Z"
+   }
+  },
+  "findings": [],
+  "suspects": [],
+  "entities": [
+   "parent_process_name:splunkd.exe",
+   "new_process_name:splunk-powershell.exe",
+   "new_process_name:splunk-MonitorNoHandle.exe",
+   "new_process_name:splunk-regmon.exe",
+   "new_process_name:splunk-admon.exe",
+   "new_process_name:splunk-winprintmon.exe",
+   "new_process_name:splunk-netmon.exe",
+   "parent_process_name:svchost.exe",
+   "new_process_name:SearchProtocolHost.exe",
+   "new_process_name:mscorsvw.exe",
+   "new_process_name:SearchFilterHost.exe",
+   "new_process_name:taskhostw.exe"
+  ],
+  "open": [],
+  "ledger": {
+   "total": 71,
+   "counts": {
+    "investigated": 3,
+    "whitelisted": 0,
+    "outlier": 14,
+    "measured": 54
+   },
+   "next": [
+    "parent_process_name:splunkd.exe",
+    "new_process_name:splunk-powershell.exe",
+    "new_process_name:splunk-MonitorNoHandle.exe"
+   ]
+  },
+  "grade": "FAIL",
+  "shots": {
+   "verdict": true,
+   "plan": true,
+   "finding": false,
+   "ledger": true
+  },
+  "investigated": {
+   "pressed": "Investigating 1 of 3…",
+   "entities": [
+    {
+     "entityId": "parent_process_name:splunkd.exe",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 31392,
+      "activeHours": 19,
+      "firstHour": "2016-08-28T05:00:00.000Z",
+      "lastHour": "2016-08-28T23:00:00.000Z",
+      "peakHour": "2016-08-28T17:00:00.000Z",
+      "peakEvents": 1802
+     },
+     "presence": [
+      {
+       "source": "botsv1/XmlWinEventLog",
+       "events": 0
+      }
+     ]
+    },
+    {
+     "entityId": "new_process_name:splunk-powershell.exe",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 27044,
+      "activeHours": 19,
+      "firstHour": "2016-08-28T05:00:00.000Z",
+      "lastHour": "2016-08-28T23:00:00.000Z",
+      "peakHour": "2016-08-28T07:00:00.000Z",
+      "peakEvents": 1598
+     },
+     "presence": [
+      {
+       "source": "botsv1/XmlWinEventLog",
+       "events": 0
+      }
+     ]
+    },
+    {
+     "entityId": "new_process_name:splunk-MonitorNoHandle.exe",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 13674,
+      "activeHours": 19,
+      "firstHour": "2016-08-28T05:00:00.000Z",
+      "lastHour": "2016-08-28T23:00:00.000Z",
+      "peakHour": "2016-08-28T07:00:00.000Z",
+      "peakEvents": 811
+     },
+     "presence": [
+      {
+       "source": "botsv1/XmlWinEventLog",
+       "events": 0
+      }
+     ]
+    }
+   ]
+  },
+  "elapsedSeconds": 940,
+  "pageErrors": []
+ },
+ {
+  "number": 4,
+  "id": "hunt-dynamic-dns-domain",
+  "title": "Domain under a dynamic DNS provider resolved inside the network",
+  "expect": {
+   "verdict": "supported",
+   "findingAnyOf": [
+    "jumpingcrab.com",
+    "23.22.63.114",
+    "192.168.250.20",
+    "192.168.250.70"
+   ]
+  },
+  "form": {
+   "filled": [
+    "ok",
+    "ok",
+    "ok",
+    "ok"
+   ],
+   "clicked": "clicked"
+  },
+  "runId": "2026-11-13T22-46-47-474Z-hunt-dynamic-dns-domain-mwfkgmy3-d7e99658",
+  "state": "completed",
+  "status": "inconclusive (concluded) — the planner proposed `inconclusive` on host_addr{}:191.232.139.214 from 3 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+  "verdict": {
+   "status": "inconclusive",
+   "termination": "concluded",
+   "detail": "the planner proposed `inconclusive` on host_addr{}:191.232.139.214 from 3 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+   "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that. 191.232.139.214 is also in network connection (7098 event(s)). A value found in two sources does not show that one stage followed the other, or on which host: this hunt cannot measure that order, so the evidence rules do not carry the claim. Propose the finding with the entity and the searches that measured it; a person decides."
+  },
+  "statistics": {
+   "plannerTurns": 15,
+   "refusedActions": 0,
+   "plannerFailures": 0,
+   "searches": {
+    "timeProfile": 11,
+    "samples": 7,
+    "aggregate": 10,
+    "evidence": 1,
+    "failed": 0,
+    "notRun": 0
+   },
+   "eventsCounted": 1085290,
+   "rawEventsRead": 10,
+   "sources": [
+    "botsv1/XmlWinEventLog",
+    "botsv1/stream:dns"
+   ],
+   "covered": {
+    "earliest": "2016-08-01T00:00:00.000Z",
+    "latest": "2016-08-29T05:58:59.000Z"
+   }
+  },
+  "findings": [
+   {
+    "entityId": "host_addr{}:191.232.139.214",
+    "carriedByEvidence": false
+   }
+  ],
+  "suspects": [],
+  "entities": [
+   "query{}:demo-01",
+   "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+   "query{}:EJFDEBFEEBFACACACACACACACACACAAA",
+   "query{}:wpad",
+   "dest_ip:8.8.8.8",
+   "query{}:isatap",
+   "query{}:FHFAEBEECACACACACACACACACACACAAA",
+   "query{}:array405-prod.do.dsp.mp.microsoft.com",
+   "DestinationIp:192.168.250.100",
+   "DestinationIp:192.168.250.20",
+   "DestinationIp:192.168.250.70",
+   "DestinationIp:192.168.250.255"
+  ],
+  "open": [],
+  "ledger": {
+   "total": 1258,
+   "counts": {
+    "investigated": 3,
+    "whitelisted": 0,
+    "outlier": 221,
+    "measured": 1034
+   },
+   "next": [
+    "query{}:demo-01",
+    "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+    "query{}:EJFDEBFEEBFACACACACACACACACACAAA"
+   ]
+  },
+  "grade": "SURFACED (not named)",
+  "shots": {
+   "verdict": true,
+   "plan": true,
+   "finding": true,
+   "ledger": true
+  },
+  "investigated": {
+   "pressed": "Investigating 1 of 3…",
+   "entities": [
+    {
+     "entityId": "query{}:demo-01",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 83203,
+      "activeHours": 163,
+      "firstHour": "2016-08-22T05:00:00.000Z",
+      "lastHour": "2016-08-28T23:00:00.000Z",
+      "peakHour": "2016-08-24T17:00:00.000Z",
+      "peakEvents": 620
+     },
+     "presence": [
+      {
+       "source": "botsv1/XmlWinEventLog",
+       "events": 0
+      }
+     ]
+    },
+    {
+     "entityId": "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 14230,
+      "activeHours": 162,
+      "firstHour": "2016-08-22T06:00:00.000Z",
+      "lastHour": "2016-08-28T23:00:00.000Z",
+      "peakHour": "2016-08-22T19:00:00.000Z",
+      "peakEvents": 111
+     },
+     "presence": [
+      {
+       "source": "botsv1/XmlWinEventLog",
+       "events": 0
+      }
+     ]
+    },
+    {
+     "entityId": "query{}:EJFDEBFEEBFACACACACACACACACACAAA",
+     "searches": [
+      "describe:ok",
+      "activity:ok",
+      "presence:ok"
+     ],
+     "activity": {
+      "events": 12471,
+      "activeHours": 163,
+      "firstHour": "2016-08-22T05:00:00.000Z",
+      "lastHour": "2016-08-28T23:00:00.000Z",
+      "peakHour": "2016-08-24T17:00:00.000Z",
+      "peakEvents": 119
+     },
+     "presence": [
+      {
+       "source": "botsv1/XmlWinEventLog",
+       "events": 0
+      }
+     ]
+    }
+   ]
+  },
+  "elapsedSeconds": 790,
+  "pageErrors": []
+ }
+]

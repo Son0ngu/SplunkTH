@@ -1,0 +1,219 @@
+{
+ "number": 6,
+ "id": "hunt-web-server-outbound-download",
+ "title": "Internet-facing web server downloading content from an external host",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "poisonivy-is-coming-for-you-batman.jpeg",
+   "23.22.63.114",
+   "prankglassinebracket.jumpingcrab.com"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T20-11-14-344Z-hunt-web-server-outbound-download-mwfewlih-b8569f74",
+ "state": "completed",
+ "status": "supported (concluded) — the planner concluded `supported` on dest_ip:108.161.187.134; the planner proposed `supported` on c_ip:192.168.250.70 from 2 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+ "verdict": {
+  "status": "supported",
+  "termination": "concluded",
+  "detail": "the planner concluded `supported` on dest_ip:108.161.187.134; the planner proposed `supported` on c_ip:192.168.250.70 from 2 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+  "analyzerReason": "The 3 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that. 108.161.187.134 is measured on linkage and volume: its value was counted in network connection, and its events there were not read. Read them in that source (RUN_EVIDENCE_SEARCH with \"concepts\": [\"network connection\"]): the later stage is carried by what its events show, not by a count."
+ },
+ "statistics": {
+  "plannerTurns": 20,
+  "refusedActions": 0,
+  "plannerFailures": 1,
+  "searches": {
+   "timeProfile": 15,
+   "samples": 8,
+   "aggregate": 10,
+   "evidence": 5,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 32651,
+  "rawEventsRead": 29,
+  "sources": [
+   "botsv1/XmlWinEventLog",
+   "botsv1/iis",
+   "botsv1/stream:http",
+   "botsv1/stream:tcp"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "dest_ip:108.161.187.134",
+   "carriedByEvidence": true
+  },
+  {
+   "entityId": "c_ip:192.168.250.70",
+   "carriedByEvidence": false
+  }
+ ],
+ "suspects": [
+  "dest_ip:192.168.250.70",
+  "dest_ip:134.170.104.154",
+  "c_ip:40.80.148.42",
+  "dest_ip:134.170.111.154",
+  "dest_ip:207.46.7.252",
+  "dest_ip:192.168.250.20",
+  "dest_ip:207.46.101.29",
+  "dest_ip:69.192.167.227",
+  "dest_ip:192.168.250.40",
+  "dest_ip:192.168.250.41"
+ ],
+ "entities": [
+  "dest_ip:134.170.104.154",
+  "c_ip:40.80.148.42",
+  "dest_ip:134.170.111.154",
+  "dest_ip:207.46.7.252",
+  "dest_ip:192.168.250.20",
+  "dest_ip:207.46.101.29",
+  "dest_ip:69.192.167.227",
+  "dest_ip:192.168.250.70",
+  "dest_ip:23.22.63.114",
+  "uri_path:/jed/list.xml",
+  "uri_path:/core/list.xml",
+  "dest_ip:192.168.224.212"
+ ],
+ "open": [
+  "22 entities stand out on a claimed dimension and no search has been aimed at them yet: dest_ip:134.170.104.154 (1139 times the median), c_ip:40.80.148.42 (1051.45 times the median), dest_ip:134.170.111.154 (845 times the median), and 19 more. Describe or read the strongest before concluding."
+ ],
+ "ledger": {
+  "total": 471,
+  "counts": {
+   "investigated": 3,
+   "whitelisted": 0,
+   "outlier": 22,
+   "measured": 446
+  },
+  "next": [
+   "dest_ip:134.170.104.154",
+   "c_ip:40.80.148.42",
+   "dest_ip:134.170.111.154"
+  ]
+ },
+ "grade": "SURFACED (not named)",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "dest_ip:134.170.104.154",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 1139,
+     "activeHours": 162,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-28T17:00:00.000Z",
+     "peakEvents": 14
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 0
+     },
+     {
+      "source": "botsv1/stream:tcp",
+      "events": 1160
+     },
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 1143
+     }
+    ]
+   },
+   {
+    "entityId": "c_ip:40.80.148.42",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 21029,
+     "activeHours": 2,
+     "firstHour": "2016-08-10T21:00:00.000Z",
+     "lastHour": "2016-08-10T22:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 10869
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 20968
+     },
+     {
+      "source": "botsv1/stream:tcp",
+      "events": 193
+     },
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 191
+     }
+    ]
+   },
+   {
+    "entityId": "dest_ip:134.170.111.154",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 845,
+     "activeHours": 161,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-27T13:00:00.000Z",
+     "peakEvents": 14
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 0
+     },
+     {
+      "source": "botsv1/stream:tcp",
+      "events": 782
+     },
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 842
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 780,
+ "pageErrors": []
+}

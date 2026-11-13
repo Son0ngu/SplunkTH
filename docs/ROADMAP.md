@@ -74,6 +74,14 @@ a proposal. One of the seven passes (a web shell) was carried in the round by
 the link rule that the final commit no longer has. The table and the
 screenshots of every run are in `proofs/README.md`.
 
+Two fixes came after the reruns and were not followed by another round (the
+owner limited the last round to the hunts the first one got wrong): the
+isolation check's choice of fields (`14a342a`), which only a hunt under an
+`isolated` whitelist rule reaches, and the rule that values searched together
+are alternatives (`e856b7a`), which only a search given several values of one
+field reaches. Both were then run once through the console on a database-backed
+instance; `proofs/README.md` has the screenshots.
+
 ## Known limits
 
 | Limit | Effect |

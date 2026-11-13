@@ -1,0 +1,171 @@
+{
+ "number": 4,
+ "id": "hunt-dynamic-dns-domain",
+ "title": "Domain under a dynamic DNS provider resolved inside the network",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "jumpingcrab.com",
+   "23.22.63.114",
+   "192.168.250.20",
+   "192.168.250.70"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T22-46-47-474Z-hunt-dynamic-dns-domain-mwfkgmy3-d7e99658",
+ "state": "completed",
+ "status": "inconclusive (concluded) — the planner proposed `inconclusive` on host_addr{}:191.232.139.214 from 3 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+ "verdict": {
+  "status": "inconclusive",
+  "termination": "concluded",
+  "detail": "the planner proposed `inconclusive` on host_addr{}:191.232.139.214 from 3 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+  "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that. 191.232.139.214 is also in network connection (7098 event(s)). A value found in two sources does not show that one stage followed the other, or on which host: this hunt cannot measure that order, so the evidence rules do not carry the claim. Propose the finding with the entity and the searches that measured it; a person decides."
+ },
+ "statistics": {
+  "plannerTurns": 15,
+  "refusedActions": 0,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 11,
+   "samples": 7,
+   "aggregate": 10,
+   "evidence": 1,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 1085290,
+  "rawEventsRead": 10,
+  "sources": [
+   "botsv1/XmlWinEventLog",
+   "botsv1/stream:dns"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "host_addr{}:191.232.139.214",
+   "carriedByEvidence": false
+  }
+ ],
+ "suspects": [],
+ "entities": [
+  "query{}:demo-01",
+  "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+  "query{}:EJFDEBFEEBFACACACACACACACACACAAA",
+  "query{}:wpad",
+  "dest_ip:8.8.8.8",
+  "query{}:isatap",
+  "query{}:FHFAEBEECACACACACACACACACACACAAA",
+  "query{}:array405-prod.do.dsp.mp.microsoft.com",
+  "DestinationIp:192.168.250.100",
+  "DestinationIp:192.168.250.20",
+  "DestinationIp:192.168.250.70",
+  "DestinationIp:192.168.250.255"
+ ],
+ "open": [],
+ "ledger": {
+  "total": 1258,
+  "counts": {
+   "investigated": 3,
+   "whitelisted": 0,
+   "outlier": 221,
+   "measured": 1034
+  },
+  "next": [
+   "query{}:demo-01",
+   "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+   "query{}:EJFDEBFEEBFACACACACACACACACACAAA"
+  ]
+ },
+ "grade": "SURFACED (not named)",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "query{}:demo-01",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 83203,
+     "activeHours": 163,
+     "firstHour": "2016-08-22T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-24T17:00:00.000Z",
+     "peakEvents": 620
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "query{}:kv401-prod.do.dsp.mp.microsoft.com",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 14230,
+     "activeHours": 162,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-22T19:00:00.000Z",
+     "peakEvents": 111
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "query{}:EJFDEBFEEBFACACACACACACACACACAAA",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 12471,
+     "activeHours": 163,
+     "firstHour": "2016-08-22T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-24T17:00:00.000Z",
+     "peakEvents": 119
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 790,
+ "pageErrors": []
+}

@@ -1,0 +1,104 @@
+{
+ "checks": [
+  {
+   "name": "start hunt",
+   "value": "clicked"
+  },
+  {
+   "name": "hunt verdict",
+   "value": "supported (concluded) — the planner concluded `supported` on c_ip:23.22.63.114"
+  },
+  {
+   "name": "findings",
+   "value": [
+    "c_ip:23.22.63.114"
+   ]
+  },
+  {
+   "name": "suspects",
+   "value": [
+    "c_ip:40.80.148.42 [whitelisted]",
+    "c_ip:23.22.63.114 [named]",
+    "c_ip:192.168.250.100"
+   ]
+  },
+  {
+   "name": "labelled",
+   "value": [
+    "c_ip:40.80.148.42 → known-benign (rule 1)"
+   ]
+  },
+  {
+   "name": "open",
+   "value": [
+    "1 entity that stands out is whitelisted and was not investigated: c_ip:40.80.148.42. An analyst can order an investigation from the ledger.",
+    "whitelist rule \"Server range mwfl2qqf\" says its members talk only to each other, and in botsv1/stream:http from 2016-08-10T00:00 to 2016-08-11T00:00 192.168.250.70 (20091 event(s)), 192.168.250.100 (576 event(s)), 192.168.250.20 (3 event(s)), 192.168.250.40 (1 event(s)) were seen with an address outside the rule: they are treated as not whitelisted"
+   ]
+  },
+  {
+   "name": "lessons shown to the planner",
+   "value": [
+    {
+     "from": "2026-11-13T23-00-35-651Z-hunt-cms-path-probing-mwfkydyy-dd5641ca",
+     "title": "Client probing the paths of several content management systems",
+     "entityField": "c_ip",
+     "steps": [
+      {
+       "source": "botsv1/stream:http",
+       "question": "count by c_ip"
+      },
+      {
+       "source": "botsv1/stream:http",
+       "question": "count, distinct uri_path, distinct host, distinct http_method, distinct http_user_agent, first and last seen by c_ip"
+      },
+      {
+       "source": "botsv1/stream:http",
+       "question": "raw events, narrowed to a value of c_ip"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "refused for a label",
+   "value": []
+  },
+  {
+   "name": "isolation searches",
+   "value": [
+    "mcp-spl       query-isolation-1 — search index=botsv1 sourcetype=stream:http c_ip=\"192.168.250.0/24\" NOT dest_ip=\"192.168.250.0/24\" dest_ip=* earliest=1470787200 latest=1470873600 | stats count by c_ip | eventstats count as population_size median(count) as population_median sum(count) as population_",
+    "mcp-spl       query-isolation-2 — search index=botsv1 sourcetype=stream:http dest_ip=\"192.168.250.0/24\" NOT c_ip=\"192.168.250.0/24\" c_ip=* earliest=1470787200 latest=1470873600 | stats count by dest_ip | eventstats count as population_size median(count) as population_median sum(count) as population_"
+   ]
+  },
+  {
+   "name": "isolation results",
+   "value": [
+    "mcp-result    query-isolation-1 — status=ok events=609 rows=3 elapsed=2182ms",
+    "mcp-result    query-isolation-2 — status=ok events=20062 rows=2 elapsed=2208ms"
+   ]
+  },
+  {
+   "name": "ledger counts",
+   "value": {
+    "investigated": 2,
+    "whitelisted": 1,
+    "outlier": 5,
+    "measured": 31
+   }
+  },
+  {
+   "name": "rows a rule did not hold for",
+   "value": [
+    "c_ip:192.168.250.100: whitelist rule \"Server range mwfl2qqf\" does not hold for it: 576 event(s) in botsv1/stream:http with an address outside the rule",
+    "c_ip:192.168.250.70: whitelist rule \"Server range mwfl2qqf\" does not hold for it: 20091 event(s) in botsv1/stream:http with an address outside the rule",
+    "c_ip:192.168.250.20: whitelist rule \"Server range mwfl2qqf\" does not hold for it: 3 event(s) in botsv1/stream:http with an address outside the rule"
+   ]
+  },
+  {
+   "name": "page errors",
+   "value": "none"
+  }
+ ],
+ "runId": "2026-11-13T23-15-26-895Z-isolated-mwflhii5-c6ff376c",
+ "pageErrors": []
+}

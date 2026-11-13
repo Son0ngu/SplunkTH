@@ -504,7 +504,11 @@ change to the code: the agent reads the field names and chooses.
 
 - There is no free-text filter. The agent filters by surfacing a value with an
   aggregate and passing its id in `candidateEntityIds`. A ranking inside such a
-  filter is still a ranking, and the observation records the filter. An
+  filter is still a ranking, and the observation records the filter. Ids of
+  different fields narrow together; ids of one field, and the values a hunt
+  was started from, are alternatives. The filter is worded the way the search
+  is built: `(uri_path="/a" or uri_path="/b") and method="POST"`, or
+  `("x" or "y")` for two starting values, where an event with either matches. An
   entity first measured inside a filter carries that filter (`within`) beside
   its numbers, and takes the whole-population measurement as soon as one
   exists. In the planner's list and in the summary's *Entities that stood
@@ -525,7 +529,11 @@ change to the code: the agent reads the field names and chooses.
   `concepts` to name that source; without it, raw events come from the source
   that surfaced the entity.
 - A value followed into another source and found there is recorded as a
-  `linkage` observation, shown in the summary (`… also present in …`). A brief
+  `linkage` observation, shown in the summary (`… also present in …`). Several
+  values followed in one search are alternatives: events that come back show
+  that one of them is there and not which, so no link is recorded for any of
+  them, and the search does not count as a measurement of one of them in a
+  finding (an empty result still shows that none is there). A brief
   that speaks of stages ("followed by", "subsequently", "correlate", "chain")
   claims linkage. **The evidence rules do not carry such a claim**: a value in
   two sources shows it in two places, not that one stage followed the other or
@@ -591,10 +599,13 @@ A rule has a `condition`: what a search can check about its reason. `none`
 states nothing checkable. `isolated` says the members talk only to each other
 (a lab range), and a hunt that meets a member checks it once per rule and
 source, with two searches of its own, in a source whose events carry the two
-ends of a connection: two fields whose values are all IP addresses (a hardware
-address is not one, and a second name for the same end, such as the client's
-address under two names, is left out). Members in one field beside an address
-outside the rule in the other, then the reverse. A member either search returns **loses the label
+ends of a connection. The two ends are the fields the source's mapping gives
+its source and destination roles, when the profile shows both holding IP
+addresses; a source whose mapping names no such pair is still checked when
+exactly two of its fields hold only IP addresses (a hardware address is not
+one, and a second name for the same end, such as the client's address under two
+names, is left out). Members in one field beside an address outside the rule in
+the other, then the reverse. A member either search returns **loses the label
 in that hunt**, in whatever field an earlier ranking labelled it, and is
 investigated like any other entity; the summary names it and the ledger shows
 why. The check reads the window of the ranking that first met a member, and

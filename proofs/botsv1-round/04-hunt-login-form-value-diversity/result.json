@@ -1,0 +1,192 @@
+{
+ "number": 4,
+ "id": "hunt-login-form-value-diversity",
+ "title": "Client submitting an abnormal variety of values to one login form",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "23.22.63.114"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T19-54-43-864Z-hunt-login-form-value-diversity-mwfebd71-e7f345a4",
+ "state": "completed",
+ "status": "inconclusive (concluded) — the planner proposed `supported` on c_ip:23.22.63.114 from 2 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+ "verdict": {
+  "status": "inconclusive",
+  "termination": "concluded",
+  "detail": "the planner proposed `supported` on c_ip:23.22.63.114 from 2 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+  "analyzerReason": "The 1 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that. The hypothesis claims breadth; measured for the inspected entities: none; still to measure: breadth. Noted in the sample, as a lead and not as support: multiple reconnaissance/admin paths observed: /admin, /administrator."
+ },
+ "statistics": {
+  "plannerTurns": 15,
+  "refusedActions": 1,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 16,
+   "samples": 6,
+   "aggregate": 8,
+   "evidence": 2,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 27397,
+  "rawEventsRead": 3,
+  "sources": [
+   "botsv1/WinEventLog",
+   "botsv1/iis",
+   "botsv1/stream:http"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "c_ip:23.22.63.114",
+   "carriedByEvidence": false
+  }
+ ],
+ "suspects": [
+  "uri_path:/joomla/agent.php",
+  "uri_path:/"
+ ],
+ "entities": [
+  "uri_path:/joomla/index.php/component/search/",
+  "uri_path:/joomla/administrator/index.php",
+  "uri_path:/joomla/index.php",
+  "uri_path:/",
+  "uri_path:/joomla/index.php/component/mailto/",
+  "uri_path:/joomla/agent.php",
+  "uri_path:/singletile/summary/alias/experiencebyname/today",
+  "uri_path:/msdownload/update/v3/static/trustedr/en/disallowedcertstl.cab",
+  "uri_path:/windows/win.ini",
+  "uri_path:/en-US/livetile/preinstall",
+  "c_ip:23.22.63.114",
+  "c_ip:40.80.148.42"
+ ],
+ "open": [
+  "credential access: no index in the enterprise knowledge or the live environment is associated with this concept",
+  "1 entity stands out on a claimed dimension and no search has been aimed at it yet: uri_path:/ (48 times the median). Describe or read the strongest before concluding.",
+  "uri_path:/joomla/index.php/component/search/ holds 70% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"uri_path:/joomla/index.php/component/search/\"] before settling on an entity",
+  "Source_Address:fe80::a971:d247:426d:612c holds 60% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"Source_Address:fe80::a971:d247:426d:612c\"] before settling on an entity"
+ ],
+ "ledger": {
+  "total": 427,
+  "counts": {
+   "investigated": 3,
+   "whitelisted": 0,
+   "outlier": 22,
+   "measured": 402
+  },
+  "next": [
+   "uri_path:/joomla/index.php/component/search/",
+   "uri_path:/joomla/index.php",
+   "uri_path:/"
+  ]
+ },
+ "grade": "ENTITY-NAMED (verdict differs)",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "uri_path:/joomla/index.php/component/search/",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 13415,
+     "activeHours": 2,
+     "firstHour": "2016-08-10T21:00:00.000Z",
+     "lastHour": "2016-08-10T22:00:00.000Z",
+     "peakHour": "2016-08-10T22:00:00.000Z",
+     "peakEvents": 8032
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 16919
+     },
+     {
+      "source": "botsv1/WinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "uri_path:/joomla/index.php",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 790,
+     "activeHours": 1,
+     "firstHour": "2016-08-10T21:00:00.000Z",
+     "lastHour": "2016-08-10T21:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 790
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 18387
+     },
+     {
+      "source": "botsv1/WinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "uri_path:/",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 596,
+     "activeHours": 14,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T21:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 581
+    },
+    "presence": [
+     {
+      "source": "botsv1/iis",
+      "events": 22401
+     },
+     {
+      "source": "botsv1/WinEventLog",
+      "events": 546445
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 436,
+ "pageErrors": []
+}

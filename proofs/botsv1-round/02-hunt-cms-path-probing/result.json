@@ -1,0 +1,155 @@
+{
+ "number": 2,
+ "id": "hunt-cms-path-probing",
+ "title": "Client probing the paths of several content management systems",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "40.80.148.42"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T19-42-36-151Z-hunt-cms-path-probing-mwfdvrrv-a6e43396",
+ "state": "completed",
+ "status": "supported (concluded) — the planner concluded `supported` on c_ip:40.80.148.42",
+ "verdict": {
+  "status": "supported",
+  "termination": "concluded",
+  "detail": "the planner concluded `supported` on c_ip:40.80.148.42",
+  "analyzerReason": "The 1 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that. The hypothesis claims breadth; measured for the inspected entities: none; still to measure: breadth."
+ },
+ "statistics": {
+  "plannerTurns": 18,
+  "refusedActions": 0,
+  "plannerFailures": 1,
+  "searches": {
+   "timeProfile": 5,
+   "samples": 5,
+   "aggregate": 10,
+   "evidence": 3,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 133634,
+  "rawEventsRead": 13,
+  "sources": [
+   "botsv1/stream:http"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "c_ip:40.80.148.42",
+   "carriedByEvidence": true
+  }
+ ],
+ "suspects": [
+  "dest_ip:192.168.250.70",
+  "c_ip:40.80.148.42",
+  "c_ip:192.168.250.100"
+ ],
+ "entities": [
+  "dest_ip:192.168.250.70",
+  "uri_path:/joomla/index.php/component/search/",
+  "uri_path:/joomla/administrator/index.php",
+  "c_ip:40.80.148.42",
+  "uri_path:/joomla/index.php",
+  "uri_path:/",
+  "uri_path:/joomla/index.php/component/mailto/",
+  "dest_ip:134.170.104.154",
+  "uri_path:/joomla/agent.php",
+  "dest_ip:134.170.111.154",
+  "dest_ip:104.89.246.76",
+  "host:splunk-02"
+ ],
+ "open": [
+  "host:splunk-02 holds 100% of its ranking and can hide every other actor: rank again with \"excludeEntityIds\": [\"host:splunk-02\"] before settling on an entity"
+ ],
+ "ledger": {
+  "total": 314,
+  "counts": {
+   "investigated": 12,
+   "whitelisted": 0,
+   "outlier": 20,
+   "measured": 282
+  },
+  "next": [
+   "uri_path:/",
+   "dest_ip:134.170.104.154",
+   "dest_ip:134.170.111.154"
+  ]
+ },
+ "grade": "PASS",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "uri_path:/",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 596,
+     "activeHours": 14,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T21:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 581
+    },
+    "presence": []
+   },
+   {
+    "entityId": "dest_ip:134.170.104.154",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 200,
+     "activeHours": 24,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 13
+    },
+    "presence": []
+   },
+   {
+    "entityId": "dest_ip:134.170.111.154",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 123,
+     "activeHours": 24,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T09:00:00.000Z",
+     "peakEvents": 9
+    },
+    "presence": []
+   }
+  ]
+ },
+ "elapsedSeconds": 241,
+ "pageErrors": []
+}

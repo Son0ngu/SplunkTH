@@ -1,0 +1,162 @@
+{
+ "number": 3,
+ "id": "hunt-error-heavy-client",
+ "title": "External client receiving an abnormal share of error responses",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "40.80.148.42"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T19-46-37-360Z-hunt-error-heavy-client-mwfe0xo5-b0223594",
+ "state": "completed",
+ "status": "supported (concluded) — the planner concluded `supported` on c_ip:40.80.148.42; the planner proposed `supported` on c_ip:23.22.63.114 from 2 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+ "verdict": {
+  "status": "supported",
+  "termination": "concluded",
+  "detail": "the planner concluded `supported` on c_ip:40.80.148.42; the planner proposed `supported` on c_ip:23.22.63.114 from 2 recorded measurement(s); the evidence rules do not carry it, so a person decides",
+  "analyzerReason": "The distinguishing property of the described behaviour was observed on 2 source(s) (40.80.148.42, 500) at the EVIDENCE stage on http request: multiple reconnaissance/admin paths observed: /boot.ini, /windows/win.ini; 5 distinct HTTP requests appear in the bounded evidence sample; population outlier on volume: volume 1051.45 times the median across 8 entities; population outlier on volume: volume 51.36 times the median across 12 entities within not status=\"303\"; 5 other value(s) of the same field stand out on volume and were not read here: 192.168.250.100, 200, 23.22.63.114, 303, 404. This conclusion rests on 5 raw event(s) retrieved for inspection, of which 0 matched a named benign pattern — the counts describe the retrieval, not the strength of the finding."
+ },
+ "statistics": {
+  "plannerTurns": 19,
+  "refusedActions": 1,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 5,
+   "samples": 7,
+   "aggregate": 10,
+   "evidence": 3,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 94774,
+  "rawEventsRead": 25,
+  "sources": [
+   "botsv1/stream:http"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "c_ip:40.80.148.42",
+   "carriedByEvidence": true
+  },
+  {
+   "entityId": "c_ip:23.22.63.114",
+   "carriedByEvidence": false
+  }
+ ],
+ "suspects": [
+  "dest_ip:192.168.250.70",
+  "c_ip:40.80.148.42",
+  "status:303",
+  "status:200",
+  "c_ip:23.22.63.114",
+  "status:404",
+  "c_ip:192.168.250.100",
+  "status:500"
+ ],
+ "entities": [
+  "c_ip:40.80.148.42",
+  "status:303",
+  "status:200",
+  "c_ip:23.22.63.114",
+  "c_ip:192.168.250.100",
+  "status:404",
+  "status:500",
+  "status:400",
+  "dest_ip:192.168.250.70",
+  "dest_ip:192.168.224.4",
+  "dest_ip:192.168.224.51",
+  "dest_ip:192.168.225.172"
+ ],
+ "open": [],
+ "ledger": {
+  "total": 31,
+  "counts": {
+   "investigated": 11,
+   "whitelisted": 0,
+   "outlier": 0,
+   "measured": 20
+  },
+  "next": [
+   "c_ip:192.168.250.70",
+   "status:304",
+   "status:301"
+  ]
+ },
+ "grade": "PASS",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "c_ip:192.168.250.70",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 32,
+     "activeHours": 17,
+     "firstHour": "2016-08-10T00:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 7
+    },
+    "presence": []
+   },
+   {
+    "entityId": "status:304",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 40,
+     "activeHours": 12,
+     "firstHour": "2016-08-10T02:00:00.000Z",
+     "lastHour": "2016-08-10T23:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 17
+    },
+    "presence": []
+   },
+   {
+    "entityId": "status:301",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 19,
+     "activeHours": 1,
+     "firstHour": "2016-08-10T21:00:00.000Z",
+     "lastHour": "2016-08-10T21:00:00.000Z",
+     "peakHour": "2016-08-10T21:00:00.000Z",
+     "peakEvents": 19
+    },
+    "presence": []
+   }
+  ]
+ },
+ "elapsedSeconds": 487,
+ "pageErrors": []
+}

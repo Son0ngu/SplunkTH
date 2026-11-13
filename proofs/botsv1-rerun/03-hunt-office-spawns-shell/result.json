@@ -1,0 +1,165 @@
+{
+ "number": 3,
+ "id": "hunt-office-spawns-shell",
+ "title": "Office application starting a command shell",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "we8105desk",
+   "bob.smith",
+   "WINWORD"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T22-31-07-507Z-hunt-office-spawns-shell-mwfjwhm0-d784376c",
+ "state": "completed",
+ "status": "inconclusive (concluded) — the planner concluded `inconclusive`",
+ "verdict": {
+  "status": "inconclusive",
+  "termination": "concluded",
+  "detail": "the planner concluded `inconclusive`",
+  "analyzerReason": "The 10 raw event(s) retrieved are a capped sample, and none of them shows a property that distinguishes the described behaviour. A sample cannot show how much or how varied the activity is; the aggregates measure that."
+ },
+ "statistics": {
+  "plannerTurns": 21,
+  "refusedActions": 1,
+  "plannerFailures": 1,
+  "searches": {
+   "timeProfile": 6,
+   "samples": 11,
+   "aggregate": 7,
+   "evidence": 5,
+   "failed": 3,
+   "notRun": 0
+  },
+  "eventsCounted": 214015,
+  "rawEventsRead": 40,
+  "sources": [
+   "botsv1/WinEventLog",
+   "botsv1/XmlWinEventLog"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [],
+ "suspects": [],
+ "entities": [
+  "parent_process_name:splunkd.exe",
+  "new_process_name:splunk-powershell.exe",
+  "new_process_name:splunk-MonitorNoHandle.exe",
+  "new_process_name:splunk-regmon.exe",
+  "new_process_name:splunk-admon.exe",
+  "new_process_name:splunk-winprintmon.exe",
+  "new_process_name:splunk-netmon.exe",
+  "parent_process_name:svchost.exe",
+  "new_process_name:SearchProtocolHost.exe",
+  "new_process_name:mscorsvw.exe",
+  "new_process_name:SearchFilterHost.exe",
+  "new_process_name:taskhostw.exe"
+ ],
+ "open": [],
+ "ledger": {
+  "total": 71,
+  "counts": {
+   "investigated": 3,
+   "whitelisted": 0,
+   "outlier": 14,
+   "measured": 54
+  },
+  "next": [
+   "parent_process_name:splunkd.exe",
+   "new_process_name:splunk-powershell.exe",
+   "new_process_name:splunk-MonitorNoHandle.exe"
+  ]
+ },
+ "grade": "FAIL",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": false,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "parent_process_name:splunkd.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 31392,
+     "activeHours": 19,
+     "firstHour": "2016-08-28T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-28T17:00:00.000Z",
+     "peakEvents": 1802
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "new_process_name:splunk-powershell.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 27044,
+     "activeHours": 19,
+     "firstHour": "2016-08-28T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-28T07:00:00.000Z",
+     "peakEvents": 1598
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     }
+    ]
+   },
+   {
+    "entityId": "new_process_name:splunk-MonitorNoHandle.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok",
+     "presence:ok"
+    ],
+    "activity": {
+     "events": 13674,
+     "activeHours": 19,
+     "firstHour": "2016-08-28T05:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-28T07:00:00.000Z",
+     "peakEvents": 811
+    },
+    "presence": [
+     {
+      "source": "botsv1/XmlWinEventLog",
+      "events": 0
+     }
+    ]
+   }
+  ]
+ },
+ "elapsedSeconds": 940,
+ "pageErrors": []
+}

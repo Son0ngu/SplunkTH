@@ -1,0 +1,91 @@
+{
+ "checks": [
+  {
+   "name": "fill",
+   "value": [
+    "ok",
+    "ok"
+   ]
+  },
+  {
+   "name": "read observables",
+   "value": "clicked"
+  },
+  {
+   "name": "toasts after reading",
+   "value": [
+    "7 observable(s) read. Review them before approving."
+   ]
+  },
+  {
+   "name": "set",
+   "value": {
+    "id": "1",
+    "state": "proposed",
+    "cveIds": [],
+    "observables": [
+     "attack · uri-path · /joomla/administrator/index.php",
+     "attack · http-method · POST",
+     "attack · user-agent · Python-urllib/2.7",
+     "attack · file-path · 3791.exe",
+     "post-exploitation · process-name · 3791.exe",
+     "post-exploitation · uri-path · /poisonivy-is-coming-for-you-batman.jpeg",
+     "post-exploitation · network-destination · 1337"
+    ]
+   }
+  },
+  {
+   "name": "approve kept",
+   "value": "clicked"
+  },
+  {
+   "name": "toasts after approval",
+   "value": [
+    "Approved: a hunt can start from the kept values."
+   ]
+  },
+  {
+   "name": "start hunt",
+   "value": "clicked"
+  },
+  {
+   "name": "hunt run",
+   "value": "2026-11-13T23-27-18-290Z-observables-1-4132c4fb"
+  },
+  {
+   "name": "mode",
+   "value": 200
+  },
+  {
+   "name": "hunt verdict",
+   "value": "completed: inconclusive (concluded) — the planner proposed `supported` on c_ip:23.22.63.114, observable:3791.exe, observable:Python-urllib/2.7, observable:/joomla/administrator/index.php, observable:POST from 7 recorded measurement(s); the evidence rules do not carry them, so a person decides"
+  },
+  {
+   "name": "seed coverage",
+   "value": [
+    "/joomla/administrator/index.php: unknown over []",
+    "POST: unknown over []",
+    "Python-urllib/2.7: observed over [{\"source\":\"botsv1/stream:http\",\"earliest\":\"2016-08-04T00:00:00.000Z\",\"latest\":\"2016-08-11T00:00:00.000Z\"}]",
+    "3791.exe: observed over [{\"source\":\"botsv1/WinEventLog\",\"earliest\":\"2016-08-04T00:00:00.000Z\",\"latest\":\"2016-08-11T00:00:00.000Z\"}]",
+    "3791.exe: observed over [{\"source\":\"botsv1/WinEventLog\",\"earliest\":\"2016-08-04T00:00:00.000Z\",\"latest\":\"2016-08-11T00:00:00.000Z\"}]",
+    "/poisonivy-is-coming-for-you-batman.jpeg: unknown over []",
+    "1337: unknown over []"
+   ]
+  },
+  {
+   "name": "findings",
+   "value": [
+    "c_ip:23.22.63.114",
+    "observable:3791.exe",
+    "observable:Python-urllib/2.7",
+    "observable:/joomla/administrator/index.php",
+    "observable:POST"
+   ]
+  },
+  {
+   "name": "page errors",
+   "value": "none"
+  }
+ ],
+ "pageErrors": []
+}

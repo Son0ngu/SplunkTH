@@ -1,0 +1,161 @@
+{
+ "number": 14,
+ "id": "hunt-process-contacting-many-destinations",
+ "title": "One process contacting an abnormal number of distinct destinations",
+ "expect": {
+  "verdict": "supported",
+  "findingAnyOf": [
+   "osk.exe",
+   "we8105desk"
+  ]
+ },
+ "form": {
+  "filled": [
+   "ok",
+   "ok",
+   "ok",
+   "ok"
+  ],
+  "clicked": "clicked"
+ },
+ "runId": "2026-11-13T21-46-30-736Z-hunt-process-contacting-many-destinations-mwfib47w-24bb14aa",
+ "state": "completed",
+ "status": "supported (concluded) — the planner concluded `supported` on Image:C:\\Users\\bob.smith.WAYNECORPINC\\AppData\\Roaming\\{35ACA89F-933F-6A5D-2776-A3589FB99832}\\osk.exe",
+ "verdict": {
+  "status": "supported",
+  "termination": "concluded",
+  "detail": "the planner concluded `supported` on Image:C:\\Users\\bob.smith.WAYNECORPINC\\AppData\\Roaming\\{35ACA89F-933F-6A5D-2776-A3589FB99832}\\osk.exe",
+  "analyzerReason": "The distinguishing property of the described behaviour was observed on 1 host(s) (C:\\Users\\bob.smith.WAYNECORPINC\\AppData\\Roaming\\{35ACA89F-933F-6A5D-2776-A3589FB99832}\\osk.exe) at the EVIDENCE stage on network connection: population outlier on breadth: breadth (distinct DestinationIp) 8192.5 times the median across 27 entities within EventCode=\"3\"; 17 other value(s) of the same field stand out on breadth and were not read here: C:\\Program Files\\SplunkUniversalForwarder\\bin\\btool.exe, C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-MonitorNoHandle.exe, C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-admon.exe, C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-netmon.exe, C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-powershell.exe, C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-winprintmon.exe, C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunkd.exe, C:\\Windows\\SysWOW64\\dllhost.exe, C:\\Windows\\System32\\SearchFilterHost.exe, C:\\Windows\\System32\\SearchProtocolHost.exe, C:\\Windows\\System32\\cmd.exe, C:\\Windows\\System32\\conhost.exe, C:\\Windows\\System32\\dllhost.exe, C:\\Windows\\System32\\dns.exe, C:\\Windows\\System32\\svchost.exe, C:\\Windows\\System32\\wbem\\WmiPrvSE.exe, System. This conclusion rests on 10 raw event(s) retrieved for inspection, of which 0 matched a named benign pattern — the counts describe the retrieval, not the strength of the finding."
+ },
+ "statistics": {
+  "plannerTurns": 14,
+  "refusedActions": 0,
+  "plannerFailures": 0,
+  "searches": {
+   "timeProfile": 6,
+   "samples": 5,
+   "aggregate": 8,
+   "evidence": 2,
+   "failed": 0,
+   "notRun": 0
+  },
+  "eventsCounted": 798452,
+  "rawEventsRead": 20,
+  "sources": [
+   "botsv1/XmlWinEventLog"
+  ],
+  "covered": {
+   "earliest": "2016-08-01T00:00:00.000Z",
+   "latest": "2016-08-29T05:58:59.000Z"
+  }
+ },
+ "findings": [
+  {
+   "entityId": "Image:C:\\Users\\bob.smith.WAYNECORPINC\\AppData\\Roaming\\{35ACA89F-933F-6A5D-2776-A3589FB99832}\\osk.exe",
+   "carriedByEvidence": true
+  }
+ ],
+ "suspects": [
+  "Image:C:\\Users\\bob.smith.WAYNECORPINC\\AppData\\Roaming\\{35ACA89F-933F-6A5D-2776-A3589FB99832}\\osk.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-powershell.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-MonitorNoHandle.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-winprintmon.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-admon.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-netmon.exe",
+  "Image:System",
+  "Image:C:\\Windows\\System32\\wbem\\WmiPrvSE.exe",
+  "Image:C:\\Windows\\System32\\svchost.exe",
+  "Image:C:\\Windows\\System32\\cmd.exe"
+ ],
+ "entities": [
+  "Image:C:\\Users\\bob.smith.WAYNECORPINC\\AppData\\Roaming\\{35ACA89F-933F-6A5D-2776-A3589FB99832}\\osk.exe",
+  "Image:C:\\Windows\\System32\\dns.exe",
+  "Image:C:\\Windows\\System32\\svchost.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-powershell.exe",
+  "Image:System",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-netmon.exe",
+  "Image:C:\\Windows\\System32\\lsass.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-MonitorNoHandle.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-winprintmon.exe",
+  "Image:C:\\Program Files\\SplunkUniversalForwarder\\bin\\splunk-admon.exe",
+  "Image:C:\\Windows\\System32\\wbem\\WmiPrvSE.exe",
+  "Image:C:\\Users\\bob.smith\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe"
+ ],
+ "open": [],
+ "ledger": {
+  "total": 123,
+  "counts": {
+   "investigated": 16,
+   "whitelisted": 0,
+   "outlier": 9,
+   "measured": 98
+  },
+  "next": [
+   "Image:C:\\Program Files (x86)\\Common Files\\Acronis\\SyncAgent\\syncagentsrv.exe",
+   "Image:C:\\Program Files (x86)\\Common Files\\Acronis\\Infrastructure\\mms_mini.exe",
+   "Image:C:\\Windows\\System32\\rundll32.exe"
+  ]
+ },
+ "grade": "PASS",
+ "shots": {
+  "verdict": true,
+  "plan": true,
+  "finding": true,
+  "ledger": true
+ },
+ "investigated": {
+  "pressed": "Investigating 1 of 3…",
+  "entities": [
+   {
+    "entityId": "Image:C:\\Program Files (x86)\\Common Files\\Acronis\\SyncAgent\\syncagentsrv.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 2606,
+     "activeHours": 162,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-24T16:00:00.000Z",
+     "peakEvents": 86
+    },
+    "presence": []
+   },
+   {
+    "entityId": "Image:C:\\Program Files (x86)\\Common Files\\Acronis\\Infrastructure\\mms_mini.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 1694,
+     "activeHours": 162,
+     "firstHour": "2016-08-22T06:00:00.000Z",
+     "lastHour": "2016-08-28T23:00:00.000Z",
+     "peakHour": "2016-08-24T16:00:00.000Z",
+     "peakEvents": 152
+    },
+    "presence": []
+   },
+   {
+    "entityId": "Image:C:\\Windows\\System32\\rundll32.exe",
+    "searches": [
+     "describe:ok",
+     "activity:ok"
+    ],
+    "activity": {
+     "events": 1281,
+     "activeHours": 4,
+     "firstHour": "2016-08-24T15:00:00.000Z",
+     "lastHour": "2016-08-24T18:00:00.000Z",
+     "peakHour": "2016-08-24T18:00:00.000Z",
+     "peakEvents": 1165
+    },
+    "presence": []
+   }
+  ]
+ },
+ "elapsedSeconds": 454,
+ "pageErrors": []
+}

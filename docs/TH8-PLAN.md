@@ -197,7 +197,20 @@ Những gì rút ra và đã sửa ngay trong đợt này (đều là luật t�
 | Finding đề xuất trên địa chỉ nội bộ khi brief nói tác nhân bên ngoài | Từ chối finding ở sai phía | `dcf7515` |
 | Proxy của model rớt kết nối bốn lần liên tiếp | Chờ 2, 5, 12 giây rồi hỏi lại trong cùng lượt gọi | `56f4595` |
 | Phép kiểm cô lập không chạy được trên nguồn có IP, MAC và bí danh của cùng một đầu | Chọn cặp field từ các field IP, bỏ bí danh | `140e92f` |
+| Vẫn không chạy trên nguồn HTTP của lab: ba field IP (`c_ip`, `src_ip`, `dest_ip`) có mẫu khác nhau nên không field nào bị coi là bí danh | Hai đầu kết nối lấy từ vai trò nguồn và đích của mapping trước; cách đếm field IP chỉ là đường lùi. Chạy lại trên console: hai search của phép kiểm đều `ok`, luật `isolated` vỡ với bốn máy (20091, 576, 3 và 1 sự kiện với địa chỉ ngoài luật), các máy đó mất nhãn và được điều tra như thường | `14a342a` |
 | Chi tiết điều tra mở trong hàng làm lệch bảng sổ; trang run đứng im khi một lần gọi API lỗi | Chi tiết mở dưới bảng; vòng theo dõi hỏi lại và báo khi dừng | `e50875d`, `5d0ac91` |
+| Hunt từ observable dò hai giá trị trong một search (`"A" OR "B"`), nhận về một sự kiện, rồi ghi "also present" cho cả hai, cho phép trích search đó làm số đo của từng giá trị, và mô tả search là "A and B" | Giá trị cùng field, hoặc các giá trị cùng được lần theo, trong một search là các lựa chọn thay thế: không ghi liên kết cho riêng giá trị nào, search đó không tính là phép đo của riêng giá trị nào, và câu mô tả ghi `("A" or "B")` đúng như search được dựng. Kết quả rỗng vẫn nói được là không giá trị nào có mặt | `e856b7a` |
+
+Kiểm chứng tính năng trên console thứ hai có database (schema riêng), ảnh và file kết quả ở `proofs/features/`:
+
+| Tính năng | Đã làm trên trang | Kết quả |
+|---|---|---|
+| Bài học | Xác nhận một finding ngay trên trang run | Hunt sau của cùng kiểu brief được đưa một bài học, chỉ gồm hình dạng các search (không có giá trị nào của hunt trước) |
+| Whitelist | Đề xuất và duyệt hai luật trên trang Whitelist, rồi hunt lại cùng brief | Thực thể thuộc luật vẫn có trong bảng với đủ số đo và nhãn, không bị điều tra tự động, và được nêu tên trong *Not established* |
+| Sổ điều tra | Lọc theo nhóm, bấm *Investigate next 3* | Ba thực thể kế tiếp được điều tra (mô tả field, hoạt động theo giờ), kết quả mở dưới bảng |
+| Luật `isolated` | Hunt lại trên commit `14a342a` | Hai search của phép kiểm chạy và có trong trace; bốn máy của luật bị thấy nói chuyện với địa chỉ ngoài luật nên mất nhãn trong hunt đó |
+| Exploit intel | Dán một advisory, đọc thành 7 observable, duyệt, bấm *Start hunt* | Hunt thứ nhất lộ lỗi ở dòng cuối bảng trên. Hunt thứ hai, trên code đã sửa, kết thúc `inconclusive` với ba đề xuất cho người quyết định, trong đó có địa chỉ tấn công và file thực thi được chạy trên máy chủ web; bảng *Seed coverage* ghi từng giá trị đã tìm ở nguồn nào, khoảng thời gian nào |
+| Ba theme | Chụp bốn trang ở `dark`, `light`, `graphite` | Không có lỗi trang ở bất kỳ bước nào |
 
 Chưa giải quyết được, đã ghi vào `docs/ROADMAP.md`: brief về thứ hiếm hoặc một lần chưa có chiều đo riêng; chuỗi
 "A rồi B trên cùng host" chưa đo được nên luôn kết thúc bằng đề xuất; kịch bản endpoint phải quét từng ngày của log
