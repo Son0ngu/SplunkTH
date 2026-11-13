@@ -16,6 +16,7 @@
  */
 
 import type { EvidenceLedgerEntry, MeasuredObservation, ObservedEntity } from "../types/evidence.ts"
+import type { HuntLesson } from "../analysis/hunt-lessons.ts"
 import type { QueryRecord } from "../types/query.ts"
 import { seedCoverageOf, type SeedCoverage } from "../analysis/lab-coverage.ts"
 import { populationFilter } from "../analysis/observations.ts"
@@ -111,6 +112,8 @@ export interface HuntSummary {
     questions?: readonly { id: string; text: string; searches: readonly string[] }[]
     /** Entities set aside as known benign, or checked for a daily routine on an analyst's order, and what was found. */
     routine?: readonly import("../analysis/recurrence.ts").RoutineCheck[]
+    /** Lessons from earlier hunts of the same kind of brief, shown to the planner as hints. */
+    lessons?: readonly HuntLesson[]
     /** What describe aggregates returned: per field, how many values and which lead. */
     profiles?: readonly { of: string; source: string; fields: readonly { field: string; distinct: number; top: readonly string[] }[] }[]
     /** Periods far busier than the median period, and whether a population search looked there. */
@@ -271,6 +274,8 @@ export function buildHuntSummary(input: {
   routine?: NonNullable<HuntSummary["traced"]["routine"]>
   /** Recall labels by entity id, from earlier hunts. */
   recalled?: ReadonlyMap<string, string>
+  /** The lessons from earlier confirmed hunts this hunt was shown. */
+  lessons?: readonly HuntLesson[]
   open: readonly string[]
   /** The literals the hunt started from, and the origin they carry in a search's terms. */
   seeds?: { readonly origin: string; readonly values: readonly string[] }
@@ -335,6 +340,7 @@ export function buildHuntSummary(input: {
       ...(input.questions === undefined || input.questions.length === 0 ? {} : { questions: input.questions }),
       ...(input.profiles === undefined || input.profiles.length === 0 ? {} : { profiles: input.profiles }),
       ...(input.routine === undefined || input.routine.length === 0 ? {} : { routine: input.routine }),
+      ...(input.lessons === undefined || input.lessons.length === 0 ? {} : { lessons: input.lessons }),
       ...suspectsOf(input),
       peaks: input.peaks,
       searches: planned.map((record) => searchSummary(record, ids.get(record.id)!)),

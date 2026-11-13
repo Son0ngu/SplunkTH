@@ -41,6 +41,24 @@ describe("the entities a planner turn is shown", () => {
     assert.equal(shown[0]?.id, `src_ip:${LOUD}`, "the strongest ratio leads the list")
   })
 
+  it("tells the planner which outliers on a claimed dimension no search has been aimed at", async () => {
+    const RANKING: ScriptedReply = { match: /\| stats count by src_ip /, rows: [{ src_ip: LOUD, count: 21_000 }, { src_ip: "198.51.100.4", count: 9_000 }, ...[320, 300, 290, 280, 270].map((count, index) => ({ src_ip: `10.0.0.${index + 5}`, count }))] }
+    const EVENTS: ScriptedReply = { match: /src_ip="203\.0\.113\.7".*\| head/, events: [{ src_ip: LOUD, dest_ip: "10.0.0.40", uri_path: "/a", method: "GET", user_agent: "x", site: "s" }] }
+    const script: HuntAction[] = [
+      { type: "VERIFY_TELEMETRY", hypothesisId: WEB_SCAN_HYPOTHESIS_ID, concepts: ["http request"], reason: "confirm the telemetry" },
+      { type: "RUN_AGGREGATE_SEARCH", hypothesisId: WEB_SCAN_HYPOTHESIS_ID, objective: "rank request sources by volume", concepts: ["http request"], desiredTimeRangeSeconds: WEEK, groupBy: ["source"], reason: "who stands out" },
+      { type: "RUN_EVIDENCE_SEARCH", hypothesisId: WEB_SCAN_HYPOTHESIS_ID, objective: "read the loudest", candidateEntityIds: [`src_ip:${LOUD}`], desiredTimeRangeSeconds: WEEK, maxSamplesRequested: 10, reason: "inspect" },
+      { type: "CONCLUDE_HUNT", hypothesisId: WEB_SCAN_HYPOTHESIS_ID, conclusion: "inconclusive", reason: "done" },
+    ]
+    const planner = new RecordingPlanner(new FakeHuntPlanner(script))
+    await new HuntController({ knowledge: webKnowledge(), splunk: new ScriptedSplunkProvider(webEstate(), [EVENTS, RANKING]), planner, queryBudget: DEFAULT_HUNT_BUDGET, now: WEB_NOW }).run(WEB_SCAN_THREAT)
+    const advice = (turn: number) => planner.states[turn]!.unresolvedQuestions.filter((line) => line.includes("no search has been aimed at"))
+    // After the ranking, two stand out and neither was looked at: 21,000 and 9,000 against a median of 300.
+    assert.deepEqual(advice(2), ["2 entities stand out on a claimed dimension and no search has been aimed at them yet: src_ip:203.0.113.7 (70 times the median), src_ip:198.51.100.4 (30 times the median). Describe or read the strongest before concluding."])
+    // After the loudest was read, one is left.
+    assert.deepEqual(advice(3), ["1 entity stands out on a claimed dimension and no search has been aimed at it yet: src_ip:198.51.100.4 (30 times the median). Describe or read the strongest before concluding."])
+  })
+
   it("lists seeds first, then measured entities by ratio, then unmeasured values, and bounds each part", () => {
     const entity = (id: string, extra: Partial<PlannerCandidateEntity>): PlannerCandidateEntity => ({ id, field: "f", value: id, count: 1, ...extra })
     const measured = Array.from({ length: 45 }, (_, index) => entity(`m${index}`, { count: 100 + index, standing: { ratioToMedian: index, shareOfTotal: 0, distinctValues: 50, isLargest: false } }))

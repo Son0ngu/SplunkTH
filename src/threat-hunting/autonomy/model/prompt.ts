@@ -193,6 +193,11 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   A confirmed finding there is a reason to measure that entity early; a
   rejected one is a reason to look for what else stands out. Neither replaces
   a measurement of this hunt: conclude only on what this hunt measured.
+- LESSONS ARE HINTS. "lessons" lists what earlier hunts of the same kind of
+  brief measured before an analyst confirmed their finding: which source, and
+  what each search asked. Try those measurements early when this estate has
+  the same sources. A lesson names no entity and proves nothing here: conclude
+  only on what this hunt measured.
 - A WHITELISTED ENTITY IS LISTED, NOT INVESTIGATED. An entity an analyst
   approved (a value in a whitelist rule, or a daily routine approved as known
   benign: a backup, a privileged-access gateway, a lab range) carries

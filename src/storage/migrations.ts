@@ -396,4 +396,27 @@ CREATE TABLE whitelist_rules (
 CREATE INDEX whitelist_rules_in_force ON whitelist_rules(state, expires_at);
 `,
   },
+  {
+    id: 13,
+    name: "hunt_lessons",
+    // What a hunt did to reach a finding an analyst confirmed: the field the
+    // entity was in and the measurements that led to it (steps: a JSON list of
+    // source and question). It holds no entity value. signature is how the
+    // brief was read (concepts | dimensions | side); a later hunt whose brief
+    // reads the same is shown the newest lessons as hints.
+    sql: `
+CREATE TABLE hunt_lessons (
+  id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  signature    TEXT NOT NULL,
+  run_id       TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  entity_field TEXT NOT NULL,
+  steps        TEXT NOT NULL,
+  decided_by   TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  UNIQUE (run_id, entity_field)
+);
+CREATE INDEX hunt_lessons_by_signature ON hunt_lessons(signature, created_at DESC);
+`,
+  },
 ]

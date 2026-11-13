@@ -177,6 +177,7 @@ import type { BriefReading } from "../planning/brief-reading.ts"
 import { SEED_FIELD, type HuntSeed } from "../planning/exploit-observables.ts"
 import { WhitelistMatcher, whitelistLabel, type WhitelistRegistry } from "../analysis/whitelist.ts"
 import { buildHuntLedger, type HuntLedger } from "./hunt-ledger.ts"
+import { lessonLine, MAX_LESSONS, type HuntLesson } from "../analysis/hunt-lessons.ts"
 import { HypothesisBuilder } from "../planning/hypothesis-builder.ts"
 import { PLATFORM_FIELDS, TelemetryMapper } from "../planning/telemetry-mapper.ts"
 import { fieldKind, sourceRelevance, words } from "../planning/field-kinds.ts"
@@ -247,6 +248,8 @@ export interface HuntControllerOptions {
   briefReading?: BriefReading
   /** Values the hunt starts from (an approved observable set): candidate entities from the first turn. */
   seeds?: readonly HuntSeed[]
+  /** What earlier hunts of the same kind of brief did to reach a confirmed finding: hints, shown to the planner. */
+  lessons?: readonly HuntLesson[]
   /** Overridable so tests pin short windows. */
   defaultLookbackSeconds?: number
   /** §29: how long a planner call may take before it is a timeout. */
@@ -414,6 +417,7 @@ export class HuntController {
   readonly #entityHistory: EntityHistory | undefined
   readonly #briefReading: BriefReading | undefined
   readonly #seeds: readonly HuntSeed[]
+  readonly #lessons: readonly HuntLesson[]
   /** The recall label of each entity looked up so far; an id looked up with nothing recalled maps to "". */
   readonly #recall = new Map<string, string>()
   /** Entries in force when the hunt began. */
@@ -470,6 +474,7 @@ export class HuntController {
     this.#entityHistory = options.entityHistory
     this.#briefReading = options.briefReading
     this.#seeds = options.seeds ?? []
+    this.#lessons = (options.lessons ?? []).slice(0, MAX_LESSONS)
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
     this.#now = options.now ?? (() => new Date())
@@ -1072,6 +1077,7 @@ export class HuntController {
       profiles: this.#profiles,
       routine: [...this.#routine.values()],
       recalled: this.#recalledLabels(),
+      ...(this.#lessons.length === 0 ? {} : { lessons: this.#lessons }),
       open: [...this.#openQuestions, ...this.#labelNotes()],
       ...(this.#seeds.length === 0 ? {} : { seeds: { origin: SEED_FIELD, values: this.#seeds.map((seed) => seed.value) } }),
     })
@@ -2359,10 +2365,12 @@ export class HuntController {
         searches: this.#searches(),
         lastReductionWarnings: this.#lastReductionWarnings,
       },
+      ...(this.#lessons.length === 0 ? {} : { lessons: this.#lessons.map(lessonLine) }),
       unresolvedQuestions: [
         ...input.mappingResult.unmappedConcepts.map((concept) => `${concept.concept}: ${concept.reason}`),
         ...this.#openLeads(),
         ...this.#unansweredQuestions(),
+        ...this.#uninvestigatedOutliers(input.hypotheses),
         ...this.#dominanceHints(input.candidateEntities),
         // A claim about how much or how varied is open until it is measured
         // against the population; the analyzer supports nothing on it before.
@@ -2880,6 +2888,36 @@ export class HuntController {
       }
     }
     return leads
+  }
+
+  /**
+   * Entities that stand out on a dimension the brief claims and that no search
+   * of the hunt was aimed at: a lead for the planner, strongest first. Advice,
+   * not a rule: it never blocks a conclusion. Whitelisted entities are left out,
+   * since the hunt does not investigate those by itself.
+   */
+  #uninvestigatedOutliers(hypotheses: readonly HuntingHypothesis[]): string[] {
+    const claimed = new Set(hypotheses.flatMap((hypothesis) => hypothesis.behavior.claimedDimensions ?? []))
+    const aimedAt = new Set(
+      this.queryLedger
+        .all()
+        .filter((record) => record.stage !== "DISCOVERY")
+        .flatMap((record) => [...(record.intent.entities ?? []).map((entity) => `${entity.field}:${entity.value}`), ...(record.intent.terms ?? []).map((term) => `${term.origin}:${term.value}`)]),
+    )
+    const strongest = new Map<string, number>()
+    for (const observation of this.#observations) {
+      if (!claimed.has(observation.dimension)) continue
+      const id = `${observation.field}:${observation.value}`
+      if (aimedAt.has(id) || this.#labelOf({ id, value: observation.value }) !== undefined) continue
+      strongest.set(id, Math.max(strongest.get(id) ?? 0, observation.ratioToMedian))
+    }
+    if (strongest.size === 0) return []
+    const ranked = [...strongest].sort((left, right) => right[1] - left[1])
+    return [
+      `${ranked.length} entit${ranked.length === 1 ? "y stands" : "ies stand"} out on a claimed dimension and no search has been aimed at ${ranked.length === 1 ? "it" : "them"} yet: ` +
+        `${ranked.slice(0, 3).map(([id, ratio]) => `${id} (${ratio} times the median)`).join(", ")}${ranked.length > 3 ? `, and ${ranked.length - 3} more` : ""}. ` +
+        `Describe or read the strongest before concluding.`,
+    ]
   }
 
   /** What the hunt has been pointed at and has not looked at yet, as the planner reads it. */

@@ -47,6 +47,7 @@ import { readProposalDocument } from "./proposal-document.ts"
 import { reviewProposal } from "./review-proposal.ts"
 import {
   evidencePlane,
+  huntSearchBudget,
   knowledgePlane,
   readThreatInput,
   runHunt,
@@ -100,6 +101,7 @@ import { EntityInvestigator } from "../threat-hunting/runtime/entity-investigato
 import { isRefusal, trySearchWindow } from "../threat-hunting/planning/search-window.ts"
 import { LEDGER_GROUPS, ledgerView, type LedgerGroup } from "../threat-hunting/runtime/ledger-view.ts"
 import type { HuntLedger, LedgerEntry } from "../threat-hunting/autonomy/hunt-ledger.ts"
+import { lessonSignature, lessonSteps } from "../threat-hunting/analysis/hunt-lessons.ts"
 import { LabGenerationService } from "../threat-hunting/runtime/lab-generation.ts"
 import { parseTarget } from "../threat-hunting/planning/poc-lab.ts"
 import { CVE_ID } from "../threat-hunting/planning/poc-research.ts"
@@ -227,6 +229,8 @@ export async function startFrontendServer(
   // A URL that cannot be read stops the server: a typo must not mean "no database".
   if (databaseUrl !== "") parseDatabaseUrl(databaseUrl)
   const authMode = parseFrontendAuthMode(env["SPLUNKTH_AUTH"])
+  // A hunt's search budget: a value out of range stops the server here, not in the first hunt.
+  huntSearchBudget(env)
   // Lab kits: off unless asked for. A value that is not on or off stops the server.
   const pocLabOn = parseSwitch(env, "SPLUNKTH_POC_LAB")
   const pocLookupOn = parseSwitch(env, "SPLUNKTH_POC_LOOKUP")
@@ -321,6 +325,9 @@ export async function startFrontendServer(
       const lines: string[] = []
       let programExecution: HuntExecution | undefined
       let ledger: HuntLedger | undefined
+      // What earlier hunts of the same kind of brief measured before an analyst confirmed them. A memory that cannot be read gives none.
+      const lessons =
+        memory === undefined || run.briefReading === undefined ? [] : await memory.lessons(lessonSignature(run.briefReading), run.runId).catch(() => [])
       try {
         const code = await withThreatFile(run.threat, async (threatPath) => {
           return await runHunt({
@@ -357,6 +364,7 @@ export async function startFrontendServer(
               // The brief as read and approved at the plan: what the hunt acts on.
               ...(run.briefReading === undefined ? {} : { briefReading: run.briefReading }),
               ...(run.seeds === undefined ? {} : { seeds: run.seeds }),
+              ...(lessons.length === 0 ? {} : { lessons }),
             },
           })
         })
@@ -2056,6 +2064,19 @@ async function rememberVerdicts(memory: PostgresHuntMemory, run: HuntRunRecord, 
       decidedAt: answer.decidedAt,
       ...(answer.note === undefined ? {} : { note: answer.note }),
     })
+    // A confirmed finding teaches how it was reached: the measurements, never the entity's value.
+    const steps = answer.decision === "confirmed" && run.briefReading !== undefined ? lessonSteps(finding) : undefined
+    if (steps !== undefined && run.briefReading !== undefined) {
+      await memory.recordLesson({
+        signature: lessonSignature(run.briefReading),
+        runId: run.runId,
+        title: run.threat.title,
+        entityField: finding.field,
+        steps,
+        decidedBy: answer.decidedBy,
+        at: answer.decidedAt,
+      })
+    }
   }
 }
 

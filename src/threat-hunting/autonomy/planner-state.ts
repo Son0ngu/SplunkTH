@@ -305,6 +305,12 @@ export interface PlannerHuntState {
    * reasoning, it is a structured list the planner maintains explicitly.
    */
   unresolvedQuestions: readonly string[]
+  /**
+   * What earlier hunts of the same kind of brief measured before an analyst
+   * confirmed their finding. Hints about which measurements paid off; they
+   * name no entity.
+   */
+  lessons?: readonly string[]
   /** §21: conclusions the controller rejected, with why. Read-only to planner. */
   rejectedConclusions: readonly {
     conclusion: HuntConclusion
