@@ -9,7 +9,9 @@
 
 import type { HuntGraph, HuntGraphNode, HuntGraphNodeKind } from "../threat-hunting/runtime/hunt-graph.ts"
 import { verdictWord } from "../threat-hunting/runtime/hunt-graph.ts"
+import type { HuntLedger, LedgerEntry } from "../threat-hunting/autonomy/hunt-ledger.ts"
 import { findingsOf, type HuntFinding, type HuntSummary } from "../threat-hunting/autonomy/hunt-summary.ts"
+import { investigationsOf } from "../threat-hunting/runtime/ledger-view.ts"
 import { summaryOf } from "../threat-hunting/runtime/run-summary.ts"
 import { findingDecisionOf, type HuntEvent, type HuntRunRecord } from "../threat-hunting/runtime/types.ts"
 import type { JsonValue } from "../types/json.ts"
@@ -26,6 +28,8 @@ export interface HuntExportInput {
   readonly run: HuntRunRecord
   readonly events: readonly HuntEvent[]
   readonly graph: HuntGraph
+  /** The investigation ledger the hunt wrote when it ended; absent for a run that kept none. */
+  readonly ledger?: HuntLedger
   /** ISO 8601, from the caller's clock. */
   readonly exportedAt: string
 }
@@ -57,6 +61,7 @@ export function exportHunt(input: HuntExportInput, format: HuntExportFormat): Hu
             { name: "Queries", rows: nodeTable(input.graph, "query") },
             { name: "Findings", rows: nodeTable(input.graph, "analysis") },
             { name: "Entities", rows: nodeTable(input.graph, "entity") },
+            ...(input.ledger === undefined ? [] : [{ name: "Ledger", rows: ledgerTable(input.ledger, input.events) }]),
           ])
   return {
     // The run id is a file name of ours already; anything else in it is replaced, never trusted.
@@ -190,6 +195,53 @@ function traceTable(events: readonly HuntEvent[]): Table {
   return [["Sequence", "Time", "Type", "Line"], ...events.map((event) => [event.sequence, event.at, event.type, traceLine(event)])]
 }
 
+/** The most ledger lines the readable report prints; the workbook and the record carry them all. */
+const REPORT_LEDGER_LINES = 50
+
+/** What the hunt itself did to a ledger entity: the searches it aimed at it. */
+function ledgerSteps(entry: LedgerEntry): string {
+  return entry.steps.map((step) => `${step.searchId} ${step.step}`).join(", ")
+}
+
+/** Every entity the hunt measured or aimed a search at, as it stood when the hunt ended, with the investigations ordered since. */
+function ledgerTable(ledger: HuntLedger, events: readonly HuntEvent[]): Table {
+  const ordered = investigationsOf(events)
+  return [
+    ["Field", "Value", "Events", "Times the median", "Share of total", "Ranked among", "Search", "Source", "Stands out on", "Searches aimed at it", "Label in the hunt", "Investigations ordered since"],
+    ...ledger.entries.map((entry) => [
+      entry.field,
+      entry.value,
+      entry.count,
+      entry.ratioToMedian ?? "",
+      entry.shareOfTotal ?? "",
+      entry.population ?? "",
+      entry.searchId ?? "",
+      entry.source ?? "",
+      entry.outlierOn.join(", "),
+      ledgerSteps(entry),
+      entry.label ?? "",
+      (ordered.get(entry.entityId) ?? []).map((one) => `${one.at} by ${one.by}`).join("; "),
+    ]),
+    ...(ledger.omitted === 0 ? [] : [[`${ledger.omitted} more entities were left out of the ledger past its size cap`]]),
+  ]
+}
+
+/** The strongest ledger entities as report lines, and how many more the other formats carry. */
+function ledgerLines(ledger: HuntLedger): string[] {
+  const rest = ledger.entries.length - REPORT_LEDGER_LINES + ledger.omitted
+  return [
+    ...ledger.entries.slice(0, REPORT_LEDGER_LINES).map(
+      (entry) =>
+        `- ${entry.field}=${entry.value}: ${entry.count} events` +
+        (entry.ratioToMedian === undefined ? "" : `, ${entry.ratioToMedian} times the median across ${entry.population ?? "?"} entities`) +
+        (entry.searchId === undefined ? "" : ` (${entry.searchId} on ${entry.source ?? "?"})`) +
+        (entry.steps.length === 0 ? "" : `; the hunt aimed ${ledgerSteps(entry)} at it`) +
+        (entry.label === undefined ? "" : `; label: ${entry.label}`),
+    ),
+    ...(rest > 0 ? [`(${rest} more entities ranked behind these: the xlsx and json exports carry the ledger in full${ledger.omitted === 0 ? "" : `, less the ${ledger.omitted} the hunt left out past its size cap`})`] : []),
+  ]
+}
+
 /** Nodes of one kind as rows; a column per fact name, in the order the names first appear. */
 function nodeTable(graph: HuntGraph, kind: HuntGraphNodeKind): Table {
   const nodes = nodesOf(graph, kind)
@@ -243,6 +295,7 @@ function record(input: HuntExportInput): unknown {
     findings: nodeRecords(graph, "analysis"),
     entities: nodeRecords(graph, "entity"),
     entitiesLeftOut: graph.hidden.entities,
+    ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
   }
 }
 
@@ -275,6 +328,7 @@ function report(input: HuntExportInput): string {
     ...section("Findings", block("analysis")),
     ...section("Queries", block("query")),
     ...section("Entities", block("entity")),
+    ...(input.ledger === undefined ? [] : section("Investigation ledger", ledgerLines(input.ledger))),
     ...section("Trace", events.map((event) => `${String(event.sequence).padStart(4)}  ${event.at}  ${traceLine(event)}`)),
     "",
   ].join("\n")

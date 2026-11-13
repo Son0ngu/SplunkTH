@@ -896,7 +896,7 @@ describe("frontend server — hunt export", () => {
       assert.match(report, /^SplunkTH hunt export\n\nSummary\n=======\nRun ID: /)
       assert.ok(report.includes(`Threat ID: ${THREAT.id}`) && report.includes(`Brief: ${THREAT.text}`))
       assert.match(report, /\nExported: 2026-09-01T00:00:00\.000Z\n/)
-      for (const section of ["Findings", "Queries", "Entities", "Trace"]) assert.ok(report.includes(`\n${section}\n${"=".repeat(section.length)}\n`))
+      for (const section of ["Findings", "Queries", "Entities", "Investigation ledger", "Trace"]) assert.ok(report.includes(`\n${section}\n${"=".repeat(section.length)}\n`))
       assert.match(report, /\n {4}SPL: (search|\|) /, "every query carries its guarded SPL")
 
       const json = await fetchExport(server.url, runId, "json")
@@ -908,6 +908,7 @@ describe("frontend server — hunt export", () => {
         run: Record<string, unknown>
         trace: Array<{ sequence: number; at: string; type: string; line: string }>
         queries: Array<Record<string, string>>; findings: Array<Record<string, string>>; entities: Array<Record<string, string>>
+        ledger: { entries: Array<Record<string, unknown>>; omitted: number }
       }
       assert.equal(record.format, "splunkth-hunt-export")
       assert.equal(record.version, 1)
@@ -931,12 +932,17 @@ describe("frontend server — hunt export", () => {
       assert.equal(xlsx.headers.get("content-disposition"), `attachment; filename="splunkth-hunt-${runId}.xlsx"`)
       const files = unzip(Buffer.from(await xlsx.arrayBuffer()))
       const workbook = files.get("xl/workbook.xml") ?? ""
-      assert.deepEqual([...workbook.matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1]), ["Summary", "Trace", "Queries", "Findings", "Entities"])
+      assert.deepEqual([...workbook.matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1]), ["Summary", "Trace", "Queries", "Findings", "Entities", "Ledger"])
       const rowsOf = (sheet: number): number => (files.get(`xl/worksheets/sheet${sheet}.xml`)?.match(/<row /g) ?? []).length
       assert.equal(rowsOf(2), record.trace.length + 1)
       assert.equal(rowsOf(3), record.queries.length + 1)
       assert.equal(rowsOf(4), record.findings.length + 1)
       assert.equal(rowsOf(5), record.entities.length + 1)
+      // The ledger is exported whole: the page the console reads is a view of the same file.
+      const ledgerTotal = ((await call(server.url, `/api/hunts/${encodeURIComponent(runId)}/ledger`)).json.data as { total: number }).total
+      assert.ok(ledgerTotal > 0)
+      assert.equal(record.ledger.entries.length, ledgerTotal)
+      assert.equal(rowsOf(6), ledgerTotal + 1)
       assert.ok((files.get("xl/worksheets/sheet1.xml") ?? "").includes(runId))
       assert.ok((files.get("xl/worksheets/sheet3.xml") ?? "").includes(">SPL<"))
     })
@@ -1250,7 +1256,7 @@ describe("frontend server — hunt summary and the proposed finding", () => {
 
       const files = unzip(Buffer.from(await (await fetchExport("xlsx")).arrayBuffer()))
       const sheets = [...(files.get("xl/workbook.xml") ?? "").matchAll(/<sheet name="([^"]+)"/g)].map((match) => match[1])
-      assert.deepEqual(sheets, ["Summary", "Finding", "Measurements", "Trace", "Queries", "Findings", "Entities"])
+      assert.deepEqual(sheets, ["Summary", "Finding", "Measurements", "Trace", "Queries", "Findings", "Entities", "Ledger"])
       const finding = files.get("xl/worksheets/sheet2.xml") ?? ""
       assert.ok(finding.includes("src_ip:203.0.113.7") && finding.includes("analyst-1") && finding.includes("One source sent every login request"))
       const measurements = files.get("xl/worksheets/sheet3.xml") ?? ""

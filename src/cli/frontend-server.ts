@@ -1413,8 +1413,9 @@ export async function startFrontendServer(
         return
       }
       const events = huntJobs.events.list(runId)
+      const ledger = huntJobs.runs.ledger(runId)
       const file = exportHunt(
-        { run, events, graph: buildHuntGraph(run, events, huntJobs.approvals.forRun(runId)), exportedAt: clock().toISOString() },
+        { run, events, graph: buildHuntGraph(run, events, huntJobs.approvals.forRun(runId)), ...(ledger === undefined ? {} : { ledger }), exportedAt: clock().toISOString() },
         format,
       )
       res.writeHead(200, {
