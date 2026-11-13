@@ -33,7 +33,7 @@
  */
 
 import type { TelemetryMapping, SplunkEnvironmentProfile, SearchGuideline } from "../types/telemetry.ts"
-import { isRankingColumn, POPULATION_MEDIAN, POPULATION_SIZE, POPULATION_TOTAL, type QueryIntent, type SPLCandidate, type SearchWindow } from "../types/query.ts"
+import { isRankingColumn, POPULATION_MEDIAN, populationMedianColumn, POPULATION_SIZE, POPULATION_TOTAL, type QueryIntent, type SPLCandidate, type SearchWindow } from "../types/query.ts"
 import type { ReconciledEnvironment } from "../reconciliation/types.ts"
 import {
   MAX_SEARCH_WINDOW_SECONDS,
@@ -290,8 +290,9 @@ export class SplOptimizer {
       if (groupBy.length === 0) throw new Error("a profile aggregate needs a group-by field")
       if (shape.fields.some((field) => groupBy.includes(field))) throw new Error("a profile aggregate cannot measure a field it groups by")
       // Plain column names: a field's own name may hold characters an alias cannot.
-      const variety = shape.fields.map((field, index) => `dc(${field}) as dc_${index + 1}`).join(" ")
-      return `${head} | stats count ${variety} min(_time) as first_seen max(_time) as last_seen${by}${populationStatistics(groupBy)} | sort - count`
+      const columns = shape.fields.map((_, index) => `dc_${index + 1}`)
+      const variety = shape.fields.map((field, index) => `dc(${field}) as ${columns[index]}`).join(" ")
+      return `${head} | stats count ${variety} min(_time) as first_seen max(_time) as last_seen${by}${populationStatistics(groupBy, columns)} | sort - count`
     }
     if (shape.kind === "rare") {
       if (groupBy.length !== 1) throw new Error("a rare aggregate needs one group-by field")
@@ -511,11 +512,14 @@ function exactValue(value: string, where: string): string {
  * The size, median and sum of a one-field ranking's whole population. It comes
  * BEFORE the sort: `sort` keeps 10,000 rows, and the statistics must see every
  * group. A ranking by several fields has no single population and gets none.
+ * `variety` names a profile's other columns: each gets its own median, since a
+ * group is broad against the variety of every group, not of the busiest few.
  */
-function populationStatistics(groupBy: readonly string[]): string {
+function populationStatistics(groupBy: readonly string[], variety: readonly string[] = []): string {
   if (groupBy.length !== 1) return ""
   if (isRankingColumn(groupBy[0]!)) throw new Error(`a ranking cannot group by ${groupBy[0]}: the search writes a column of that name`)
-  return ` | eventstats count as ${POPULATION_SIZE} median(count) as ${POPULATION_MEDIAN} sum(count) as ${POPULATION_TOTAL}`
+  const medians = variety.map((column) => ` median(${column}) as ${populationMedianColumn(column)}`).join("")
+  return ` | eventstats count as ${POPULATION_SIZE} median(count) as ${POPULATION_MEDIAN} sum(count) as ${POPULATION_TOTAL}${medians}`
 }
 
 /** The field a sample adds: the sourcetype's name in the index summaries, which a search-time rename hides. */

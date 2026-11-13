@@ -172,7 +172,8 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   before: a value with few events and none there is a "rarity" observation, a
   one-off worth reading. Rarity alone never carries "supported".
 - "evidence.observations" lists the entities already measured as outliers and
-  on which dimension. A hypothesis about volume and breadth needs both measured
+  on which dimension; "evidence.omittedObservations" counts weaker ones left
+  out. A hypothesis about volume and breadth needs both measured
   on the same group-by field: one aggregate with the default measure, one with
   "measure": "distinct". Retrieve raw events for an entity once it appears
   under every dimension the hypothesis claims.

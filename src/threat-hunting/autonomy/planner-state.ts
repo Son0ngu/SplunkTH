@@ -126,6 +126,8 @@ export interface PlannerEvidenceSummary {
   /** How many more entities the hunt holds than `candidateEntities` shows. They remain valid ids. */
   omittedEntities?: number
   /** Warnings from the last reduction, so truncation is visible rather than silent. */
+  /** How many more observations the hunt holds than `observations` shows: weaker ones, and ones on rows that are no candidate entity. */
+  omittedObservations?: number
   /** Entities already measured as outliers, and on which dimension. */
   observations: readonly {
     entityId: string

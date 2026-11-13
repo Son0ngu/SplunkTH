@@ -8,7 +8,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import type { HuntAction } from "../../src/threat-hunting/autonomy/actions.ts"
-import { HuntController, shownEntities } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
+import { HuntController, observationsShown, shownEntities } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
 import type { PlannerCandidateEntity } from "../../src/threat-hunting/autonomy/planner-state.ts"
 import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
 import { RecordingPlanner } from "../support/recording-planner.ts"
@@ -70,5 +70,33 @@ describe("the entities a planner turn is shown", () => {
     assert.equal(shown.filter((item) => item.id.startsWith("m")).length, 40)
     assert.equal(shown.filter((item) => item.id.startsWith("u")).length, 20)
     assert.equal(all.length - shown.length, 15)
+  })
+})
+
+describe("the observations a planner turn is shown", () => {
+  const ranked = (value: string, ratioToMedian: number, extra: Record<string, string> = {}) => ({ field: "src_ip", value, ratioToMedian, ...extra })
+
+  it("are those on entities it can name, with every followed value", () => {
+    const all = [ranked("10.0.0.5", 40), ranked("10.0.0.6", 30), { ...ranked("10.0.0.9", 0), linkedTo: "net/fw:traffic" }]
+    // The second row is no candidate entity: naming it would be refused, so it is not shown.
+    assert.deepEqual(observationsShown(all, (id) => id !== "src_ip:10.0.0.6").map((entry) => entry.value), ["10.0.0.5", "10.0.0.9"])
+  })
+
+  it("are the forty strongest among every peer and the twenty strongest inside a filter, in the order they were measured", () => {
+    const weak = Array.from({ length: 50 }, (_, index) => ranked(`10.1.0.${index}`, 11 + index / 100))
+    const inside = Array.from({ length: 30 }, (_, index) => ranked(`10.2.0.${index}`, 900 + index, { within: 'uri_path="/x"' }))
+    const strong = Array.from({ length: 30 }, (_, index) => ranked(`10.3.0.${index}`, 200 + index))
+    const linked = { ...ranked("10.4.0.1", 0), linkedTo: "net/fw:traffic" }
+    const shown = observationsShown([...weak, ...inside, linked, ...strong], () => true)
+    // Among every peer: the thirty strong ones and the ten strongest of the weak. A filter's larger ratios do not displace them.
+    assert.equal(shown.filter((entry) => entry.value.startsWith("10.3.")).length, 30)
+    assert.deepEqual(shown.filter((entry) => entry.value.startsWith("10.1.")).map((entry) => entry.value), Array.from({ length: 10 }, (_, index) => `10.1.0.${40 + index}`))
+    // Inside the filter: its twenty strongest.
+    assert.deepEqual(shown.filter((entry) => entry.value.startsWith("10.2.")).map((entry) => entry.value), Array.from({ length: 20 }, (_, index) => `10.2.0.${10 + index}`))
+    assert.ok(shown.includes(linked))
+    assert.equal(shown.length, 61)
+    // What is kept stays in the order it was measured.
+    assert.equal(shown[0]?.value, "10.1.0.40")
+    assert.equal(shown.at(-1)?.value, "10.3.0.29")
   })
 })

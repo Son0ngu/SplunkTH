@@ -41,7 +41,7 @@ import type {
   SearchOutcome,
 } from "../splunk/splunk-provider.ts"
 import { accountsForEmptyResult } from "../splunk/splunk-provider.ts"
-import { isRankingColumn, POPULATION_MEDIAN, POPULATION_SIZE, POPULATION_TOTAL, type QueryBudget } from "../types/query.ts"
+import { isPopulationColumn, isRankingColumn, POPULATION_MEDIAN, POPULATION_SIZE, POPULATION_TOTAL, type QueryBudget } from "../types/query.ts"
 import { OUTLIER_RATIO } from "./observations.ts"
 
 /** Fields that identify WHERE and WHO, in priority order. */
@@ -177,7 +177,7 @@ export class ResultReducer {
     const topValues: ValueCount[] = []
     for (const field of numericFields) {
       // A statistic of the population repeats on every row: its sum is no total.
-      if (field === POPULATION_SIZE || field === POPULATION_MEDIAN || field === POPULATION_TOTAL) continue
+      if (isPopulationColumn(field)) continue
       // A single summary row (`stats count`) is a total, not a distribution —
       // reporting it as a top value would present the score as a finding.
       const total = rows.reduce((sum, row) => sum + toNumber(row[field]), 0)
@@ -302,10 +302,20 @@ export class ResultReducer {
       })
     }
 
+    // A ranking of more groups than came back: the search itself counted all of them, so the
+    // total is the population's, and the rows in hand are its head, said to be one.
+    const clipped = population !== undefined && population.size > rows.length
+    if (clipped) {
+      warnings.push({
+        code: "rows-truncated",
+        message: `the ranking holds ${population.size} groups and its ${rows.length} largest came back; the median, the size and the total are the whole ranking's`,
+      })
+    }
+
     return {
       queryId: context.queryId,
       hypothesisId: context.hypothesisId,
-      totalEvents: result.meta.totalEvents,
+      totalEvents: clipped ? Math.max(population.total, result.meta.totalEvents) : result.meta.totalEvents,
       returnedRows: result.meta.returnedRows,
       timeRangeSeconds: context.lookbackSeconds,
       outcome: result.meta.outcome,

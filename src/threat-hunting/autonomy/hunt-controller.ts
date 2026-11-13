@@ -2307,6 +2307,8 @@ export class HuntController {
   }): PlannerHuntState {
     const entries = this.evidenceLedger.forHypothesis(input.hypotheses[0]!.id)
     const shown = shownEntities(input.candidateEntities)
+    const candidateIds = new Set(input.candidateEntities.map((entity) => entity.id))
+    const shownObservations = observationsShown(this.#observations, (entityId) => candidateIds.has(entityId))
     return {
       huntId: input.huntId,
       objective: `${input.input.kind}: ${input.input.title}`,
@@ -2378,7 +2380,8 @@ export class HuntController {
             ...(history === "" ? {} : { history }),
           }
         }),
-        observations: this.#observations.map((observation) => ({
+        ...(shownObservations.length < this.#observations.length ? { omittedObservations: this.#observations.length - shownObservations.length } : {}),
+        observations: shownObservations.map((observation) => ({
           entityId: `${observation.field}:${observation.value}`,
           dimension: observation.dimension,
           ...(observation.linkedTo === undefined
@@ -3978,6 +3981,30 @@ const MAX_SHOWN_UNMEASURED = 20
  * ranking has measured yet. A long hunt surfaces hundreds; the rest are counted,
  * stay valid ids, and are in the ledger.
  */
+/**
+ * The observations a planner turn is shown, in the order they were measured:
+ * every followed value, the strongest rankings among every peer, and the
+ * strongest made inside a filter, each kind with its own bound so a drill-down
+ * does not crowd out the estate's outliers nor they it. A profile ranks
+ * hundreds of groups on several measures; the ones on rows that are no
+ * candidate entity cannot be acted on, and the weakest of the rest add length
+ * without adding a lead. The ledger keeps them all.
+ */
+export function observationsShown<T extends { readonly field: string; readonly value: string; readonly linkedTo?: string; readonly within?: string; readonly ratioToMedian: number }>(
+  all: readonly T[],
+  isCandidate: (entityId: string) => boolean,
+): T[] {
+  const nameable = all.filter((observation) => observation.linkedTo !== undefined || isCandidate(`${observation.field}:${observation.value}`))
+  const strongest = (inside: boolean, most: number): T[] =>
+    nameable
+      .filter((observation) => observation.linkedTo === undefined && (observation.within !== undefined) === inside)
+      .sort((left, right) => right.ratioToMedian - left.ratioToMedian)
+      .slice(0, most)
+  const kept = new Set([...strongest(false, MAX_SHOWN_OBSERVATIONS.amongAll), ...strongest(true, MAX_SHOWN_OBSERVATIONS.insideFilter)])
+  return nameable.filter((observation) => observation.linkedTo !== undefined || kept.has(observation))
+}
+const MAX_SHOWN_OBSERVATIONS = { amongAll: 40, insideFilter: 20 } as const
+
 export function shownEntities<T extends { readonly seed?: string; readonly count: number; readonly within?: string; readonly standing?: { readonly ratioToMedian?: number } }>(all: readonly T[]): T[] {
   const seeds = all.filter((entity) => entity.seed !== undefined)
   // Measured among all their peers before measured inside a filter: the second kind is strong only within what was filtered.

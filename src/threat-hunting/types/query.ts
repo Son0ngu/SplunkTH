@@ -73,9 +73,19 @@ export const POPULATION_SIZE = "population_size"
 export const POPULATION_MEDIAN = "population_median"
 export const POPULATION_TOTAL = "population_total"
 
+/** The median of one of a profile's variety columns (`dc_2`) over every group: `population_median_dc_2`. */
+export function populationMedianColumn(column: string): string {
+  return `${POPULATION_MEDIAN}_${column}`
+}
+
+/** A statistic of the whole population, repeated on every row: a column a ranking writes, never one of its measures. */
+export function isPopulationColumn(name: string): boolean {
+  return name === POPULATION_SIZE || name === POPULATION_MEDIAN || name === POPULATION_TOTAL || /^population_median_dc_\d+$/.test(name)
+}
+
 /** A column a ranking's own commands write. Read by name: a live row is all strings, so its type says nothing. */
 export function isRankingColumn(name: string): boolean {
-  return name === POPULATION_SIZE || name === POPULATION_MEDIAN || name === POPULATION_TOTAL || name === "first_seen" || name === "last_seen" || /^dc_\d+$/.test(name)
+  return isPopulationColumn(name) || name === "first_seen" || name === "last_seen" || /^dc_\d+$/.test(name)
 }
 
 export interface QueryIntent {

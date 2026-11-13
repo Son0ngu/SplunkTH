@@ -12,7 +12,7 @@
 import { BlockList, isIP } from "node:net"
 
 import type { MeasuredObservation, ReducedEvidence } from "../types/evidence.ts"
-import type { QueryIntent } from "../types/query.ts"
+import { POPULATION_SIZE, populationMedianColumn, type QueryIntent } from "../types/query.ts"
 
 /** An entity is an outlier when its measure is at least this many times the median. */
 export const OUTLIER_RATIO = 10
@@ -136,9 +136,16 @@ export function profileObservations(rows: readonly Row[], intent: QueryIntent, q
   if ((intent.entities ?? []).some((entity) => entity.field === field) || rows.length < MIN_POPULATION) return []
   const within = populationFilter(intent)
   const observations: MeasuredObservation[] = []
+  // More groups than came back: the rows are the busiest few, and their median variety is not
+  // the population's. The search wrote the population's own median for each column; it is used
+  // when every row carries it, as the count's is.
+  const size = Number(rows[0]?.[POPULATION_SIZE])
+  const clipped = Number.isFinite(size) && size > rows.length && rows.every((row) => Number(row[POPULATION_SIZE]) === size)
   shape.fields.forEach((measured, index) => {
     const column = `dc_${index + 1}`
-    const median = medianOf(rows.map((row) => Number(row[column]) || 0))
+    const written = Number(rows[0]?.[populationMedianColumn(column)])
+    const whole = clipped && Number.isFinite(written) && rows.every((row) => Number(row[populationMedianColumn(column)]) === written)
+    const median = whole ? written : medianOf(rows.map((row) => Number(row[column]) || 0))
     if (median <= 0) return
     for (const row of rows) {
       const measure = Number(row[column]) || 0
@@ -150,7 +157,7 @@ export function profileObservations(rows: readonly Row[], intent: QueryIntent, q
         value: String(row[field] ?? ""),
         measure,
         ratioToMedian: ratio,
-        population: rows.length,
+        population: whole ? size : rows.length,
         queryId,
         measuredField: measured,
         ...(within === "" ? {} : { within }),

@@ -31,7 +31,7 @@ const PROFILE_ROWS = [
   { src_ip: LOUD, count: 21_000, dc_1: 160, dc_2: 1, first_seen: FIRST, last_seen: FIRST + 3600 },
   ...PEERS.map((peer) => ({ src_ip: peer, count: 300, dc_1: 5, dc_2: 2, first_seen: FIRST - 86_400, last_seen: FIRST + 86_400 })),
 ]
-const PROFILE: ScriptedReply = { match: /\| stats count dc\(uri_path\) as dc_1 dc\(user_agent\) as dc_2 min\(_time\) as first_seen max\(_time\) as last_seen by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/, rows: PROFILE_ROWS }
+const PROFILE: ScriptedReply = { match: /\| stats count dc\(uri_path\) as dc_1 dc\(user_agent\) as dc_2 min\(_time\) as first_seen max\(_time\) as last_seen by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total median\(dc_1\) as population_median_dc_1 median\(dc_2\) as population_median_dc_2 \| sort - count$/, rows: PROFILE_ROWS }
 const DESCRIBE: ScriptedReply = {
   match: /src_ip="203\.0\.113\.7".*\| fieldsummary maxvals=5 \| fields field count distinct_count values$/,
   rows: [

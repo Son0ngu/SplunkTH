@@ -139,7 +139,12 @@ describe("SplOptimizer — a ranking carries its whole population", () => {
     assert.ok(spl({}).endsWith(`| stats count by host_name${POPULATION}`), spl({}))
     assert.ok(spl({ aggregate: { kind: "distinct", field: "process_name" } }).endsWith(`| stats dc(process_name) as count by host_name${POPULATION}`))
     assert.ok(spl({ aggregate: { kind: "max-length", field: "process_name" } }).endsWith(`| stats max(measured_length) as count by host_name${POPULATION}`))
-    assert.ok(spl({ aggregate: { kind: "profile", fields: ["process_name"] } }).endsWith(`max(_time) as last_seen by host_name${POPULATION}`))
+    // A profile's variety column gets its own median over every group: breadth is measured against all of them.
+    assert.ok(
+      spl({ aggregate: { kind: "profile", fields: ["process_name"] } }).endsWith(
+        "max(_time) as last_seen by host_name | eventstats count as population_size median(count) as population_median sum(count) as population_total median(dc_1) as population_median_dc_1 | sort - count",
+      ),
+    )
   })
 
   test("adds none where there is no single population: two fields, a rare ranking, a description", () => {
