@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs"
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
 
@@ -16,8 +16,16 @@ export interface AppendHuntEventInput {
   readonly queryId?: string
 }
 
+/** A run's events as last read, and where in the file that reading stopped. */
+interface ParsedEvents {
+  readonly ino: number
+  readonly bytes: number
+  readonly events: HuntEvent[]
+}
+
 export class HuntEventStore {
   readonly #runsDirectory: string
+  readonly #parsed = new Map<string, ParsedEvents>()
 
   constructor(rootDirectory: string) {
     this.#runsDirectory = join(rootDirectory, "runs")
@@ -29,7 +37,7 @@ export class HuntEventStore {
   }
 
   append(runId: string, input: AppendHuntEventInput): HuntEvent {
-    const current = this.list(runId)
+    const current = this.#read(runId)
     const event: HuntEvent = {
       version: 1,
       runId,
@@ -49,15 +57,49 @@ export class HuntEventStore {
   }
 
   list(runId: string, afterSequence = 0): HuntEvent[] {
+    const events = this.#read(runId)
+    return afterSequence === 0 ? [...events] : events.filter((event) => event.sequence > afterSequence)
+  }
+
+  /**
+   * The file is append-only: a file that grew is read from where the last
+   * reading stopped; one that shrank or was replaced is read whole.
+   */
+  #read(runId: string): readonly HuntEvent[] {
     const path = this.#path(runId)
-    if (!existsSync(path)) return []
-    return readFileSync(path, "utf8")
+    const stat = statSync(path, { throwIfNoEntry: false })
+    if (stat === undefined) {
+      this.#parsed.delete(runId)
+      return []
+    }
+    const known = this.#parsed.get(runId)
+    const resume = known !== undefined && known.ino === stat.ino && known.bytes <= stat.size
+    if (resume && known.bytes === stat.size) return known.events
+    const from = resume ? known.bytes : 0
+    const buffer = Buffer.alloc(stat.size - from)
+    const fd = openSync(path, "r")
+    let read = 0
+    try {
+      while (read < buffer.length) {
+        const count = readSync(fd, buffer, read, buffer.length - read, from + read)
+        if (count === 0) break
+        read += count
+      }
+    } finally {
+      closeSync(fd)
+    }
+    // A line still being written has no newline yet: it is read next time.
+    const text = buffer.subarray(0, read).toString("utf8")
+    const complete = text.lastIndexOf("\n") + 1
+    const fresh = text
+      .slice(0, complete)
       .split("\n")
       .filter((line) => line.trim() !== "")
       .map((line) => JSON.parse(line) as unknown)
       .filter(isHuntEvent)
-      .filter((event) => event.sequence > afterSequence)
-      .sort((left, right) => left.sequence - right.sequence)
+    const events = [...(resume ? known.events : []), ...fresh].sort((left, right) => left.sequence - right.sequence)
+    this.#parsed.set(runId, { ino: stat.ino, bytes: from + Buffer.byteLength(text.slice(0, complete)), events })
+    return events
   }
 }
 

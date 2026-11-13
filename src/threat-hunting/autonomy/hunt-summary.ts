@@ -143,6 +143,8 @@ export interface HuntSummary {
       shareOfTotal?: number
       source?: string
       window?: { earliest: string; latest: string }
+      /** What earlier hunts knew about it, when anything. */
+      history?: string
     }[]
     /** What the analyzer made of each raw-event read. */
     evidence: readonly { id: string; stance: string; confidence: number; finding: string }[]
@@ -264,6 +266,8 @@ export function buildHuntSummary(input: {
   questions?: NonNullable<HuntSummary["traced"]["questions"]>
   profiles?: NonNullable<HuntSummary["traced"]["profiles"]>
   routine?: NonNullable<HuntSummary["traced"]["routine"]>
+  /** Recall labels by entity id, from earlier hunts. */
+  recalled?: ReadonlyMap<string, string>
   open: readonly string[]
 }): HuntSummary {
   const ids = searchIds(input.records)
@@ -339,6 +343,10 @@ export function buildHuntSummary(input: {
         ...(observation.within === undefined ? {} : { within: observation.within }),
       })),
       entities: [...best.values()]
+        .map((entry) => {
+          const history = input.recalled?.get(entry.entityId)
+          return history === undefined ? entry : { ...entry, history }
+        })
         .sort((left, right) => (right.ratioToMedian ?? 0) - (left.ratioToMedian ?? 0) || right.count - left.count)
         .slice(0, MAX_SUMMARY_ENTITIES),
       evidence: input.evidence.map((entry) => ({

@@ -1,6 +1,7 @@
-import { existsSync, readdirSync } from "node:fs"
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 
+import type { HuntExecution } from "../types/program.ts"
 import type { ThreatInput } from "../types/threat.ts"
 import type { HuntApprovalMode, HuntRunRecord, HuntRunState } from "./types.ts"
 import {
@@ -38,9 +39,32 @@ export interface CreateHuntRunInput {
 
 export class HuntRunStore {
   readonly #runsDirectory: string
+  /**
+   * Parsed records by file, valid while the file's inode, mtime and size are
+   * unchanged. Listing every run re-parsed megabytes of JSON on each request
+   * and blocked the server; a finished run's file never changes again.
+   */
+  readonly #parsed = new Map<string, { readonly stamp: string; readonly record: HuntRunRecord }>()
+
+  readonly #observers: ((runId: string, run: HuntRunRecord | undefined) => void)[] = []
 
   constructor(rootDirectory: string) {
     this.#runsDirectory = join(rootDirectory, "runs")
+  }
+
+  /** Told after each write (the new record) and each removal (undefined), for an index kept elsewhere. */
+  observe(observer: (runId: string, run: HuntRunRecord | undefined) => void): void {
+    this.#observers.push(observer)
+  }
+
+  #tell(runId: string, run: HuntRunRecord | undefined): void {
+    for (const observer of this.#observers) {
+      try {
+        observer(runId, run)
+      } catch {
+        // An index that cannot follow never fails the write it follows.
+      }
+    }
   }
 
   runDirectory(runId: string): string {
@@ -50,6 +74,28 @@ export class HuntRunStore {
 
   #runPath(runId: string): string {
     return childPath(this.runDirectory(runId), "run.json")
+  }
+
+  #programPath(runId: string): string {
+    return childPath(this.runDirectory(runId), "program-execution.json")
+  }
+
+  /** Keeps a hunt's program execution beside its run; the run records only that it exists. */
+  writeProgramExecution(runId: string, execution: HuntExecution): void {
+    writeJsonAtomic(this.#programPath(runId), execution)
+  }
+
+  /** The program execution a hunt left, read on demand; older runs carried it inside their record. */
+  programExecution(runId: string): HuntExecution | undefined {
+    const separate = this.#programPath(runId)
+    if (existsSync(separate)) return readJsonFile(separate) as HuntExecution
+    for (const path of [this.#runPath(runId), this.#legacyPath(runId)]) {
+      if (!existsSync(path)) continue
+      const raw = readJsonFile(path)
+      const embedded = isRecord(raw) ? raw["programExecution"] : undefined
+      return isRecord(embedded) ? (embedded as unknown as HuntExecution) : undefined
+    }
+    return undefined
   }
 
   #legacyPath(runId: string): string {
@@ -79,15 +125,31 @@ export class HuntRunStore {
       lastEventSequence: 0,
     }
     writeJsonAtomic(this.#runPath(input.runId), record)
+    this.#tell(input.runId, record)
     return record
   }
 
   get(runId: string): HuntRunRecord | undefined {
     const current = this.#runPath(runId)
-    if (existsSync(current)) return parseRun(readJsonFile(current))
+    const found = this.#cached(current, () => parseRun(readJsonFile(current)))
+    if (found !== undefined) return found
     const legacy = this.#legacyPath(runId)
-    if (!existsSync(legacy)) return undefined
-    return parseLegacyRun(readJsonFile(legacy), runId)
+    return this.#cached(legacy, () => parseLegacyRun(readJsonFile(legacy), runId))
+  }
+
+  /** The record in `path`, parsed again only when the file changed; undefined when there is no file. */
+  #cached(path: string, parse: () => HuntRunRecord): HuntRunRecord | undefined {
+    const stat = statSync(path, { throwIfNoEntry: false })
+    if (stat === undefined) {
+      this.#parsed.delete(path)
+      return undefined
+    }
+    const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.size}`
+    const known = this.#parsed.get(path)
+    if (known?.stamp === stamp) return known.record
+    const record = parse()
+    this.#parsed.set(path, { stamp, record })
+    return record
   }
 
   update(
@@ -100,6 +162,11 @@ export class HuntRunStore {
     if (current.revision !== expectedRevision) {
       throw new StaleRunRevisionError(expectedRevision, current.revision)
     }
+    // An older record carries its bundle inside: move it out before the rewrite drops it.
+    if (current.programEligible === true && !existsSync(this.#programPath(runId))) {
+      const embedded = this.programExecution(runId)
+      if (embedded !== undefined) this.writeProgramExecution(runId, embedded)
+    }
     const changed = update(current)
     const next: HuntRunRecord = {
       ...changed,
@@ -108,7 +175,15 @@ export class HuntRunStore {
       revision: current.revision + 1,
     }
     writeJsonAtomic(this.#runPath(runId), next)
+    this.#tell(runId, next)
     return next
+  }
+
+  /** Deletes a run and everything kept beside it (events, approvals, checkpoint), or its legacy file. */
+  remove(runId: string): void {
+    rmSync(this.runDirectory(runId), { recursive: true, force: true })
+    rmSync(this.#legacyPath(runId), { force: true })
+    this.#tell(runId, undefined)
   }
 
   list(limit = 100): HuntRunRecord[] {
@@ -136,7 +211,9 @@ function parseRun(value: unknown): HuntRunRecord {
   if (!isRecord(value) || value["version"] !== 2) throw new Error("invalid hunt run artifact")
   const required = ["runId", "revision", "threat", "state", "startedAt", "updatedAt"]
   if (required.some((key) => value[key] === undefined)) throw new Error("incomplete hunt run artifact")
-  return value as unknown as HuntRunRecord
+  // An older run carried its program execution inside; the record keeps only that it has one.
+  const { programExecution, ...record } = value
+  return { ...(record as unknown as HuntRunRecord), ...(programExecution === undefined ? {} : { programEligible: true }) }
 }
 
 function parseLegacyRun(value: unknown, runId: string): HuntRunRecord {

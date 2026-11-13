@@ -46,7 +46,8 @@ import {
 import type { ThreatHuntActionBoundary } from "../threat-hunting/runtime/action-executor.ts"
 import { analysisTraceData, queryTraceData, resultTraceData } from "../threat-hunting/runtime/trace-facts.ts"
 import { summaryLines } from "../threat-hunting/autonomy/hunt-summary.ts"
-import { CachedSplunkProvider, ProviderCache } from "../threat-hunting/splunk/cached-provider.ts"
+import { CachedSplunkProvider, ProviderCache, type FieldCatalogue } from "../threat-hunting/splunk/cached-provider.ts"
+import type { EntityHistory } from "../threat-hunting/autonomy/entity-history.ts"
 import type { JsonValue } from "../types/json.ts"
 import type { KnownBenignRegistry } from "../threat-hunting/analysis/recurrence.ts"
 import type { HuntTraceData } from "../threat-hunting/runtime/types.ts"
@@ -102,6 +103,10 @@ export interface HuntRunDependencies {
   readonly actionExecutor?: ThreatHuntActionBoundary
   /** Where routine behaviour is kept between hunts; without it a hunt keeps what it measures to itself. */
   readonly knownBenign?: KnownBenignRegistry
+  /** What earlier hunts know about an entity; shown to the planner as a label. */
+  readonly entityHistory?: EntityHistory
+  /** Field profiles kept between processes, so a hunt does not profile the estate again. */
+  readonly fieldCatalogue?: FieldCatalogue
   readonly onOutcome?: (input: {
     outcome: HuntOutcome
     controller: HuntController
@@ -258,7 +263,7 @@ function parseEstateWindow(
   return { earliest, latest }
 }
 
-export function evidencePlane(env: Readonly<Record<string, string | undefined>>): EvidencePlane {
+export function evidencePlane(env: Readonly<Record<string, string | undefined>>, catalogue?: FieldCatalogue): EvidencePlane {
   const endpoint = env["SPLUNK_MCP_ENDPOINT"]?.trim()
   if (endpoint === undefined || endpoint === "") {
     throw new Error(
@@ -301,7 +306,7 @@ export function evidencePlane(env: Readonly<Record<string, string | undefined>>)
     PROVIDER_CACHES.set(endpoint, cache)
   }
   return {
-    splunk: new CachedSplunkProvider(splunk, cache),
+    splunk: new CachedSplunkProvider(splunk, cache, catalogue),
     label: "live Splunk MCP",
     ping: (signal?: AbortSignal) => transport.ping(signal),
   }
@@ -340,6 +345,9 @@ export function knowledgePlane(
   return { knowledge, label: "unavailable (no reviewed pack configured)" }
 }
 
+/** How long one live planner turn may take, for the transport and the controller alike. */
+const PLANNER_TIMEOUT_MS = 180_000
+
 export function plannerFor(
   providerId: string,
   _threat: ThreatInput,
@@ -356,7 +364,8 @@ export function plannerFor(
       })
       return {
         planner: new ModelHuntPlanner({
-          transport: new DeepSeekPlannerTransport(provider, model === undefined ? {} : { model }),
+          // One deadline: the transport's own must not fire before the controller's.
+          transport: new DeepSeekPlannerTransport(provider, { timeoutMs: PLANNER_TIMEOUT_MS, ...(model === undefined ? {} : { model }) }),
           structuredOutput: parseStructuredOutputMode(env["MODEL_STRUCTURED_OUTPUT"]),
         }),
         label: `model (${providerId}${model === undefined ? "" : `, ${model}`})`,
@@ -509,7 +518,7 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
   try {
     plane =
       options.dependencies?.splunk === undefined
-        ? evidencePlane(env)
+        ? evidencePlane(env, options.dependencies?.fieldCatalogue)
         : {
             splunk: options.dependencies.splunk,
             label: "injected provider",
@@ -561,13 +570,14 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
     // A short read of the latest matching events before each aggregate: no
     // match, or a field none of them carries, is refused before a long search.
     fieldPreflight: options.dependencies?.planner === undefined,
-    // 30s was too tight for a live reasoning model behind a proxy.
-    plannerTimeoutMs: 90_000,
+    // A reasoning model reading a whole estate's state can think past 90s.
+    plannerTimeoutMs: PLANNER_TIMEOUT_MS,
     now,
     ...(options.dependencies?.actionExecutor === undefined
       ? {}
       : { actionExecutor: options.dependencies.actionExecutor }),
     ...(options.dependencies?.knownBenign === undefined ? {} : { knownBenign: options.dependencies.knownBenign }),
+    ...(options.dependencies?.entityHistory === undefined ? {} : { entityHistory: options.dependencies.entityHistory }),
   })
 
   options.write(`threat        ${threat.id} (${threat.kind}) — ${threat.title}`)

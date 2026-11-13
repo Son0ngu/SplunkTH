@@ -23,6 +23,7 @@ Copy `.env.example` to `.env`. `.env` is git-ignored.
 | `DEEPSEEK_MODEL` | no | Model id; adapter default otherwise |
 | `DEEPSEEK_BASE_URL` | no | OpenAI-compatible base URL |
 | `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` | no | Any OpenAI-compatible server (vLLM, llama.cpp, Ollama, a hosted API). Each takes precedence over its `DEEPSEEK_*` counterpart; a base URL without a key is a local server. Setting the URL or the key makes the console use provider `openai-compatible` |
+| `MODEL_HEADERS` | no | Extra request headers some gateways require (a session or client id), as a JSON object of strings, for example `{"x-opencode-session":"splunkth-planner"}`. `Authorization` is refused: the key goes in `MODEL_API_KEY` |
 | `MODEL_STRUCTURED_OUTPUT` | no | `off` (default), `json_object` or `json_schema`: constrain the planner's reply on a server that supports it ([Limits of one hunt](#limits-of-one-hunt)) |
 | `SPLUNKTH_MAX_APPROVAL_MODE` | no | Highest approval mode allowed: `manual`, `plan` or `auto` (default `auto`). A value that is not a mode stops the server |
 | `SPLUNK_MCP_ENDPOINT` | yes | Splunk MCP URL. `http://` only for loopback; remote must be `https://` |
@@ -355,6 +356,15 @@ times rarer than the median* and listed among the suspects. Rarity never
 carries `supported` alone. Without a window before (the start of the history)
 or when that search fails, nothing is called rare.
 
+**What later hunts recall.** With a database, a hunt looks up each entity its
+aggregates surface: the answers analysts gave to findings on it in earlier
+hunts (confirmed or rejected, by whom, with the note), and the other hunts that
+met it (from the cross-hunt graph, with their verdicts). The planner sees this
+as `history` beside the entity, and the summary shows it under the entity as
+*Earlier: …*. It is context, never a verdict: a hunt concludes only on what it
+measured. Field profiles of each sourcetype are kept for a day
+(`telemetry_catalogue`), so a later hunt skips profiling the estate again.
+
 **One raw read per entity.** The raw events of an entity already read are not
 read again in another window: the request is refused and its search given
 back, so the budget goes to the next entity. A read that came back empty may
@@ -548,6 +558,9 @@ JSON, capped at 1 MiB.
 |---|---|
 | `GET /api/status` | Evidence, model, knowledge readiness; version |
 | `GET /api/hunts` | Run history, and `maxApprovalMode` |
+| `GET /api/hunts?page=n&pageSize=m` | One page of the history, newest first (`pageSize` default 20, at most 100), with `page: { number, size, total, pages }`. A page past the end returns the last page |
+| `POST /api/hunts/stop` | Stop several hunts: `{ runIds, operatorId?, comment? }` (1 to 100 ids). One result per run, `{ runId, ok, error? }`; a run that cannot be stopped fails in its own result and the others still stop. Top-level `ok` is true only when every run succeeded |
+| `POST /api/hunts/delete` | Delete several ended hunts with everything kept beside them: `{ runIds }` (1 to 100 ids), results as for stop. A run that has not ended (or still awaits anything but a proposal review) is refused in its own result: stop it first |
 | `POST /api/hunts` | Start a hunt; returns `202` and a `runId`. Optional `approvalMode`: `manual`, `plan` or `auto` |
 | `POST /api/hunts/:runId/mode` | Change the approval mode: `{ mode, operatorId }` |
 | `GET /api/hunts/:runId/graph?version=v&entities=N\|all` | The run as a graph; `{ unchanged: true }` when the caller holds this version. `entities` caps the entities drawn, most important first (drilled into, then how far they stand out, then activity); default 120 |
@@ -556,7 +569,7 @@ JSON, capped at 1 MiB.
 | `GET /api/hunts/:runId` | One run's state, with `summary` once the hunt has written it and the `finding*` decision fields once an analyst has answered |
 | `POST /api/hunts/:runId/routine` | Check one entity of a finished hunt for a daily routine: `{ entityId }` (the signed-in user, or `operatorId`, default `local-soc`). Returns `{ check, searches }` and puts the check on the run's summary; `404` for an entity the hunt did not surface, `409` for an unfinished hunt or a run whose entities predate the check |
 | `POST /api/hunts/:runId/finding` | Record the analyst's answer to one proposed finding: `{ expectedRevision, reviewerId, decision: "confirmed" \| "rejected", entityId?, note? }`; `entityId` is required when the hunt proposed several. Answers are kept in `findingDecisions`, by entity. Once only; `409` for a stale revision, an unfinished hunt, no finding, or a finding already decided. The verdict is not changed |
-| `GET /api/hunts/:runId/events?after=n` | Sequenced event stream |
+| `GET /api/hunts/:runId/events?after=n` | Sequenced event stream; with `after`, only the events after sequence `n` |
 | `GET /api/hunts/:runId/export?format=txt\|json\|xlsx` | The run as a file (`Content-Disposition: attachment`): a readable report, a structured record, or a workbook with the sheets Summary, Trace, Queries, Findings and Entities. `400` for another format, `404` for an unknown run |
 | `POST /api/hunts/:runId/cancel` | Cancel a run |
 | `POST /api/hunts/:runId/context` | Add SOC context and replan |
@@ -625,6 +638,7 @@ Everything lives under `.splunkth/` in the project root, which is git-ignored.
 | Path | Contents |
 |---|---|
 | `runs/<runId>/run.json` | Run state and result |
+| `runs/<runId>/program-execution.json` | The program bundle of a finished hunt, read when it is added to the program |
 | `runs/<runId>/events.ndjson` | Append-only trace |
 | `runs/<runId>/checkpoint.json` | Resume point |
 | `runs/<runId>/approvals/` | Approval requests and decisions |
@@ -641,6 +655,9 @@ The cross-hunt graph is an index in PostgreSQL: tables `graph_runs`,
 `graph_nodes` and `graph_links`, walked from hunt to hunt by a recursive query.
 It is derived from `runs/`: the server brings it in line with the run records
 whenever a cross-hunt view is opened, so emptying the tables loses nothing.
+The hunt list is paged by the table `hunt_runs`, also derived from `runs/`:
+written on each change of a run and rebuilt at start. Without a database the
+list is paged from the files.
 
 ```
 SPLUNKTH_DATABASE_URL=postgres://user:password@host:5432/database

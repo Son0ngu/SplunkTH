@@ -247,11 +247,33 @@ outcome is uncertain is never replayed automatically.
 
 | Store | Holds | Authority |
 |---|---|---|
-| `.splunkth/runs/` | Run records, event traces, checkpoints, approvals | The record of what happened |
+| `.splunkth/runs/` | Run records, event traces, checkpoints, approvals, program bundles | The record of what happened |
+| PostgreSQL `hunt_runs` | The hunt list, one small row per run | An index of the run files: follows each write, rebuilt from them at start |
 | PostgreSQL `graph_*` | The cross-hunt index | Derived from the runs; rebuilt on demand |
 | PostgreSQL `console_*` | Accounts, sessions, roles | The record of who may do what |
 | PostgreSQL `known_benign` | Routines proposed by checks an analyst ordered | `proposed` until an analyst approves; approved, in force 30 days as a label |
+| PostgreSQL `analyst_verdicts` | Each analyst answer to a finding | Shown on the same entity in later hunts as a label (`history`), never a filter |
+| PostgreSQL `telemetry_catalogue` | Each sourcetype's field profile | Reused for a day instead of profiling the estate again |
 | Provider cache | Discovery, field profiles, identical searches, five minutes | A memory, never a source of truth; a failure is not remembered |
+
+The console serves every request on one thread, so reading the run files must
+stay cheap:
+
+- `run.json` holds only what the list and the run panel show. The program
+  bundle a finished hunt leaves (about a megabyte) is kept beside it in
+  `program-execution.json` and read only when an analyst adds the run to the
+  program. A run record from before this split carries the bundle inside; it is
+  moved out the next time the record is rewritten.
+- A parsed run record is kept in memory until its file changes (inode, mtime,
+  size). An event trace is append-only: a file that grew is read from where the
+  last reading stopped, and a line still being written waits for the next read.
+- The hunt list is paged by `hunt_runs`. The run store tells the console each
+  write and removal (`HuntRunStore.observe`), which queues them to the table in
+  order. A write that fails makes the list read the files until a background
+  sync succeeds. The run store stays synchronous, and the files stay the record.
+- The page asks only for events after the last one it holds, leaves the run
+  panel alone when a poll brings nothing new, and stops polling a run that
+  ended.
 
 ## 8. Source layout
 

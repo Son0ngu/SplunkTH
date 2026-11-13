@@ -57,6 +57,25 @@ describe("createProvider", () => {
     assert.equal(provider.model, "local-model")
   })
 
+  it("sends the extra headers MODEL_HEADERS names, and never lets them replace the key", async () => {
+    const seen: Headers[] = []
+    const provider = createProvider({
+      id: "openai-compatible",
+      env: { MODEL_BASE_URL: "http://127.0.0.1:8000/v1", MODEL_API_KEY: "k", MODEL_HEADERS: '{"x-gateway-session":"splunkth","User-Agent":"splunkth/1.0"}' },
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        seen.push(new Headers(init.headers))
+        return new Response("data: [DONE]\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+      }) as unknown as typeof fetch,
+    })
+    const request = { model: "", messages: [], system: [], tools: [], maxTokens: 16, metadata: { purpose: "conversation", sessionId: "s", turnIndex: 0, requestIndex: 0 } } as ProviderRequest
+    for await (const _event of provider.stream(request, new AbortController().signal)) void _event
+    assert.equal(seen[0]?.get("x-gateway-session"), "splunkth")
+    assert.equal(seen[0]?.get("user-agent"), "splunkth/1.0")
+    assert.equal(seen[0]?.get("authorization"), "Bearer k")
+    assert.throws(() => createProvider({ id: "openai-compatible", env: { MODEL_BASE_URL: "http://x/v1", MODEL_HEADERS: "not json" } }), /MODEL_HEADERS must be a JSON object/)
+    assert.throws(() => createProvider({ id: "openai-compatible", env: { MODEL_BASE_URL: "http://x/v1", MODEL_HEADERS: '{"Authorization":"Bearer other"}' } }), /cannot set Authorization/)
+  })
+
   it("sends the request to the configured base URL", async () => {
     const seen: { url: string; authorization: string | null }[] = []
     const provider = createProvider({

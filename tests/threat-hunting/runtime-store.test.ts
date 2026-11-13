@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, it } from "node:test"
@@ -9,6 +9,7 @@ import { HuntCheckpointStore } from "../../src/threat-hunting/runtime/checkpoint
 import { HuntEventStore } from "../../src/threat-hunting/runtime/event-store.ts"
 import { HuntRunStore, StaleRunRevisionError } from "../../src/threat-hunting/runtime/run-store.ts"
 import type { HuntApprovalRequest } from "../../src/threat-hunting/runtime/types.ts"
+import type { HuntExecution } from "../../src/threat-hunting/types/program.ts"
 import type { ThreatInput } from "../../src/threat-hunting/types/threat.ts"
 
 const THREAT: ThreatInput = {
@@ -179,5 +180,82 @@ describe("durable event, approval and checkpoint stores", () => {
     assert.equal(first.revision, 1)
     assert.throws(() => checkpoints.save({ ...first, revision: 3 }), /advance by one/)
     assert.equal(checkpoints.get("run-checkpoint")?.nextStep, "execute-evidence")
+  })
+})
+
+describe("the run store's parse cache", () => {
+  it("reads a changed file again, whoever wrote it, and forgets a removed run", () => {
+    const directory = root()
+    const store = new HuntRunStore(directory)
+    const created = store.create({ runId: "cached-1", threat: THREAT, startedBy: "soc", planner: "deepseek", startedAt: "2026-07-11T00:00:00.000Z" })
+    assert.equal(store.get("cached-1"), store.get("cached-1"), "an unchanged file is not parsed again")
+    const updated = store.update("cached-1", created.revision, (current) => ({ ...current, state: "planning", status: "planning" }))
+    assert.equal(store.get("cached-1")?.state, "planning")
+    // Another process rewrites the file: the cache follows the file, not its own last write.
+    const path = join(directory, "runs", "cached-1", "run.json")
+    const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ ...onDisk, status: "rewritten elsewhere", revision: updated.revision + 1 }))
+    assert.equal(store.get("cached-1")?.status, "rewritten elsewhere")
+    store.remove("cached-1")
+    assert.equal(store.get("cached-1"), undefined)
+    assert.deepEqual(store.list(), [])
+  })
+})
+
+describe("the program bundle beside a run", () => {
+  const BUNDLE = { huntId: "bundle-1", marker: "x".repeat(1000) } as unknown as HuntExecution
+
+  it("is kept out of the run record, which only says the run has one", () => {
+    const directory = root()
+    const store = new HuntRunStore(directory)
+    store.create({ runId: "bundle-1", threat: THREAT, startedBy: "soc", planner: "deepseek", startedAt: "2026-07-11T00:00:00.000Z" })
+    assert.equal(store.programExecution("bundle-1"), undefined)
+    store.writeProgramExecution("bundle-1", BUNDLE)
+    assert.deepEqual(store.programExecution("bundle-1"), BUNDLE)
+    assert.doesNotMatch(readFileSync(join(directory, "runs", "bundle-1", "run.json"), "utf8"), /marker/)
+  })
+
+  it("reads a bundle an older version embedded in run.json, and lists that run without it", () => {
+    const directory = root()
+    const store = new HuntRunStore(directory)
+    store.create({ runId: "bundle-1", threat: THREAT, startedBy: "soc", planner: "deepseek", startedAt: "2026-07-11T00:00:00.000Z" })
+    const path = join(directory, "runs", "bundle-1", "run.json")
+    const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ ...onDisk, programExecution: BUNDLE }))
+    const listed = store.get("bundle-1") as unknown as Record<string, unknown>
+    assert.equal(listed["programEligible"], true)
+    assert.equal(listed["programExecution"], undefined)
+    assert.deepEqual(store.programExecution("bundle-1"), BUNDLE)
+    // A later change to that run (a finding decision, say) keeps the bundle.
+    store.update("bundle-1", 1, (current) => ({ ...current, status: "decided" }))
+    assert.doesNotMatch(readFileSync(path, "utf8"), /marker/)
+    assert.equal(store.get("bundle-1")?.programEligible, true)
+    assert.deepEqual(store.programExecution("bundle-1"), BUNDLE)
+  })
+})
+
+describe("the event store's reading", () => {
+  const event = (type: "run.created" | "phase.changed", second: number) => ({ type, at: `2026-11-11T00:00:0${second}.000Z`, payload: { second } })
+
+  it("reads only what another writer appended, waits for a line still being written, and starts over when the file is replaced", () => {
+    const directory = root()
+    const reader = new HuntEventStore(directory)
+    const writer = new HuntEventStore(directory)
+    writer.append("run-tail", event("run.created", 0))
+    assert.deepEqual(reader.list("run-tail").map((entry) => entry.sequence), [1])
+    writer.append("run-tail", event("phase.changed", 1))
+    assert.deepEqual(reader.list("run-tail", 1).map((entry) => entry.sequence), [2])
+    // Sequences continue from what the reader last saw on disk, not from its own appends.
+    assert.equal(reader.append("run-tail", event("phase.changed", 2)).sequence, 3)
+    const path = join(directory, "runs", "run-tail", "events.ndjson")
+    const whole = readFileSync(path, "utf8")
+    const lines = whole.trimEnd().split("\n")
+    const fourth = JSON.stringify({ ...JSON.parse(lines[2] ?? "{}"), sequence: 4, eventId: "e4" })
+    appendFileSync(path, fourth.slice(0, 20))
+    assert.deepEqual(reader.list("run-tail").map((entry) => entry.sequence), [1, 2, 3])
+    appendFileSync(path, `${fourth.slice(20)}\n`)
+    assert.deepEqual(reader.list("run-tail").map((entry) => entry.sequence), [1, 2, 3, 4])
+    writeFileSync(path, `${lines[0]}\n`)
+    assert.deepEqual(reader.list("run-tail").map((entry) => entry.sequence), [1])
   })
 })

@@ -46,6 +46,10 @@ import {
 } from "../actions.ts"
 import { findForbiddenField } from "../action-validator.ts"
 import type { DecodeFailure } from "./errors.ts"
+import { redactSecrets } from "../../../util/redact.ts"
+
+/** How much of an unparseable response the feedback quotes. */
+const SHOWN_RESPONSE = 200
 
 /**
  * §14: the exact property names each action type may carry.
@@ -248,6 +252,8 @@ export function decodeSingleObject(
         category: "malformed-output",
         detail:
           `the response is not parseable JSON (${error instanceof Error ? error.message : String(error)}). ` +
+          // What came instead (a gateway notice, prose) is what an operator can act on.
+          `It began: "${redactSecrets(text).replace(/\s+/g, " ").slice(0, SHOWN_RESPONSE)}". ` +
           `Return exactly one JSON object and nothing else (§5).`,
       },
     }

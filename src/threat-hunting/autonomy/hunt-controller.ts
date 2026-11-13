@@ -43,6 +43,7 @@
  * status is settled from evidence and availability by `#settleStatus`.
  */
 
+import { recallLabel, type EntityHistory } from "./entity-history.ts"
 import {
   actionFingerprint,
   namedFindings,
@@ -234,6 +235,8 @@ export interface HuntControllerOptions {
   fieldPreflight?: boolean
   /** Where known benign is kept between hunts. A hunt labels what an analyst approved. Optional. */
   knownBenign?: KnownBenignRegistry
+  /** What earlier hunts know about an entity (analyst answers, other hunts that met it), shown as a label. */
+  entityHistory?: EntityHistory
   /** Overridable so tests pin short windows. */
   defaultLookbackSeconds?: number
   /** §29: how long a planner call may take before it is a timeout. */
@@ -390,6 +393,9 @@ export class HuntController {
   /** Sources the hunt has opened by naming or searching them. */
   readonly #openedSources = new Set<string>()
   readonly #knownBenign: KnownBenignRegistry | undefined
+  readonly #entityHistory: EntityHistory | undefined
+  /** The recall label of each entity looked up so far; an id looked up with nothing recalled maps to "". */
+  readonly #recall = new Map<string, string>()
   /** Entries in force when the hunt began. */
   #knownEntries: readonly KnownBenignEntry[] = []
   /** What the hunt found about routine behaviour, by entity id; one check per entity. */
@@ -440,6 +446,7 @@ export class HuntController {
     this.#questionPlan = options.questionPlan ?? false
     this.#fieldPreflight = options.fieldPreflight ?? false
     this.#knownBenign = options.knownBenign
+    this.#entityHistory = options.entityHistory
     this.#defaultLookbackSeconds = options.defaultLookbackSeconds ?? 30 * 24 * 60 * 60
     this.#plannerTimeoutMs = options.plannerTimeoutMs ?? 30_000
     this.#now = options.now ?? (() => new Date())
@@ -494,6 +501,7 @@ export class HuntController {
     this.#routine.clear()
     // A registry that cannot be read leaves the hunt with nothing set aside, not without a hunt.
     this.#knownEntries = this.#knownBenign === undefined ? [] : await this.#knownBenign.entries().catch(() => [])
+    this.#recall.clear()
     this.#briefWords = words(`${input.title} ${input.text}`)
     this.#fieldProfiles.clear()
     const huntId = `hunt-${input.id}`
@@ -1019,6 +1027,7 @@ export class HuntController {
       questions: this.#planQuestions(),
       profiles: this.#profiles,
       routine: [...this.#routine.values()],
+      recalled: this.#recalledLabels(),
       open: this.#openQuestions,
     })
     return {
@@ -1963,6 +1972,7 @@ export class HuntController {
             })
           }
         }
+        await this.#recallEntities(reduced.entities)
         if (intent.aggregate?.kind === "rare" && action.type === "RUN_AGGREGATE_SEARCH" && "rows" in result) {
           await this.#rarity(action, context, intent, reduced.queryId, result.rows, result.meta.outcome, candidate.window)
         }
@@ -2216,7 +2226,12 @@ export class HuntController {
           : {}),
         candidateEntities: input.candidateEntities.map((entity) => {
           const known = this.#routine.get(entity.id)
-          return known?.verdict === "known-benign" ? { ...entity, knownBenign: known.reason } : entity
+          const history = this.#recall.get(entity.id) ?? ""
+          return {
+            ...entity,
+            ...(known?.verdict === "known-benign" ? { knownBenign: known.reason } : {}),
+            ...(history === "" ? {} : { history }),
+          }
         }),
         observations: this.#observations.map((observation) => ({
           entityId: `${observation.field}:${observation.value}`,
@@ -2484,6 +2499,32 @@ export class HuntController {
       })
     }
     this.#measuredDimensions.add("rarity")
+  }
+
+  /**
+   * Looks up what earlier hunts know about the entities an aggregate surfaced,
+   * heaviest first and each once. A history that cannot answer leaves them
+   * without a label: unknown, not "never seen".
+   */
+  async #recallEntities(entities: readonly ObservedEntity[]): Promise<void> {
+    if (this.#entityHistory === undefined) return
+    const ids = [...entities]
+      .sort((left, right) => right.count - left.count)
+      .map((entity) => `${entity.field}:${entity.value}`)
+      .filter((id) => !this.#recall.has(id))
+      .slice(0, MAX_RECALLED_PER_SEARCH)
+    if (ids.length === 0) return
+    const recalled = await this.#entityHistory.history(ids).catch(() => undefined)
+    if (recalled === undefined) return
+    for (const id of ids) {
+      const recall = recalled.get(id)
+      this.#recall.set(id, recall === undefined ? "" : recallLabel(recall))
+    }
+  }
+
+  /** The recall labels found, for the summary. */
+  #recalledLabels(): ReadonlyMap<string, string> {
+    return new Map([...this.#recall].filter(([, label]) => label !== ""))
   }
 
   /** How many events of a source a window holds, by its time profile; unknown without one. */
@@ -3509,6 +3550,8 @@ function offerLeadingValues(
   return added
 }
 
+/** How many entities of one aggregate are looked up in the hunts before. */
+const MAX_RECALLED_PER_SEARCH = 20
 /** How many of the rarest values a rare aggregate checks against the window before. */
 const MAX_RARE_VALUES = 20
 /** How many of the latest matching events a preflight reads. */

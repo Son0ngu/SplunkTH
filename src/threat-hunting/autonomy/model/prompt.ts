@@ -185,6 +185,11 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   one answer, and it may not be the one the brief is about. Rank again with
   that entity in "excludeEntityIds" and compare who stands out behind it with
   what each question asks before you settle on an entity.
+- HISTORY IS CONTEXT. A candidate entity may carry "history": what analysts
+  decided about findings on it in earlier hunts, and other hunts that met it.
+  A confirmed finding there is a reason to measure that entity early; a
+  rejected one is a reason to look for what else stands out. Neither replaces
+  a measurement of this hunt: conclude only on what this hunt measured.
 - KNOWN BENIGN IS A LABEL. An entity whose daily behaviour an analyst approved
   as benign (a backup, a privileged-access vault, a monitoring probe) carries
   "knownBenign" with the reason. It is usually not the answer: rank again with

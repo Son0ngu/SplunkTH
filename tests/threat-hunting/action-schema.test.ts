@@ -266,6 +266,44 @@ describe("structured output wiring", () => {
     assert.match(user, /"type" is one of the action types below/)
   })
 
+  it("passes a provider's failure message into the planner error, redacted and short", async () => {
+    const provider = {
+      id: "fake",
+      capabilities: {},
+      async *stream() {
+        yield { kind: "provider_error", error: { kind: "AUTH", message: 'HTTP 403: {"error":{"message":"token quota is not enough, remain 6.24, need 8.99"}} key sk-abcdefghijklmnopqrstuvwx', retryable: false } }
+      },
+    } as unknown as ConstructorParameters<typeof DeepSeekPlannerTransport>[0]
+    await assert.rejects(new DeepSeekPlannerTransport(provider).planOnce({ contract: "c", state: at(1) }, new AbortController().signal), (error: Error) => {
+      assert.match(error.message, /^the planner provider failed: AUTH \(HTTP 403: .*token quota is not enough/)
+      assert.doesNotMatch(error.message, /sk-abcdefghijklmnopqrstuvwx/)
+      return true
+    })
+  })
+
+  it("reports its own deadline as a timeout to retry, and only the caller's abort as a cancellation", async () => {
+    // A provider that answers nothing until the request is aborted, like a gateway thinking too long.
+    const silent = {
+      id: "slow",
+      capabilities: {},
+      async *stream(_request: unknown, signal: AbortSignal) {
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))
+        yield { kind: "provider_error", error: { kind: "ABORTED", message: "request aborted", retryable: false } }
+      },
+    } as unknown as ConstructorParameters<typeof DeepSeekPlannerTransport>[0]
+    const transport = new DeepSeekPlannerTransport(silent, { timeoutMs: 20 })
+    await assert.rejects(transport.planOnce({ contract: "c", state: at(1) }, new AbortController().signal), (error: { failure: string; recoverable: boolean }) => {
+      assert.deepEqual([error.failure, error.recoverable], ["timeout", true])
+      return true
+    })
+    const caller = new AbortController()
+    setTimeout(() => caller.abort(), 5)
+    await assert.rejects(new DeepSeekPlannerTransport(silent, { timeoutMs: 10_000 }).planOnce({ contract: "c", state: at(1) }, caller.signal), (error: { failure: string }) => {
+      assert.equal(error.failure, "aborted")
+      return true
+    })
+  })
+
   it("describes an action in one line: required fields, closed values and bounds", () => {
     const conclude = describeAction("CONCLUDE_HUNT", at(3))
     assert.equal(

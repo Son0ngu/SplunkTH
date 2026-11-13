@@ -176,7 +176,16 @@ button appears), and a half-typed form is not wiped. The log has
 
 The watcher keeps polling while a run waits for a decision (every 2.5 s
 instead of every second), because the decision may come from another tab or
-from a change of approval mode.
+from a change of approval mode. It polls every 5 s while the browser tab is
+hidden and stops when the run ends. Each poll asks only for the events after
+the last one it holds (`/events?after=n`); a poll that brings no new event and
+no change to the run leaves the panel as it is. The history list is fetched
+again only when the watched run changes state.
+
+The history shows 20 hunts a page (`GET /api/hunts?page=`), with a pager under
+it. Each row has a checkbox, Stop (while the run is active) and Delete (once it
+has ended); Stop selected and Delete selected act on the checked rows through
+`POST /api/hunts/stop` and `/delete`, and Delete asks for confirmation first.
 
 ### Approval mode
 
@@ -220,7 +229,7 @@ hunt** is the graph above. **All hunts** renders `GET /api/graph`, the same
 node and edge shape with one `run` node per hunt, polled three times slower
 because each poll makes the server compare every run. In the hunt scope the
 tile also reads `GET /api/hunts/:runId/graph/related`: when the run ends, and
-at most every ten seconds while it is live. A node's panel lists the other
+at most every thirty seconds while it is live. A node's panel lists the other
 hunts that met it; the overview lists related hunts. Both are plain links to
 `#/hunts?run=<id>`, so opening one is a normal navigation. If that request
 fails the hunt's own graph still works.

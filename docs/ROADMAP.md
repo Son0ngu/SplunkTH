@@ -83,9 +83,9 @@ evaluation against a local model to see what it can carry.
 
 ### 5. Telemetry catalogue
 
-Persist the per-sourcetype field profile and value kinds in PostgreSQL, built
-in the background, so discovery is instant and estates with hundreds of
-sourcetypes stay usable.
+Field profiles are now kept in PostgreSQL for a day (`telemetry_catalogue`).
+Still to do: value kinds, a background refresh, and a catalogue that keeps
+estates with hundreds of sourcetypes usable without profiling at hunt time.
 
 ### 6. Detections and program
 

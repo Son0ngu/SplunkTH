@@ -74,17 +74,21 @@ import {
   type HuntApprovalDecision,
   type HuntApprovalMode,
   type HuntApprovalStatus,
+  type HuntEvent,
   type HuntRunRecord,
 } from "../threat-hunting/runtime/types.ts"
 import type { ThreatInput } from "../threat-hunting/types/threat.ts"
 import { executionFromOutcome, HuntProgram } from "../threat-hunting/program/hunt-program.ts"
 import { JsonFileHuntProgramStore } from "../threat-hunting/program/store.ts"
+import type { HuntExecution } from "../threat-hunting/types/program.ts"
 import { authorize, capabilitiesOf, LOCAL_OPERATOR, type Principal } from "../access/principal.ts"
 import { policyFor } from "../access/http-policy.ts"
 import { ConsoleUserStore } from "../access/user-store.ts"
 import { AccessError, ConsoleRoleStore } from "../access/role-store.ts"
 import { KnownBenignDecisionError, PostgresKnownBenignStore } from "../threat-hunting/runtime/known-benign-store.ts"
 import { RoutineChecker } from "../threat-hunting/runtime/routine-checker.ts"
+import { PostgresHuntMemory } from "../threat-hunting/runtime/hunt-memory-store.ts"
+import { PostgresHuntRunIndex } from "../threat-hunting/runtime/run-index-store.ts"
 import { DEFAULT_HUNT_BUDGET as DEFAULT_QUERY_BUDGET } from "../threat-hunting/hunt-orchestrator.ts"
 import type { KnownBenignRegistry } from "../threat-hunting/analysis/recurrence.ts"
 import { CAPABILITIES, CAPABILITY_INFO } from "../access/roles.ts"
@@ -206,6 +210,8 @@ export async function startFrontendServer(
   }
   // Routine behaviour a hunt measured, kept for the next hunts. Without a database, hunts still check, for themselves.
   const knownBenign = databaseUrl === "" ? undefined : new PostgresKnownBenignStore(openedStore, { now: clock })
+  // What later hunts recall: analysts' answers, other hunts that met an entity, field profiles.
+  const memory = databaseUrl === "" ? undefined : new PostgresHuntMemory(openedStore, { now: clock })
   await consoleRoles?.ensureBuiltIns()
   const huntJobs = new HuntJobService({
     rootDirectory: stateRoot,
@@ -217,7 +223,7 @@ export async function startFrontendServer(
       const proposalName = `${safeId(run.threat.id)}.json`
       const reservation = reserveProposalPath(proposalsDir, proposalName)
       const lines: string[] = []
-      let programExecution: HuntRunRecord["programExecution"]
+      let programExecution: HuntExecution | undefined
       try {
         const code = await withThreatFile(run.threat, async (threatPath) => {
           return await runHunt({
@@ -239,6 +245,7 @@ export async function startFrontendServer(
               signal,
               actionExecutor,
               knownBenign,
+              memory === undefined ? undefined : { entityHistory: memory.forRun(run.runId), fieldCatalogue: memory },
               ({ outcome, controller, startedAt, finishedAt }) => {
                 programExecution = executionFromOutcome(outcome, controller, {
                   huntId: run.runId,
@@ -261,6 +268,9 @@ export async function startFrontendServer(
       }
     },
   })
+  // The hunt list, paged by the database; the run files stay the record.
+  const runIndex = databaseUrl === "" ? undefined : new PostgresHuntRunIndex(openedStore)
+  if (runIndex !== undefined) huntJobs.runs.observe((runId, run) => runIndex.follow(runId, run))
 
   const server = createServer((req, res) => {
     void handle(req, res).catch((error: unknown) => {
@@ -698,11 +708,57 @@ export async function startFrontendServer(
     }
 
     if (method === "GET" && path === "/api/hunts") {
+      // Paged when asked (`page`, `pageSize`): the hunt list. Unpaged, the newest runs, as the overview reads them.
+      const pageParam = url.searchParams.get("page")
+      if (pageParam !== null) {
+        const size = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(url.searchParams.get("pageSize") ?? DEFAULT_PAGE_SIZE)) || DEFAULT_PAGE_SIZE))
+        const requested = Math.floor(Number(pageParam)) || 1
+        const indexed = await runIndex?.page(requested, size)
+        // An index that cannot answer is rebuilt in the background; this page is read from the files.
+        if (indexed === undefined && runIndex !== undefined) void runIndex.sync(huntJobs.runs.list(Number.MAX_SAFE_INTEGER))
+        const page = indexed ?? pageOfFiles(huntJobs.runs.list(Number.MAX_SAFE_INTEGER), requested, size)
+        sendJson(res, 200, {
+          ok: true,
+          data: page.runs.map((run) => publicRun(run, false)),
+          page: { number: page.number, size, total: page.total, pages: page.pages },
+          maxApprovalMode,
+        })
+        return
+      }
       sendJson(res, 200, {
         ok: true,
         data: huntJobs.runs.list().map((run) => publicRun(run, false)),
         maxApprovalMode,
       })
+      return
+    }
+
+    // Stop or delete several hunts at once; one hunt is a list of one. Each run
+    // answers for itself: one that cannot be stopped or deleted does not stop the others.
+    if (method === "POST" && (path === "/api/hunts/stop" || path === "/api/hunts/delete")) {
+      const body = await readJson(req)
+      const runIds = body["runIds"]
+      if (!Array.isArray(runIds) || runIds.length === 0 || runIds.length > MAX_BULK_RUNS || !runIds.every((id) => typeof id === "string" && id !== "")) {
+        throw new RequestBodyError(`\`runIds\` must be 1 to ${MAX_BULK_RUNS} run ids`)
+      }
+      const stop = path === "/api/hunts/stop"
+      const operatorId = stop ? actorId(body["operatorId"], "operatorId", principal, authMode, "local-soc") : ""
+      const comment = typeof body["comment"] === "string" && body["comment"].trim() !== "" ? body["comment"].trim() : "stopped from the hunt list"
+      const results: Json[] = []
+      for (const runId of new Set(runIds as string[])) {
+        try {
+          const run = huntJobs.runs.get(runId)
+          if (run === undefined) throw new Error("no such hunt run")
+          if (stop) huntJobs.cancel(runId, run.revision, operatorId, comment)
+          else huntJobs.delete(runId)
+          results.push({ runId, ok: true })
+        } catch (error) {
+          results.push({ runId, ok: false, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      // The cross-hunt index forgets deleted runs on its next sync; started now so recall stops seeing them.
+      if (!stop && databaseUrl !== "") void syncedGraphIndex().catch(() => undefined)
+      sendJson(res, 200, { ok: results.every((result) => (result as { ok: boolean }).ok), data: results })
       return
     }
 
@@ -916,6 +972,8 @@ export async function startFrontendServer(
           ...(note === undefined ? {} : { note }),
           ...(entityId === undefined ? {} : { entityId }),
         })
+        // The answer travels to later hunts; a database that cannot take it costs only the recall.
+        if (memory !== undefined) await rememberVerdicts(memory, recorded, huntJobs.events.list(runId)).catch(() => undefined)
         sendJson(res, 200, { ok: true, data: publicRun(recorded) })
       } catch (error) {
         if (error instanceof StaleRunRevisionError) {
@@ -1010,15 +1068,16 @@ export async function startFrontendServer(
         sendJson(res, 409, { ok: false, error: "stale hunt run revision", currentRevision: run.revision })
         return
       }
-      if (run.programExecution === undefined) {
+      const execution = run.programEligible === true ? huntJobs.runs.programExecution(runId) : undefined
+      if (execution === undefined) {
         sendJson(res, 409, { ok: false, error: "hunt has not produced a program execution" })
         return
       }
       await serializeProgramMutation(async () => {
         const store = new JsonFileHuntProgramStore({ path: programStore })
         const program = new HuntProgram({ store, now: () => clock().toISOString() })
-        if (!store.executions().some((entry) => entry.huntId === run.programExecution!.huntId)) {
-          program.record(run.programExecution!)
+        if (!store.executions().some((entry) => entry.huntId === execution.huntId)) {
+          program.record(execution)
         }
       })
       try {
@@ -1127,6 +1186,13 @@ export async function startFrontendServer(
   const port = typeof address === "object" && address !== null ? address.port : (options.port ?? DEFAULT_PORT)
   const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
   huntJobs.recover()
+  await runIndex?.sync(huntJobs.runs.list(Number.MAX_SAFE_INTEGER))
+  // Answers given before the database kept them: written once, idempotently, in the background.
+  if (memory !== undefined) {
+    void (async () => {
+      for (const run of huntJobs.runs.list()) await rememberVerdicts(memory, run, huntJobs.events.list(run.runId)).catch(() => undefined)
+    })()
+  }
   const crossHunt =
     databaseUrl === ""
       ? "off"
@@ -1144,6 +1210,7 @@ export async function startFrontendServer(
         server.close((error) => (error === undefined ? resolveClose() : rejectClose(error)))
       })
       await huntJobs.close()
+      await runIndex?.settled()
       await (await graphStore?.catch(() => undefined))?.close()
     },
   }
@@ -1371,6 +1438,27 @@ async function statusData(
   }
 }
 
+/** Every decided finding of a run, kept for later hunts. */
+async function rememberVerdicts(memory: PostgresHuntMemory, run: HuntRunRecord, events: readonly HuntEvent[]): Promise<void> {
+  const summary = summaryOf(events)
+  const findings = summary === undefined ? [] : findingsOf(summary)
+  for (const finding of findings) {
+    const answer = findingDecisionOf(run, finding.entityId, findings.length)
+    if (answer === undefined) continue
+    await memory.recordVerdict({
+      runId: run.runId,
+      field: finding.field,
+      value: finding.value,
+      decision: answer.decision,
+      conclusion: finding.conclusion,
+      huntTitle: run.threat.title,
+      decidedBy: answer.decidedBy,
+      decidedAt: answer.decidedAt,
+      ...(answer.note === undefined ? {} : { note: answer.note }),
+    })
+  }
+}
+
 function huntDependencies(
   dependencies: FrontendDependencies | undefined,
   now: () => Date,
@@ -1378,6 +1466,7 @@ function huntDependencies(
   signal: AbortSignal,
   actionExecutor: ThreatHuntActionBoundary,
   knownBenign: KnownBenignRegistry | undefined,
+  memory: Pick<HuntRunDependencies, "entityHistory" | "fieldCatalogue"> | undefined,
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>,
 ): {
   splunk?: SplunkProvider
@@ -1387,6 +1476,8 @@ function huntDependencies(
   now: () => Date
   actionExecutor: ThreatHuntActionBoundary
   knownBenign?: KnownBenignRegistry
+  entityHistory?: HuntRunDependencies["entityHistory"]
+  fieldCatalogue?: HuntRunDependencies["fieldCatalogue"]
   onOutcome: NonNullable<HuntRunDependencies["onOutcome"]>
 } {
   return {
@@ -1397,6 +1488,8 @@ function huntDependencies(
     now: dependencies?.now ?? now,
     actionExecutor,
     ...(knownBenign === undefined ? {} : { knownBenign }),
+    ...(memory?.entityHistory === undefined ? {} : { entityHistory: memory.entityHistory }),
+    ...(memory?.fieldCatalogue === undefined ? {} : { fieldCatalogue: memory.fieldCatalogue }),
     onOutcome,
   }
 }
@@ -1422,14 +1515,21 @@ function programDependencies(
   }
 }
 
+/** One page of runs read from the files, newest first: the list when the index cannot answer. */
+function pageOfFiles(all: readonly HuntRunRecord[], requested: number, size: number) {
+  const pages = Math.max(1, Math.ceil(all.length / size))
+  const number = Math.min(pages, Math.max(1, requested))
+  return { runs: all.slice((number - 1) * size, number * size), number, total: all.length, pages }
+}
+
 /** Keep the program bundle server-side; the browser only needs eligibility. */
 function publicRun(run: HuntRunRecord, includeLines = true): Json {
-  const { programExecution, lines, ...summary } = run
+  const { lines, ...summary } = run
   return {
     ...summary,
     approvalMode: run.approvalMode ?? "manual",
     ...(includeLines && lines !== undefined ? { lines } : {}),
-    programEligible: programExecution !== undefined,
+    programEligible: run.programEligible === true,
   }
 }
 
@@ -1443,6 +1543,12 @@ function parseThreat(value: unknown): ThreatInput | undefined {
     return undefined
   }
 }
+
+/** The hunt list's page size, and the largest a client may ask for. */
+const DEFAULT_PAGE_SIZE = 20
+const MAX_PAGE_SIZE = 100
+/** How many hunts one stop or delete may name. */
+const MAX_BULK_RUNS = 100
 
 type ProviderId = "deepseek" | "openai-compatible"
 

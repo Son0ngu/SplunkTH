@@ -308,7 +308,7 @@ export class HuntJobService {
     if (run.revision !== input.expectedRevision) {
       throw new StaleRunRevisionError(input.expectedRevision, run.revision)
     }
-    if (run.programExecution === undefined) throw new Error("hunt has no completed program execution")
+    if (run.programEligible !== true) throw new Error("hunt has no completed program execution")
     if (run.programRecordedAt !== undefined) return run
     if (input.operatorId.trim() === "" || input.disposition.trim() === "") {
       throw new Error("program handoff requires operatorId and disposition")
@@ -396,6 +396,21 @@ export class HuntJobService {
     })
   }
 
+  /**
+   * Deletes a finished hunt and its records. A hunt still running, or waiting
+   * for a decision, is stopped first: deleting it would leave a worker writing
+   * into nothing.
+   */
+  delete(runId: string): void {
+    const run = this.runs.get(runId)
+    if (run === undefined) throw new Error(`no such hunt run: ${runId}`)
+    // Waiting for a proposal review, the worker has finished: only a person's answer is pending.
+    if (this.#active.has(runId) || !(TERMINAL_HUNT_RUN_STATES.has(run.state) || run.state === "awaiting-proposal-review")) {
+      throw new Error("the hunt has not ended: stop it before deleting it")
+    }
+    this.runs.remove(runId)
+  }
+
   recover(): void {
     for (const run of this.runs.list()) {
       if (["queued", "planning", "profiling", "investigating", "concluding"].includes(run.state)) {
@@ -478,13 +493,13 @@ export class HuntJobService {
       run = this.runs.get(runId) ?? run
       if (run.state === "cancelled") return
       const state: HuntRunState = result.proposal === undefined ? "completed" : "awaiting-proposal-review"
+      // The bundle runs to megabytes: kept beside the run so listing runs never parses it.
+      if (result.programExecution !== undefined) this.runs.writeProgramExecution(runId, result.programExecution)
       this.#transition(run, state, result.status, {
         completedAt: this.#now(),
         exitCode: result.exitCode,
         ...(result.proposal === undefined ? {} : { proposal: result.proposal }),
-        ...(result.programExecution === undefined
-          ? {}
-          : { programExecution: result.programExecution }),
+        ...(result.programExecution === undefined ? {} : { programEligible: true }),
         pendingApprovalId: undefined,
       })
     } catch (error) {
@@ -894,7 +909,7 @@ export class HuntJobService {
       completedAt?: string
       exitCode?: number
       proposal?: string
-      programExecution?: HuntExecution
+      programEligible?: boolean
     } = {},
   ): HuntRunRecord {
     const next = this.runs.update(current.runId, current.revision, (value) => {
@@ -908,9 +923,7 @@ export class HuntJobService {
         ...(patch.completedAt === undefined ? {} : { completedAt: patch.completedAt }),
         ...(patch.exitCode === undefined ? {} : { exitCode: patch.exitCode }),
         ...(patch.proposal === undefined ? {} : { proposal: patch.proposal }),
-        ...(patch.programExecution === undefined
-          ? {}
-          : { programExecution: patch.programExecution }),
+        ...(patch.programEligible === undefined ? {} : { programEligible: patch.programEligible }),
       }
     })
     this.#emit(current.runId, "phase.changed", {
