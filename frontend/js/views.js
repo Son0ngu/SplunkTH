@@ -717,6 +717,9 @@ const APPROVAL_MODES = [
 ]
 const MODE_ALWAYS = "In every mode a new index, an unusual query and a detection proposal still wait for a person."
 
+/** How many polls in a row may fail before a run's live view gives up: about a minute. */
+const MAX_POLL_FAILURES = 20
+
 function modeLabel(mode) {
   return APPROVAL_MODES.find(([id]) => id === mode)?.[1] ?? "Manual"
 }
@@ -1303,12 +1306,31 @@ export async function hunts(_segments, params = new URLSearchParams()) {
     const events = []
     let shown = ""
     let view
+    let failures = 0
     while (result.isConnected) {
       const after = events.at(-1)?.sequence ?? 0
-      const [payload, eventPayload] = await Promise.all([
-        get(`/api/hunts/${encodeURIComponent(runId)}`),
-        get(`/api/hunts/${encodeURIComponent(runId)}/events${after === 0 ? "" : `?after=${after}`}`),
-      ])
+      let payload
+      let eventPayload
+      try {
+        ;[payload, eventPayload] = await Promise.all([
+          get(`/api/hunts/${encodeURIComponent(runId)}`),
+          get(`/api/hunts/${encodeURIComponent(runId)}/events${after === 0 ? "" : `?after=${after}`}`),
+        ])
+        failures = 0
+      } catch (error) {
+        // A poll that fails (the console restarting, a dropped connection) is not the hunt failing:
+        // what is shown stays, and the view asks again. A run that is gone, or a console silent for
+        // a minute, ends the watch with a word to the reader instead of a page that stands still.
+        if (!result.isConnected || generation !== watchGeneration) return undefined
+        failures += 1
+        if (error.status === 404 || failures >= MAX_POLL_FAILURES) {
+          toast(`The live view of this run stopped: ${error.message}. Reload the page to resume.`, "error")
+          return undefined
+        }
+        if (failures === 1) toast("The console did not answer; the run's view resumes when it does.", "error")
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 3_000))
+        continue
+      }
       if (!result.isConnected) return undefined
       // A newer watcher (another run, or this one restarted) has taken over.
       if (generation !== watchGeneration) return undefined
