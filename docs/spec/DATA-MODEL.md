@@ -29,6 +29,8 @@ index of the run files.
 | [`exploit_observables`](#exploit_observables) | `observable_sets`, `observables` | implemented (id 9, lab columns moved out by id 10) |
 | [`lab_runs`](#lab_runs) | `lab_runs`, `lab_evidence` | implemented (id 10; `lab_id` foreign key added by id 11) |
 | [`poc_labs`](#poc_labs) | `poc_labs`, `poc_lab_files` | implemented (id 11) |
+| [`whitelist_rules`](#whitelist_rules) | `whitelist_rules` | implemented (id 12) |
+| [`hunt_lessons`](#hunt_lessons) | `hunt_lessons` | implemented (id 13) |
 | [`audit_log`](#audit_log) | `audit_log` | P2-05 |
 | [`run_grants`](#run_grants) | `run_grants` | P2-04 |
 | [`kb_chunks`](#kb_chunks) | `kb_chunks` | P1-04 |
@@ -483,6 +485,69 @@ CREATE TABLE poc_lab_files (
 );
 
 ALTER TABLE lab_runs ADD CONSTRAINT lab_runs_lab FOREIGN KEY (lab_id) REFERENCES poc_labs(id) ON DELETE SET NULL;
+```
+
+## whitelist_rules
+
+What an analyst says about their own network
+(`analysis/whitelist.ts`, `runtime/whitelist-store.ts`): a named set of values
+and the reason they are trusted. `members` is a JSON list of addresses, CIDR
+ranges (at least `/8` for IPv4, `/32` for IPv6) and exact values, 1 to 50, fixed
+when the rule is written: to change them, revoke the rule and propose another.
+`condition` is what a search can check about the reason: `isolated` means the
+members talk only to each other; `none` states nothing checkable. A rule is
+`proposed` until someone holding `soc.manage` approves it; approval sets
+`expires_at` 90 days ahead, and past it the rule is listed and no longer
+applied. A hunt reads only the rules that are `approved` and not expired.
+
+A value of a hunt that belongs to a rule in force carries the rule's label, as
+an approved [`known_benign`](#known_benign) entry does: the entity stays in
+every ranking and list with its measurements, and the hunt does not
+investigate it further by itself.
+
+```sql
+CREATE TABLE whitelist_rules (
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  reason     TEXT NOT NULL,
+  condition  TEXT NOT NULL DEFAULT 'none' CHECK (condition IN ('none', 'isolated')),
+  members    TEXT NOT NULL,
+  state      TEXT NOT NULL DEFAULT 'proposed' CHECK (state IN ('proposed', 'approved', 'revoked')),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  decided_by TEXT,
+  decided_at TEXT,
+  expires_at TEXT,
+  note       TEXT
+);
+CREATE INDEX whitelist_rules_in_force ON whitelist_rules(state, expires_at);
+```
+
+## hunt_lessons
+
+What a hunt did to reach a finding an analyst confirmed
+(`analysis/hunt-lessons.ts`, `runtime/hunt-memory-store.ts`). `steps` is a JSON
+list of `{ source, question }`: the measurements the confirmed finding cites,
+in the order the hunt made them. `entity_field` is the field the entity was in.
+No entity value is kept: a lesson says how, never who. `signature` is how the
+brief was read, `concepts|dimensions|side`, each list sorted; a later hunt
+whose brief reads the same is shown the two newest lessons of other runs as
+hints. A lesson is written only from a person's confirmation, and written
+again for the same run and field it is replaced.
+
+```sql
+CREATE TABLE hunt_lessons (
+  id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  signature    TEXT NOT NULL,
+  run_id       TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  entity_field TEXT NOT NULL,
+  steps        TEXT NOT NULL,
+  decided_by   TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  UNIQUE (run_id, entity_field)
+);
+CREATE INDEX hunt_lessons_by_signature ON hunt_lessons(signature, created_at DESC);
 ```
 
 ## audit_log

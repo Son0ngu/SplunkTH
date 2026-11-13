@@ -28,6 +28,7 @@ Copy `.env.example` to `.env`. `.env` is git-ignored.
 | `POC_MODEL_BASE_URL`, `POC_MODEL_NAME`, `POC_MODEL_API_KEY`, `POC_MODEL_HEADERS` | no | The model that reads advisories and PoCs into observables ([Exploit intel](#exploit-intel)). Its own OpenAI-compatible server, so it can differ from the brief reader; unset, it falls back to `STRONG_MODEL_*` |
 | `MODEL_STRUCTURED_OUTPUT` | no | `off` (default), `json_object` or `json_schema`: constrain the planner's reply on a server that supports it ([Limits of one hunt](#limits-of-one-hunt)) |
 | `SPLUNKTH_MAX_APPROVAL_MODE` | no | Highest approval mode allowed: `manual`, `plan` or `auto` (default `auto`). A value that is not a mode stops the server |
+| `SPLUNKTH_HUNT_MAX_SEARCHES` | no | How many searches one hunt's planner may order: a whole number from `5` to `50` (default `15`). Two thirds may be rankings and a third raw reads, and the planner gets two turns per search; the system's own looks (time profile, samples) are counted apart. A value out of range stops the console at start |
 | `SPLUNK_MCP_ENDPOINT` | yes | Splunk MCP URL. `http://` only for loopback; remote must be `https://` |
 | `SPLUNK_MCP_INDEXES` | yes | Comma-separated index allowlist. Wildcards are refused |
 | `SPLUNKTH_LAB_INDEX` | no | The one index a lab sends its telemetry to, read by a lab check ([Exploit intel](#exploit-intel)). SplunkTH does not require it in `SPLUNK_MCP_INDEXES` (keep it out where hunts must not read lab data), but the MCP server's Splunk account must be able to search it: a refusal there makes the check `inconclusive` with the provider's reason. Unset: a lab check answers `409` |
@@ -87,7 +88,7 @@ npm run user:create -- analyst "SOC Analyst" "analyst-t2"
 | **Data plane** | Discover live indexes and sourcetypes; find which sourcetypes carry a field |
 | **Baseline** | Run one bounded behavioural profile and read its outliers |
 | **System status** | Check evidence, model and knowledge readiness and the active limits |
-| **Known benign** | Routines proposed by checks an analyst ordered; approve (a label in hunts for 30 days) or revoke an entry (`soc.manage`) |
+| **Whitelist** | Whitelist rules analysts write (a named set of addresses, ranges or exact values, with the reason they are trusted): propose one, and approve or revoke (`soc.manage`). Below them, the routines proposed by checks an analyst ordered: approve (a label in hunts for 30 days) or revoke an entry (`soc.manage`) |
 | **Access** | Accounts, roles and the permissions matrix (needs `admin.platform`) |
 | **Profile** | Your identity, roles, capabilities and password |
 
@@ -109,7 +110,9 @@ in the table below it:
 | Statistics | Searches run (aggregate, raw-event, time-profile, failed), events counted, raw events read, sources searched and the period they covered, planner turns with the refused and unanswered ones |
 | Verdict | The status, why the run stopped, and the analyzer's reason |
 | Proposed finding | One block per entity the planner named (up to five): the entity, the conclusion it proposes, the planner's sentence, and a table of measurements (search, source, question, window, value, ratio to median, population) |
-| Measured suspects | Every entity the rules measured as an outlier on a dimension the brief claims, and every rarity lead, marked *named* or *not named* by the planner: code's list, never a verdict |
+| Measured suspects | Every entity the rules measured as an outlier on a dimension the brief claims, and every rarity lead, marked *named* or *not named* by the planner, and *whitelisted* when an analyst's label is on it: code's list, never a verdict |
+| Lessons | Only when earlier hunts taught one: what hunts of the same kind of brief measured before an analyst confirmed their finding (source and question). Hints the planner was shown; they name no entity |
+| Investigation ledger | Every entity the hunt measured or aimed a search at, paged, in four groups: *investigated*, *whitelisted*, *stands out* and *measured*. See [The investigation ledger](#the-investigation-ledger) |
 | Searches, Measured, Entities that stood out, Evidence read, Activity peaks | What was traced |
 | Seed coverage | Only for a hunt started from an observable set: per value, `observed` (a completed search of that value alone matched events), `searched, not observed` (a completed search of that value, alone or beside other values of the set and narrowed by nothing else, matched none) or `unknown`, with the sources and the period each state was read from. *Not observed* holds only for those sources over that period: a hunt that read the last two weeks says nothing about the week before, and other sources were not searched. Counts per state, never a percentage |
 | Not established | What the hunt left open |
@@ -523,11 +526,69 @@ approves it. An address outside the estate is never judged or proposed: it is
 not fixed to one party. The result appears in the summary's **Routine
 behaviour** table and in the export; the verdict is not changed.
 
-With a database, proposals wait on the **Known benign** page. An approved entry
-is in force for 30 days, and hunts show it as a **label**: the planner is told,
-and the summary says so, but the entity is still ranked, analysed and may be
-named in a finding, because an approved host can still be compromised. A
-revoked entry is marked as revoked in later hunts.
+With a database, proposals wait on the **Whitelist** page. An approved entry
+is in force for 30 days. A revoked entry is marked as revoked in later hunts.
+
+### Whitelist
+
+A whitelist is what you know about your own network that a hunt cannot: a
+privileged-access gateway every administrator goes through, a lab range, a
+partner's addresses, a backup account. Two things put an entity on it, and
+both need a person:
+
+| Origin | How | In force |
+|---|---|---|
+| A whitelist rule | On the **Whitelist** page: a name, the reason these values are trusted, and 1 to 50 members (an address, a CIDR range of at least `/8`, or an exact value such as an account or a host name). Anyone who may start a hunt proposes; `soc.manage` approves | 90 days from approval, then listed and no longer applied |
+| A routine known benign | A routine check an analyst ordered measured a clean daily routine; `soc.manage` approves the proposal | 30 days |
+
+An address matches a rule when it lies in one of its ranges, in whatever field
+the hunt met it; any other value matches by its exact text, whatever the case.
+
+A whitelisted entity **stays in every ranking and list, with its numbers and
+the label**: nothing is hidden. What changes is that the hunt does not
+investigate it by itself: a search narrowed to it, or a read of its raw events,
+is refused when it would run, and the planner is told to rank again without it
+(`NOT field="value"`) and look at who stands out behind it. The summary's *Not
+established* names the whitelisted entities that stood out and were not
+investigated, and an analyst can order the investigation of any of them from
+the ledger. A value an analyst told the hunt to follow (a seed from an
+observable set) is followed, whitelisted or not.
+
+A rule has a `condition`: what a search could check about its reason.
+`isolated` says the members talk only to each other (a lab range); `none`
+states nothing checkable. A rule's members are fixed: to change them, revoke
+the rule and propose another. When the rules or the known-benign entries
+cannot be read, the hunt applies no label from them and its summary says so.
+
+Hunts started from the command line (`npm run hunt`, `npm run eval`) read no
+whitelist: they apply no label.
+
+### The investigation ledger
+
+A hunt ranks many entities and looks closely at a few. The summary shows the
+dozen that stood out most; the **Investigation ledger** block of a finished
+hunt keeps the rest, strongest ratio first, so you can see who ranked behind
+them:
+
+| Group | Holds |
+|---|---|
+| Investigated | An entity the hunt aimed a search at (narrowed to it, described it, read its raw events, followed its value), or that an analyst investigated since |
+| Whitelisted | An entity under a whitelist rule or a known-benign entry in force **now**, or that carried a label in the hunt: listed with its numbers, not investigated by the hunt |
+| Stands out | Ten times the median of at least five peers, and not looked at yet. Every such entity is here, however many there are |
+| Measured | Ranked among its peers, and no more |
+
+**Investigate** on a row, or **Investigate next 3** (the next entities that
+stand out and are neither investigated nor whitelisted), asks three things of
+one entity, with aggregates only and no raw read: what its 250 latest events
+carry (each field, how many values, which lead), its events per hour over the
+period the hunt measured it in, and how often its value appears in up to three
+other sources the hunt searched. That last count is how one stage of an
+intrusion is tied to the next. A step that is refused or fails is shown as
+that, and a count of zero means a search that completed and matched nothing.
+When the entities at the top are all whitelisted, this is how you look at the
+ones behind them. **Whitelist** on a row proposes a rule for that value.
+
+A run that ended before ledgers were kept has none.
 
 **A look before each search.** Before a planner aggregate runs, the system
 reads the 100 latest events its filters match, in the same window
@@ -760,6 +821,8 @@ JSON, capped at 1 MiB.
 | `GET /api/hunts/:runId/graph/related` | Other hunts that met this hunt's nodes (`nodes`), and the related hunts with their distance (`runs`). `503` with the reason when the database cannot be used |
 | `GET /api/graph?version=v&entities=N\|all` | All hunts as one graph, same shape and same `unchanged` answer. `entities` caps the entities drawn, most important first (strongest reading, then hunts that met it, then searches); default all. `503` like the route above |
 | `GET /api/hunts/:runId` | One run's state, with `summary` once the hunt has written it and the `finding*` decision fields once an analyst has answered |
+| `GET /api/hunts/:runId/ledger?page=&pageSize=&group=` | The investigation ledger, paged: every entity the hunt measured or aimed a search at, with `counts` per group and `next`, the entities to investigate next (`data.unmask`). `409` for a run with no ledger |
+| `POST /api/hunts/:runId/investigate` | Investigate one entity of a finished hunt: `{ entityId }`. Aggregates only: what its latest events carry, its events per hour, its value in other sources the hunt searched. Appends an `entity.investigated` event (`hunt.start`) |
 | `POST /api/hunts/:runId/routine` | Check one entity of a finished hunt for a daily routine: `{ entityId }` (the signed-in user, or `operatorId`, default `local-soc`). Returns `{ check, searches }` and puts the check on the run's summary; `404` for an entity the hunt did not surface, `409` for an unfinished hunt or a run whose entities predate the check |
 | `POST /api/hunts/:runId/finding` | Record the analyst's answer to one proposed finding: `{ expectedRevision, reviewerId, decision: "confirmed" \| "rejected", entityId?, note? }`; `entityId` is required when the hunt proposed several. Answers are kept in `findingDecisions`, by entity. Once only; `409` for a stale revision, an unfinished hunt, no finding, or a finding already decided. The verdict is not changed |
 | `GET /api/hunts/:runId/events?after=n` | Sequenced event stream; with `after`, only the events after sequence `n` |
@@ -802,6 +865,9 @@ JSON, capped at 1 MiB.
 | `POST /api/vocabulary/:id/approve`, `…/reject` | An analyst's answer to a phrase, with an optional `note` (`soc.manage`) |
 | `GET /api/known-benign` | Known benign entries, expired ones included (`hunt.read`); `503` without a database |
 | `POST /api/known-benign/:id/approve`, `…/revoke` | An analyst's answer to an entry, with an optional `note` (`soc.manage`) |
+| `GET /api/whitelist` | Whitelist rules, newest first (`hunt.read`); `503` without a database |
+| `POST /api/whitelist` | Propose a rule: `{ name, reason, condition?: none \| isolated, members }` (`hunt.start`); `201`; `409` for a name already used |
+| `POST /api/whitelist/:id/approve`, `…/revoke` | Put a proposed rule in force for 90 days, or take a rule out of every hunt; optional `note` (`soc.manage`) |
 
 With `SPLUNKTH_AUTH=local`, every route but sign-in needs a session cookie, a
 mutation also needs the `x-splunkth-csrf` header, and each route checks one

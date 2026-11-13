@@ -278,3 +278,18 @@ concept-specific marker can fire.
 - `tests/threat-hunting/evidence-analyzer.test.ts` is unmodified and passes.
 - `grep -rn "acunetix\|nikto\|joomla" src/threat-hunting/analysis/observations.ts`
   prints nothing: the new module names no product.
+
+Later change (TH8), on the owner's instruction to decide and proceed:
+
+- **The median is the population's.** Rules 6 and 7 read `ratioToMedian` and
+  `distinctValues` from `reduced.entities`; those now come from the search's own
+  population statistics when it counted more groups than the rows that came
+  back, and from the local median when every group came back.
+- **Entities past the tenth.** A field yields its first ten values as entities
+  and every value past them that still stands ten times above the median, up
+  to twenty-five, so observations are no longer limited to ten per ranking. The
+  investigation ledger keeps every returned row with its standing.
+- **A whitelisted entity is not investigated by the hunt.** The measured rule
+  is unchanged, but a raw read of a whitelisted entity is refused, so the rule
+  cannot support a hypothesis on it without an analyst ordering otherwise.
+

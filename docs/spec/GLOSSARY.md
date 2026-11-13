@@ -74,6 +74,17 @@ Each term has one meaning across the code and the cards.
 | **lab kit** | Files code builds for one CVE of an approved set, with `SPLUNKTH_POC_LAB=on`, downloadable only after a person holding `lab.approve` approves their digest; an approval can be withdrawn. It needs a target and its version. The server never runs it. |
 | **benign reproducer** | A kit's client that triggers the flaw and proves it only with the run's marker, from a closed list of proof commands. Code renders `http-request` steps; a model-written `python-script` passes a best-effort scan. Short of a reproducer, no kit is made. |
 
+## Measuring, whitelisting and what a hunt keeps
+
+| Term | Meaning |
+|---|---|
+| **population statistics** | The size, the median and the sum of a one-field ranking's whole population, computed by the search itself (`population_size`, `population_median`, `population_total`) before any row cap. Standing is read from them when the search counted more groups than came back. |
+| **whitelist rule** | A named set of values (addresses, CIDR ranges, exact values) an analyst trusts, with the reason and a `condition` a search can check. `proposed`, then approved by `soc.manage` for 90 days. |
+| **whitelisted** | Said of an entity whose value belongs to a whitelist rule in force, or whose routine an analyst approved as known benign. It stays ranked and listed with its numbers; the hunt does not investigate it by itself; an analyst may order that. Never a filter. |
+| **investigation ledger** | Per hunt, every entity a ranking measured or a search was aimed at, with its standing, what was done and its label; `ledger.json` beside the run. Not one of the controller's ledgers (query, evidence, planner), which record steps. |
+| **investigation** | What an analyst orders for one entity of a finished hunt: its latest events' fields, its events per hour and its value counted in other sources. Aggregates only. |
+| **lesson** | How a hunt reached a finding an analyst confirmed: the entity's field and the measurements, never its value. Shown as a hint to later hunts whose brief reads the same way. |
+
 Not to be confused with the model plane's **mode** `lab`, which is about which models may see which data.
 
 ## Monitoring and response

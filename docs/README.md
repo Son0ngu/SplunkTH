@@ -12,6 +12,7 @@ the current document and the code are right.
 | [USAGE.md](USAGE.md) | Every feature and how to use it |
 | [DESIGN.md](DESIGN.md) | Architecture, hunt loop, verdict and finding, trust boundaries, accounts, data, interface |
 | [ROADMAP.md](ROADMAP.md) | Measured state, known limits, next steps |
+| [TH8-PLAN.md](TH8-PLAN.md) | The plan and status of the TH8 round: measuring, whitelist, ledger, lessons, console (Vietnamese) |
 | [HUONG-PHAT-TRIEN.md](HUONG-PHAT-TRIEN.md) | Long-term platform plan (Vietnamese): threat intelligence, SOC Tier 1/2 monitoring, on-prem AI, access control, ChatOps; architecture and diagrams |
 | [spec/README.md](spec/README.md) | Implementation spec: 38 task cards with signatures, REST contract, PostgreSQL schema and test lists; [spec/HUONG-DAN.md](spec/HUONG-DAN.md) is the owner's guide (Vietnamese) |
 | [diagrams/](diagrams/) | Rendered architecture diagrams (PNG, SVG, editable HTML) |

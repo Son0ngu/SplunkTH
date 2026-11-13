@@ -198,9 +198,9 @@ flowchart LR
 | Source disclosure | `planning/field-kinds.ts` | The sources whose names share most words with the brief, in full; the rest by name, opened on request; fields grouped by the kind of value they hold |
 | Time profile | controller, aggregate shape `timeline` | `evidence.activityPeaks`: the days far above the median day, and the window that reaches each; an empty profile is read again under the indexed sourcetype name a sample shows |
 | Preflight | controller, aggregate shape `describe` with `sample` | The 100 latest matching events before a planner aggregate: no match refuses it; a grouped or measured field none carries is looked for once in the whole window (`<field>=* \| head 1`), and refuses it, with the fields they carry, only when no event has it |
-| Ordered aggregate | `planning/spl-optimizer.ts` | `stats … | sort - count`, so the head of the distribution survives the row cap |
+| Ordered aggregate | `planning/spl-optimizer.ts` | `stats … \| eventstats count as population_size median(count) as population_median sum(count) as population_total \| sort - count`: a one-field ranking carries the size, the median and the sum of its whole population, computed before the sort and any row cap, and its head survives the cap |
 | Measures | aggregate shapes `count`, `distinct`, `profile`, `max-length`, `describe` | Volume, variety of several fields, first and last seen, longest value, every field of an entity |
-| Entity standing | `analysis/result-reducer.ts` | `ratioToMedian`, `shareOfTotal`, `distinctValues`, `isLargest` per entity |
+| Entity standing | `analysis/result-reducer.ts` | `ratioToMedian`, `shareOfTotal`, `distinctValues`, `isLargest` per entity. The population's statistics are read by name from the search's own columns (a live row is all strings) when it counted more groups than came back; when every group came back the local median is exact and is used. The first ten values of a field are entities, and so is every value past them that still stands ten times above the median, up to twenty-five |
 | Filter | `candidateEntityIds` on an aggregate | A ranking inside one method, path, event code or host; still a ranking |
 | Exclusion | `excludeEntityIds` | The same ranking without the actor that dominates it |
 | Value pivot | `QueryIntent.terms`, `RUN_EVIDENCE_SEARCH.concepts` | An entity's value followed into a source whose fields are named differently |
@@ -211,6 +211,12 @@ flowchart LR
 | Seed coverage | `analysis/lab-coverage.ts`, `HuntSummary.seedCoverage` | Per seed, from the hunt's own searches: `observed` (a completed search of that literal alone matched events), `searched-not-observed` (a completed search of that literal, alone or beside other seeds and narrowed by nothing else, matched no event: nothing for `a OR b` is nothing for each; the sources and the periods searched are named, and it holds only there and then) or `unknown`. A search that follows a literal is never rewritten to `tstats`, which cannot express it |
 | Summary | `autonomy/hunt-summary.ts` | Searches, events, sources, period, plan coverage, measurements, entities, evidence, open questions |
 | Source scope | `planning/threat-interpreter.ts` | An address on the wrong side of the brief's "external"/"internal" does not carry the hypothesis |
+| Whitelist | `analysis/whitelist.ts`, `runtime/whitelist-store.ts`, controller `#labelOf` | A value under a rule an analyst wrote (addresses, ranges, exact values), or a routine approved as known benign, carries the label. It stays in every ranking and list; a search narrowed to it or a read of its raw events is refused when it would run, so the hunt investigates who stands out behind it. A seed is followed whatever its label |
+| Open leads | controller `#uninvestigatedOutliers`, `#openLeads` | Beside the busy days no ranking has covered: the entities that stand out on a claimed dimension and that no search was aimed at, strongest first. Advice to the planner; only an uncovered busy day blocks a conclusion |
+| Investigation ledger | `autonomy/hunt-ledger.ts`, `runtime/ledger-view.ts` | Every row of every ranking with its standing, what the hunt aimed at each entity, and its label, written once as `ledger.json` beside the run. Read with the investigations ordered since and the labels in force now; an entity past the cap on observations still reads as an outlier from its own ratio |
+| Investigation on order | `runtime/entity-investigator.ts`, `POST /api/hunts/:runId/investigate` | For one entity an analyst picks from the ledger: what its latest events carry, its events per hour, and its value counted in the other sources the hunt searched. Aggregates only, each built by the one builder and guarded |
+| Lessons | `analysis/hunt-lessons.ts`, `hunt_lessons` | When an analyst confirms a finding, how it was reached is kept: the field and the measurements, never the value. A hunt whose brief reads the same way is shown the two newest as hints |
+| Search budget | `cli/hunt-run.ts` (`huntSearchBudget`) | `SPLUNKTH_HUNT_MAX_SEARCHES`, 5 to 50, default 15: rankings, raw reads and planner turns follow from the one number |
 | Routine | `analysis/recurrence.ts`, `runtime/routine-checker.ts`, `runtime/known-benign-store.ts` | On an analyst's order, one entity is read per day back to a month; present every day at its usual rate with no outside address, it is proposed as known benign; approved, it is a label in hunts for 30 days, never a filter |
 
 A high ratio is a lead and never a verdict: the busiest entity is often a
@@ -227,7 +233,7 @@ in a sample is a lead, not support.
 | Finding carried by the evidence | The rules, on an entity the planner named | Shown with its measurements; an analyst signs off |
 | Finding proposed by the planner | The planner's judgement of recorded measurements | Status stays `inconclusive`; an analyst confirms or rejects |
 | Measured suspect | Code: an outlier on a dimension the brief claims, or a rarity lead | Listed whether the planner named it or not; never a verdict |
-| Known benign | An analyst, approving a routine a check measured | A label on the entity in later hunts; it filters nothing |
+| Whitelisted | An analyst: a whitelist rule the value belongs to, or a routine approved as known benign | A label on the entity; it stays ranked and listed, and the hunt does not investigate it by itself. An analyst may order its investigation |
 
 A conclusion may name up to five entities, because a hunt often surfaces more
 than one actor; each is its own finding. The planner writes no number into a
@@ -334,6 +340,9 @@ outcome is uncertain is never replayed automatically.
 | PostgreSQL `graph_*` | The cross-hunt index | Derived from the runs; rebuilt on demand |
 | PostgreSQL `console_*` | Accounts, sessions, roles | The record of who may do what |
 | PostgreSQL `known_benign` | Routines proposed by checks an analyst ordered | `proposed` until an analyst approves; approved, in force 30 days as a label |
+| PostgreSQL `whitelist_rules` | Named sets of values analysts trust, with the reason and a checkable condition | `proposed` until `soc.manage` approves; in force 90 days; members fixed |
+| PostgreSQL `hunt_lessons` | How a confirmed finding was reached: field and measurements, no value | Written only from a person's confirmation; shown to hunts whose brief reads the same |
+| `ledger.json` beside each run | Every entity the hunt measured or aimed a search at | Written once when the hunt ends; later investigations are events |
 | PostgreSQL `analyst_verdicts` | Each analyst answer to a finding | Shown on the same entity in later hunts as a label (`history`), never a filter |
 | PostgreSQL `telemetry_catalogue` | Each sourcetype's field profile | Reused for a day instead of profiling the estate again |
 | PostgreSQL `observable_sets`, `observables` | What an advisory or PoC says exploitation leaves, the values an analyst kept, the last hunt | One set per source; masked text, never run; a hunt starts only from an approved set |

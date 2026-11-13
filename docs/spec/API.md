@@ -102,6 +102,68 @@ Known benign (routine behaviour measured on an analyst's order; the check itself
 | `POST /api/known-benign/:id/approve` | `soc.manage` | Keep an entry; optional `note` |
 | `POST /api/known-benign/:id/revoke` | `soc.manage` | Hunts no longer set the entity aside while the entry is in force; optional `note` |
 
+Whitelist rules (`whitelist_rules`; a value that belongs to a rule in force is
+labelled in hunts like an approved known-benign entry: listed and ranked, not
+investigated by the hunt itself):
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/whitelist` | `hunt.read` | Every rule, newest first, with `expired` for an approved rule past its review date; `503` without a database |
+| `POST /api/whitelist` | `hunt.start` | Propose a rule: `{ name, reason, condition?: "none" \| "isolated", members: [address \| CIDR \| exact value] }` (1 to 50 members); `201`; `400` naming the bad field, a range wider than `/8` (IPv4) or `/32` (IPv6) included; `409` for a name already used |
+| `POST /api/whitelist/:id/approve` | `soc.manage` | Put a proposed rule in force for 90 days; optional `note`; `404` unknown, `409` when not proposed |
+| `POST /api/whitelist/:id/revoke` | `soc.manage` | Take a proposed or approved rule out of every hunt; optional `note`; `409` when already revoked |
+
+The investigation ledger of a hunt and the investigation an analyst orders
+(`autonomy/hunt-ledger.ts`, `runtime/ledger-view.ts`, `runtime/entity-investigator.ts`):
+
+| Method and path | Capability | Purpose |
+|---|---|---|
+| `GET /api/hunts/:runId/ledger?page=&pageSize=&group=` | `data.unmask` | Every entity the hunt measured or aimed a search at, strongest ratio first. `group` is one of `investigated`, `whitelisted`, `outlier`, `measured`; `pageSize` is at most 200. Returns `{ rows, total, page, pageSize, counts, next, omitted }`: `counts` per group, `next` the entity ids to investigate next. `404` unknown run; `409` for a run with no ledger (it ended before ledgers were kept, or has not finished); `400` for an unknown group |
+| `POST /api/hunts/:runId/investigate` | `hunt.start` | `{ entityId, operatorId? }`: for one entity of a finished hunt, three kinds of aggregate built by code and no raw read (what its 250 latest events carry, its events per hour, its value counted in up to three other sources the hunt searched). Returns the investigation and appends an `entity.investigated` event. `404` unknown run or an entity the hunt did not measure; `409` for an unfinished hunt, a run with no ledger, or an entity no ranking measured in a source; `503` without a Splunk evidence plane |
+
+```ts
+export interface LedgerRow {
+  readonly entityId: string
+  readonly field: string
+  readonly value: string
+  /** The strongest measurement a ranking gave it. */
+  readonly count: number
+  readonly ratioToMedian?: number
+  readonly shareOfTotal?: number
+  readonly population?: number
+  readonly searchId?: string
+  readonly source?: string
+  readonly window?: { readonly earliest: string; readonly latest: string }
+  readonly outlierOn: readonly string[]
+  /** What the hunt aimed at it. */
+  readonly steps: readonly { readonly searchId: string; readonly step: "narrowed" | "described" | "raw-read" | "followed" }[]
+  /** The label it carried in the hunt, and the one in force now. */
+  readonly label?: string
+  readonly labelNow?: string
+  /** The first that applies: investigated, whitelisted, outlier, measured. */
+  readonly group: "investigated" | "whitelisted" | "outlier" | "measured"
+  /** Investigations an analyst ordered after the hunt. */
+  readonly investigations: readonly EntityInvestigation[]
+}
+
+export interface EntityInvestigation {
+  readonly entityId: string
+  readonly field: string
+  readonly value: string
+  readonly source: string
+  readonly window: { readonly earliest: string; readonly latest: string }
+  /** Absent when that search did not complete. */
+  readonly fields?: readonly { readonly field: string; readonly events: number; readonly distinct: number; readonly top: readonly { readonly value: string; readonly count: number }[] }[]
+  readonly activity?: { readonly events: number; readonly activeHours: number; readonly firstHour: string; readonly lastHour: string; readonly peakHour: string; readonly peakEvents: number }
+  /** A source whose search did not complete has no `events`; zero is a completed search that matched nothing. */
+  readonly presence: readonly { readonly source: string; readonly events?: number }[]
+  readonly searches: readonly { readonly step: "describe" | "activity" | "presence"; readonly source?: string; readonly spl: string; readonly status: "ok" | "refused" | "failed"; readonly events?: number; readonly reason?: string }[]
+  /** Set on a row of the ledger: who ordered it, and when. */
+  readonly by?: string
+  readonly at?: string
+}
+```
+
 A change to an account's roles or to a role's capabilities applies on the
 account's next request: grants are read with the session, not stored in it.
 

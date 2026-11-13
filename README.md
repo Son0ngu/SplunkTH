@@ -74,7 +74,10 @@ ssh -N -L 127.0.0.1:3008:127.0.0.1:3008 user@splunk-host
 | Measurements | Volume, variety of several fields, first and last seen, longest value, all ranked against the population median |
 | Exclusion and description | Rank again without a dominant actor; describe every field of an entity's events |
 | Value pivot | Follow an address, host or file from one source into another whose fields are named differently |
-| Routine behaviour | The analyst orders a check of one entity for a daily routine (three days, a week, a month); a clean routine is proposed as known benign, a daily contact with the outside never is; once approved it is a label in hunts, never a filter |
+| Routine behaviour | The analyst orders a check of one entity for a daily routine (three days, a week, a month); a clean routine is proposed as known benign, a daily contact with the outside never is |
+| Whitelist | Rules analysts write over addresses, ranges and exact values, and approved routines: the entity stays ranked and listed with a label, and the hunt does not investigate it by itself |
+| Investigation ledger | Every entity a hunt measured, past the dozen its summary shows; an analyst orders the investigation of the next ones (fields, hours, presence in other sources: aggregates only) |
+| Lessons | How a finding an analyst confirmed was reached, shown as hints to later hunts of the same kind of brief |
 | Proposed findings | The planner names up to five entities, each with the searches that measured it; code reads the numbers and lists every measured outlier it did not name; an analyst confirms or rejects each |
 | Hunt summary | Searches, events, sources, period, plan coverage, measurements, entities and evidence, for every run |
 | Exploit intel | An advisory, writeup, patch or PoC read as text into the values exploitation leaves in logs; an analyst keeps or drops each, and a hunt starts from the kept values, with per-value seed coverage (`observed`, `searched, not observed`, `unknown`) |
