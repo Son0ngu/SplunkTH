@@ -1,38 +1,51 @@
-/* SplunkTH frontend tokens — dark-first, minimal Bento with an Aurora tint. */
+/* SplunkTH frontend tokens — a minimal bento of glass tiles over an aurora. Dark is the default.
+   Each theme block below sets every colour token; spacing, radius, type and motion are shared. */
 :root {
   color-scheme: dark;
 
-  --bg-canvas: #07100f;
-  --bg-base: #091312;
-  --surface-1: #0d1918;
-  --surface-2: #12211f;
-  --surface-hover: #172a27;
-  --surface-inset: #08110f;
+  /* Solid surfaces: the page, what sits on a tile, and the tile itself where glass is unsupported. */
+  --bg-canvas: #05070d;
+  --bg-base: #080b14;
+  --surface-1: #0d111c;
+  --surface-2: #161c2b;
+  --surface-hover: #1e2538;
+  --surface-inset: #070a12;
 
-  --border: rgba(208, 255, 240, 0.09);
-  --border-strong: rgba(208, 255, 240, 0.16);
-  --divider: rgba(208, 255, 240, 0.065);
+  --border: rgba(208, 222, 255, 0.08);
+  --border-strong: rgba(208, 222, 255, 0.16);
+  --divider: rgba(208, 222, 255, 0.06);
   /* The edge of a text field or button: the one border that says "this is a control". */
-  --border-control: var(--border-strong);
+  --border-control: rgba(208, 222, 255, 0.2);
 
-  --text-primary: #f0f7f5;
-  --text-secondary: #a7bbb5;
-  --text-muted: #8ba39c;
+  --text-primary: #eef2f9;
+  --text-secondary: #aeb7c8;
+  --text-muted: #949eb3;
   --text-inverse: #0b0d10;
 
   --accent: #48dfad;
-  --accent-strong: #79f2ca;
-  --accent-soft: rgba(72, 223, 173, 0.13);
-  --accent-contrast: #0b0d10;
-  --accent-hover: var(--accent-strong);
-  --accent-blue: #74a8ff;
-  --accent-blue-soft: rgba(116, 168, 255, 0.12);
-  --aurora-glow: rgba(63, 221, 170, 0.22);
-  --aurora-blue-glow: rgba(77, 137, 255, 0.18);
-  --aurora-violet-glow: rgba(150, 110, 255, 0.12);
-  --glass: rgba(15, 28, 26, 0.72);
-  --tile-highlight: rgba(230, 255, 248, 0.07);
-  --scrim: rgba(2, 8, 7, 0.62);
+  --accent-strong: #7cf0cc;
+  --accent-soft: rgba(72, 223, 173, 0.12);
+  --accent-blue: #7aa7ff;
+  --accent-blue-soft: rgba(122, 167, 255, 0.12);
+  /* The gradient of the primary action, the active section, the brand mark and chart bars.
+     --accent-contrast is the text on it and reads at 4.5:1 or more on every stop. */
+  --accent-from: #7cf0cc;
+  --accent-via: #4fcfe0;
+  --accent-to: #8aa2ff;
+  --accent-contrast: #04120d;
+  --focus-ring: #48dfad;
+
+  /* Aurora: four glows behind the page. The alpha is the whole strength; text on the bare
+     canvas still reads at 4.5:1 over the brightest of them. */
+  --aurora-1: rgba(64, 224, 176, 0.22);
+  --aurora-2: rgba(72, 132, 255, 0.32);
+  --aurora-3: rgba(150, 104, 255, 0.28);
+  --aurora-4: rgba(255, 92, 170, 0.14);
+  /* Glass: a tile, and the stronger sheet of the rail and the top bar. */
+  --glass: rgba(15, 20, 33, 0.58);
+  --glass-strong: rgba(9, 12, 21, 0.8);
+  --tile-highlight: rgba(220, 232, 255, 0.07);
+  --scrim: rgba(2, 4, 9, 0.66);
 
   --status-supported: #4ade80;
   --status-refuted: #f87171;
@@ -45,6 +58,24 @@
   --status-env-soft: rgba(148, 163, 184, 0.12);
   --status-info-soft: rgba(96, 165, 250, 0.12);
 
+  /* A tile carries a top highlight, not a drop shadow; only what floats casts one. */
+  --shadow-1: inset 0 1px 0 var(--tile-highlight);
+  --shadow-2: 0 16px 40px rgba(0, 0, 0, 0.45);
+  --shadow-accent: 0 6px 20px rgba(72, 223, 173, 0.16);
+
+  /* Hunt graph: one hue per node kind, read by the canvas renderer. */
+  --graph-run: #79f2ca;
+  --graph-hypothesis: #b9a3ff;
+  --graph-query: #74a8ff;
+  --graph-telemetry: #5fd4e6;
+  --graph-entity: #a9bcc0;
+  --graph-outlier: #fbbf24;
+  --graph-drilled: #ff8f5c;
+  --graph-analysis: #c4b5fd;
+  --graph-edge: rgba(200, 216, 255, 0.34);
+  --graph-edge-strong: rgba(232, 240, 255, 0.9);
+
+  /* ── shared by every theme ─────────────────────────────────────────── */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -59,11 +90,9 @@
   --radius-lg: 8px;
   --radius-pill: 5px; /* controls and chips: squared, not capsules */
 
-  --shadow-1: 0 1px 0 var(--tile-highlight) inset, 0 12px 32px rgba(0, 0, 0, 0.22);
-  --shadow-2: 0 18px 46px rgba(0, 0, 0, 0.28);
-
   --font-ui: "Inter", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  --text-2xs: 11px;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-md: 15px;
@@ -79,55 +108,60 @@
   --dur-base: 180ms;
   --dur-slow: 240ms;
 
-  --rail-width: 248px;
+  /* Bento: twelve columns, one gap, one tile padding. */
+  --rail-width: 240px;
   --content-max: 1440px;
-  --bento-gap: 18px;
-  --page-pad: 28px;
+  --bento-gap: 16px;
+  --tile-pad: 24px;
+  --page-pad: 32px;
+  --glass-blur: 16px;
 
-  /* Hunt graph: one hue per node kind, read by the canvas renderer. */
-  --graph-run: #79f2ca;
-  --graph-hypothesis: #b9a3ff;
-  --graph-query: #74a8ff;
-  --graph-telemetry: #5fd4e6;
-  --graph-entity: #a9bcc0;
-  --graph-outlier: #fbbf24;
-  --graph-drilled: #ff8f5c;
-  --graph-analysis: #c4b5fd;
-  --graph-edge: rgba(190, 230, 220, 0.34);
-  --graph-edge-strong: rgba(230, 255, 248, 0.9);
+  /* How a glow fades: an eased ramp of its own colour, the stops of one radial gradient. A ramp,
+     not a blur filter: the browser dithers a plain gradient, and a blurred one shows bands on a
+     dark page. */
+  --glow-1: var(--aurora-1), color-mix(in srgb, var(--aurora-1) 85%, transparent) 20%, color-mix(in srgb, var(--aurora-1) 53%, transparent) 40%, color-mix(in srgb, var(--aurora-1) 24%, transparent) 60%, color-mix(in srgb, var(--aurora-1) 8%, transparent) 80%, transparent;
+  --glow-2: var(--aurora-2), color-mix(in srgb, var(--aurora-2) 85%, transparent) 20%, color-mix(in srgb, var(--aurora-2) 53%, transparent) 40%, color-mix(in srgb, var(--aurora-2) 24%, transparent) 60%, color-mix(in srgb, var(--aurora-2) 8%, transparent) 80%, transparent;
+  --glow-3: var(--aurora-3), color-mix(in srgb, var(--aurora-3) 85%, transparent) 20%, color-mix(in srgb, var(--aurora-3) 53%, transparent) 40%, color-mix(in srgb, var(--aurora-3) 24%, transparent) 60%, color-mix(in srgb, var(--aurora-3) 8%, transparent) 80%, transparent;
+  --glow-4: var(--aurora-4), color-mix(in srgb, var(--aurora-4) 85%, transparent) 20%, color-mix(in srgb, var(--aurora-4) 53%, transparent) 40%, color-mix(in srgb, var(--aurora-4) 24%, transparent) 60%, color-mix(in srgb, var(--aurora-4) 8%, transparent) 80%, transparent;
 }
 
+/* Light: a pale aurora under white glass. */
 :root[data-theme="light"] {
   color-scheme: light;
-  /* Checked with WCAG contrast: body text >= 4.5:1 on every surface below,
-     control edges, status marks, chart bars and graph nodes >= 3:1. */
-  --bg-canvas: #e4ece9;
-  --bg-base: #ffffff;
+  /* Checked with WCAG contrast: text >= 4.5:1 on every surface below and on the canvas under
+     each glow; control edges, status marks, chart bars, the focus ring and graph nodes >= 3:1. */
+  --bg-canvas: #eef2f8;
+  --bg-base: #f7f9fc;
   --surface-1: #ffffff;
-  --surface-2: #eaf2ef;
-  --surface-hover: #dfeae6;
-  --surface-inset: #f4f8f7;
-  --border: rgba(18, 52, 44, 0.16);
-  --border-strong: rgba(18, 52, 44, 0.3);
-  --border-control: #74877f;
-  --divider: rgba(18, 52, 44, 0.1);
-  --text-primary: #10201c;
-  --text-secondary: #3f5650;
-  --text-muted: #4c605a;
+  --surface-2: #edf1f6;
+  --surface-hover: #e2e8f0;
+  --surface-inset: #f4f6fa;
+  --border: rgba(15, 30, 60, 0.12);
+  --border-strong: rgba(15, 30, 60, 0.26);
+  --divider: rgba(15, 30, 60, 0.09);
+  --border-control: #74839a;
+  --text-primary: #0f1728;
+  --text-secondary: #3d4a5e;
+  --text-muted: #4f5c70;
   --text-inverse: #ffffff;
   --accent: #0e9a6b;
   --accent-strong: #056246;
-  --accent-soft: rgba(14, 154, 107, 0.12);
-  --accent-contrast: #03170f;
-  --accent-hover: #2bb486;
+  --accent-soft: rgba(14, 154, 107, 0.11);
   --accent-blue: #1d5fd1;
   --accent-blue-soft: rgba(29, 95, 209, 0.1);
-  --aurora-glow: rgba(14, 154, 107, 0.14);
-  --aurora-blue-glow: rgba(29, 95, 209, 0.09);
-  --aurora-violet-glow: rgba(124, 92, 214, 0.06);
-  --glass: rgba(255, 255, 255, 0.94);
+  --accent-from: #0a7d58;
+  --accent-via: #0b6f8c;
+  --accent-to: #2459cf;
+  --accent-contrast: #ffffff;
+  --focus-ring: #0a7d58;
+  --aurora-1: rgba(52, 211, 153, 0.3);
+  --aurora-2: rgba(96, 165, 250, 0.3);
+  --aurora-3: rgba(167, 139, 250, 0.26);
+  --aurora-4: rgba(251, 146, 190, 0.2);
+  --glass: rgba(255, 255, 255, 0.68);
+  --glass-strong: rgba(255, 255, 255, 0.84);
   --tile-highlight: rgba(255, 255, 255, 0.9);
-  --scrim: rgba(16, 32, 28, 0.42);
+  --scrim: rgba(15, 23, 40, 0.42);
   --status-supported: #116932;
   --status-refuted: #b01919;
   --status-open: #96480a;
@@ -138,8 +172,9 @@
   --status-open-soft: rgba(150, 72, 10, 0.11);
   --status-env-soft: rgba(67, 81, 95, 0.1);
   --status-info-soft: rgba(26, 72, 196, 0.09);
-  --shadow-1: 0 1px 2px rgba(16, 40, 34, 0.06), 0 10px 28px rgba(16, 40, 34, 0.07);
-  --shadow-2: 0 2px 4px rgba(16, 40, 34, 0.07), 0 18px 40px rgba(16, 40, 34, 0.12);
+  --shadow-1: inset 0 1px 0 var(--tile-highlight), 0 1px 2px rgba(15, 30, 60, 0.05);
+  --shadow-2: 0 2px 4px rgba(15, 30, 60, 0.06), 0 14px 36px rgba(15, 30, 60, 0.14);
+  --shadow-accent: 0 6px 18px rgba(14, 154, 107, 0.2);
   --graph-run: #0a8f66;
   --graph-hypothesis: #6d4fd6;
   --graph-query: #2f6fde;
@@ -148,43 +183,59 @@
   --graph-outlier: #b56f04;
   --graph-drilled: #d04a17;
   --graph-analysis: #7c5cd6;
-  --graph-edge: rgba(18, 52, 44, 0.34);
-  --graph-edge-strong: rgba(16, 32, 28, 0.85);
+  --graph-edge: rgba(15, 30, 60, 0.34);
+  --graph-edge-strong: rgba(15, 23, 40, 0.85);
 }
 
-/* Graphite: neutral charcoal with a blue → pink → orange gradient accent. */
+/* Graphite: neutral charcoal, a subdued aurora, a blue → violet → pink accent. */
 :root[data-theme="graphite"] {
   color-scheme: dark;
-  --bg-canvas: #262626;
-  --bg-base: #1c1c1c;
-  --surface-1: #1c1c1c;
-  --surface-2: #2a2a2a;
-  --surface-hover: #313131;
-  --surface-inset: #171717;
+  --bg-canvas: #121212;
+  --bg-base: #161616;
+  --surface-1: #1b1b1b;
+  --surface-2: #262626;
+  --surface-hover: #303030;
+  --surface-inset: #141414;
   --border: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.15);
-  --border-control: rgba(255, 255, 255, 0.18);
   --divider: rgba(255, 255, 255, 0.06);
+  --border-control: rgba(255, 255, 255, 0.2);
   --text-primary: #fafafa;
-  --text-secondary: #b4b4b4;
-  --text-muted: #969696;
+  --text-secondary: #b8b8b8;
+  --text-muted: #9c9c9c;
   --text-inverse: #0a0a0a;
-  /* white on --accent and --accent-hover >= 4.5:1 */
   --accent: #2b5cf6;
   --accent-strong: #93acff;
-  --accent-soft: rgba(43, 92, 246, 0.16);
-  --accent-contrast: #ffffff;
-  --accent-hover: #1f4fe0;
+  --accent-soft: rgba(43, 92, 246, 0.18);
   --accent-blue: #f45ba6;
   --accent-blue-soft: rgba(244, 91, 166, 0.13);
-  --aurora-glow: rgba(59, 92, 246, 0.2);
-  --aurora-blue-glow: rgba(244, 91, 166, 0.14);
-  --aurora-violet-glow: rgba(255, 106, 43, 0.1);
-  --glass: rgba(28, 28, 28, 0.78);
+  /* white on every stop >= 4.5:1 */
+  --accent-from: #2b5cf6;
+  --accent-via: #8450e6;
+  --accent-to: #c5337f;
+  --accent-contrast: #ffffff;
+  --focus-ring: #93acff;
+  --aurora-1: rgba(59, 92, 246, 0.14);
+  --aurora-2: rgba(244, 91, 166, 0.08);
+  --aurora-3: rgba(255, 106, 43, 0.06);
+  --aurora-4: rgba(147, 172, 255, 0.06);
+  --glass: rgba(30, 30, 30, 0.66);
+  --glass-strong: rgba(20, 20, 20, 0.82);
   --tile-highlight: rgba(255, 255, 255, 0.05);
   --scrim: rgba(0, 0, 0, 0.6);
-  --shadow-1: 0 1px 0 var(--tile-highlight) inset, 0 12px 32px rgba(0, 0, 0, 0.3);
-  --shadow-2: 0 18px 46px rgba(0, 0, 0, 0.4);
+  --status-supported: #4ade80;
+  --status-refuted: #f87171;
+  --status-open: #fbbf24;
+  --status-env: #94a3b8;
+  --status-info: #60a5fa;
+  --status-supported-soft: rgba(74, 222, 128, 0.12);
+  --status-refuted-soft: rgba(248, 113, 113, 0.12);
+  --status-open-soft: rgba(251, 191, 36, 0.12);
+  --status-env-soft: rgba(148, 163, 184, 0.12);
+  --status-info-soft: rgba(96, 165, 250, 0.12);
+  --shadow-1: inset 0 1px 0 var(--tile-highlight);
+  --shadow-2: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --shadow-accent: 0 6px 20px rgba(43, 92, 246, 0.22);
   --graph-run: #93acff;
   --graph-hypothesis: #c4a1ff;
   --graph-query: #5b8cff;
