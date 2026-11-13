@@ -316,6 +316,28 @@ describe("a claim that one stage is linked to another", () => {
     assert.match(entry?.finding ?? "", /measured on linkage: linkage: the value is also present in proc:start \(1 event\(s\)\)/)
   })
 
+  it("is not carried by a count of the value in the later stage's source and a read of the first stage's events", async () => {
+    // The value is counted in the process source, and the events read are the HTTP requests that first showed it.
+    const counted: HuntAction = { type: "RUN_AGGREGATE_SEARCH", hypothesisId: CH, objective: "is it in process starts", concepts: [PROC], candidateEntityIds: [TOOL], desiredTimeRangeSeconds: WEEK, groupBy: ["host"], reason: "follow the file into process starts" }
+    const readFirstStage: HuntAction = { type: "RUN_EVIDENCE_SEARCH", hypothesisId: CH, objective: "what was requested", candidateEntityIds: [TOOL], desiredTimeRangeSeconds: WEEK, maxSamplesRequested: 10, reason: "read the requests" }
+    const countedThere: ScriptedReply = { match: /sourcetype=proc:start "\/uploads\/tool\.exe".*\| stats count by host/, rows: [{ host: "web-01", count: 1 }] }
+    const requests: ScriptedReply = { match: /uri_path="\/uploads\/tool\.exe".*\| head/, events: [{ src_ip: "203.0.113.7", dest_ip: "10.0.0.40", uri_path: "/uploads/tool.exe", method: "POST", user_agent: "x", site: "s" }] }
+    const { planner, controller, outcome } = chain([verify, byPath, counted, readFirstStage, supported, follow, supported], [BY_PATH, countedThere, started, requests])
+    const result = await outcome
+    // After the count and the read of the requests, the link is measured and the hypothesis is not carried.
+    const afterFirstRead = controller.evidenceLedger.all()[0]
+    assert.equal(afterFirstRead?.stance, "neutral")
+    assert.match(
+      planner.states[4]?.evidence.lastVerdictReason ?? "",
+      /\/uploads\/tool\.exe is measured on linkage: its value was counted in proc:start, and its events there were not read\. Read them in that source \(RUN_EVIDENCE_SEARCH with "concepts": \["proc:start"\]\)/,
+    )
+    // Once the process events themselves are read, it is.
+    assert.equal(controller.evidenceLedger.all()[1]?.stance, "supporting")
+    assert.equal(result.finalStatus, "supported")
+    const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
+    assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
+  })
+
   it("is not carried when the value was followed and is not there", async () => {
     const { planner, controller, outcome } = chain([verify, byPath, follow, supported, inconclusive], [BY_PATH])
     const result = await outcome

@@ -556,6 +556,8 @@ export class EvidenceAnalyzer {
       .filter(([role]) => role.startsWith("source"))
       .map(([, field]) => field)
     const misplaced: string[] = []
+    // Entities whose value was counted in a later stage's source, with those sources: counted there, not read there.
+    const unread: { value: string; linkedTo: string[] }[] = []
     for (const entity of entities) {
       const own = input.observations.filter(
         (observation) => observation.field === entity.field && observation.value === entity.value,
@@ -565,6 +567,14 @@ export class EvidenceAnalyzer {
       const placed = sourceFields.includes(entity.field) ? addressScope(entity.value) : undefined
       if (scope !== undefined && placed !== undefined && placed !== scope) {
         misplaced.push(entity.value)
+        continue
+      }
+      // A link says a later stage happened. A count of the value in that stage's source shows the value is
+      // there; what it did there is in its events. The hypothesis is carried by a read of THOSE events, so
+      // a read in the source that first showed the entity does not carry a claim about the next one.
+      const links = own.filter((observation) => observation.dimension === "linkage")
+      if (claimed.includes("linkage") && !links.some((link) => link.linkedTo === input.intent.concept)) {
+        unread.push({ value: entity.value, linkedTo: [...new Set(links.map((link) => link.linkedTo ?? ""))].filter((concept) => concept !== "").sort() })
         continue
       }
       const clauses = claimed.map((dimension) => {
@@ -605,6 +615,16 @@ export class EvidenceAnalyzer {
         )
       }
       return { indicators, identities, missing: "" }
+    }
+    if (unread.length > 0) {
+      const first = unread[0]!
+      return {
+        indicators,
+        identities,
+        missing:
+          ` ${unread.map((entry) => entry.value).join(", ")} is measured on ${claimed.join(" and ")}: its value was counted in ${first.linkedTo.join(", ")}, and its events there were not read. ` +
+          `Read them in that source (RUN_EVIDENCE_SEARCH with "concepts": ${JSON.stringify(first.linkedTo.slice(0, 1))}): the later stage is carried by what its events show, not by a count.`,
+      }
     }
     if (misplaced.length > 0) {
       return {
