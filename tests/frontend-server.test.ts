@@ -193,6 +193,7 @@ describe("frontend server — static shell and token boundary", () => {
       assert.match(page.text, new RegExp(`content="${TOKEN}"`))
       assert.match(page.text, /id="login-screen"/)
       assert.match(page.text, /id="account-menu"/)
+      assert.match(page.text, /id="app-favicon"[^>]+href="\/icons\/favicon-dark\.svg"/)
       assert.match(page.text, />Agent Hunts</)
       assert.match(page.text, />Decision Queue</)
       assert.match(page.text, />Data Plane</)
@@ -201,6 +202,17 @@ describe("frontend server — static shell and token boundary", () => {
       const css = await call(server.url, "/styles/tokens.css", { token: null })
       assert.equal(css.status, 200)
       assert.match(css.text, /--bg-canvas/)
+    })
+  })
+
+  test("serves a favicon for every console theme", async () => {
+    await withServer(async (server) => {
+      for (const theme of ["dark", "light", "graphite"]) {
+        const favicon = await call(server.url, `/icons/favicon-${theme}.svg`, { token: null })
+        assert.equal(favicon.status, 200)
+        assert.match(favicon.text, /<svg/)
+        assert.match(favicon.text, /aria-label="SplunkTH"/)
+      }
     })
   })
 
@@ -1217,6 +1229,12 @@ describe("frontend client contract", () => {
   test("uses the API aggregate readiness flag for the global runtime badge", () => {
     const source = readFileSync(resolve("frontend/js/app.js"), "utf8")
     assert.match(source, /const ready = data\.ready === true/)
+  })
+
+  test("keeps the browser favicon in sync with all three themes", () => {
+    const source = readFileSync(resolve("frontend/js/app.js"), "utf8")
+    assert.match(source, /const THEMES = \["dark", "light", "graphite"\]/)
+    assert.match(source, /favicon\.href = `\/icons\/favicon-\$\{theme\}\.svg`/)
   })
 
   test("starts workspace panel captions with an uppercase letter", () => {

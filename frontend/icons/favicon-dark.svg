@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="SplunkTH">
+  <defs>
+    <linearGradient id="dark" x1="8" y1="5" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#79f2ca"/>
+      <stop offset="0.52" stop-color="#48dfad"/>
+      <stop offset="1" stop-color="#74a8ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#dark)"/>
+  <path d="M18 18.5 47 13v8.5L18 27zM18 28.5 43 24v8.5L18 37zM18 38.5 39 35v8.5L18 47z" fill="#07100f"/>
+</svg>

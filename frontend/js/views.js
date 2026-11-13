@@ -1341,6 +1341,7 @@ export async function decisions(_segments, params = new URLSearchParams()) {
   }
   if (selectedRunId !== null) approvals = approvals.filter((approval) => approval.runId === selectedRunId)
   const waitingForContext = runs.filter((run) => run.state === "awaiting-soc-context" && (selectedRunId === null || run.runId === selectedRunId))
+  const briefLists = approvalPayload.briefLists ?? { concepts: [], dimensions: [], scopes: [] }
 
   return [
     pageIntro(
@@ -1365,6 +1366,7 @@ export async function decisions(_segments, params = new URLSearchParams()) {
 
   function approvalCard(approval, run) {
     const isEvidence = approval.kind === "evidence-search"
+    const reading = approval.kind === "hunt-plan" ? briefEditor(run?.briefReading, briefLists) : null
     const primaryLabel = approval.kind === "hunt-plan"
       ? "Approve plan"
       : approval.kind === "scope-expansion"
@@ -1372,7 +1374,7 @@ export async function decisions(_segments, params = new URLSearchParams()) {
         : "Allow exact query once"
     const form = h(
       "form",
-      { class: "decision-form", onSubmit: (event) => void decide(event, approval, run) },
+      { class: "decision-form", onSubmit: (event) => void decide(event, approval, run, reading) },
       h("div", { class: "form-row" },
         h("div", { class: "field" }, h("label", {}, "Operator ID"), actorInput({ name: "operatorId", required: true, placeholder: "SOC analyst name" })),
         h("div", { class: "field" }, h("label", {}, "Decision comment"), h("input", { name: "comment", type: "text", required: true, placeholder: "Why this scope/query is acceptable or denied" })),
@@ -1405,6 +1407,7 @@ export async function decisions(_segments, params = new URLSearchParams()) {
         ),
         approval.guardedSpl === undefined ? null : codeBlock(approval.guardedSpl, "Exact guarded SPL submitted for approval"),
         h("p", { class: "small mono digest" }, `digest ${approval.requestDigest}`),
+        reading?.node ?? null,
         form,
       ),
     })
@@ -1429,12 +1432,14 @@ export async function decisions(_segments, params = new URLSearchParams()) {
     return tile({ span: "12", label: "SOC context requested", value: pill(run.state), meta: run.threat?.title ?? run.runId, body: h("div", { class: "stack" }, h("p", {}, run.status), form) })
   }
 
-  async function decide(event, approval, run) {
+  async function decide(event, approval, run, reading) {
     event.preventDefault()
     const button = event.submitter
     const values = formData(event.currentTarget)
     const decision = button?.value ?? ""
     if (decision === "") return
+    // Sent only when the analyst read the brief differently; the server checks it against the lists.
+    const briefReading = decision === "allow-once" ? reading?.changed() : undefined
     for (const control of event.currentTarget.querySelectorAll("button")) control.disabled = true
     try {
       await post(`/api/approvals/${encodeURIComponent(approval.approvalId)}/decision`, {
@@ -1443,6 +1448,7 @@ export async function decisions(_segments, params = new URLSearchParams()) {
         operatorId: text(values.operatorId),
         comment: text(values.comment),
         idempotencyKey: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${approval.approvalId}`,
+        ...(briefReading === undefined ? {} : { briefReading }),
       })
       toast(decision === "request-revision" ? "Revision requested. Add SOC context to produce a new plan." : "Decision recorded. The durable worker will resume from its checkpoint.")
       window.location.hash = decision === "request-revision"
@@ -2296,6 +2302,303 @@ export async function access() {
     ...custom.map((role) => tile({ span: "12", label: `Role · ${role.label}`, body: roleForm(role) })),
     roleForm(undefined),
   ]
+}
+
+// ── brief reading ───────────────────────────────────────────────────────────
+
+const ORIGIN_LABEL = { table: "keyword table", vocabulary: "approved phrase", model: "reading model", analyst: "analyst" }
+
+/**
+ * What the brief was read as, on its plan: concepts, dimensions and side, each
+ * pressed when read, with who read it and the words it came from. The analyst
+ * may press differently; `changed()` gives the new reading, or undefined.
+ */
+function briefEditor(reading, lists) {
+  const chosen = {
+    concepts: new Set((reading?.concepts ?? []).map((item) => item.value)),
+    dimensions: new Set((reading?.dimensions ?? []).map((item) => item.value)),
+    scope: reading?.scope?.value ?? null,
+  }
+  const snapshot = () => ({ concepts: [...chosen.concepts].sort(), dimensions: [...chosen.dimensions].sort(), scope: chosen.scope })
+  const initial = JSON.stringify(snapshot())
+  const titleOf = (item) => (item === undefined ? "not read from the brief" : `${ORIGIN_LABEL[item.origin] ?? item.origin}${item.quote ? `: “${item.quote}”` : ""}`)
+  const toggles = (key, values) =>
+    h("div", { class: "inline-actions" },
+      ...values.map((value) => {
+        const button = h("button", {
+          type: "button",
+          class: "chip",
+          "aria-pressed": String(chosen[key].has(value)),
+          title: titleOf((reading?.[key] ?? []).find((item) => item.value === value)),
+          onClick: () => {
+            if (chosen[key].has(value)) chosen[key].delete(value)
+            else chosen[key].add(value)
+            button.setAttribute("aria-pressed", String(chosen[key].has(value)))
+          },
+        }, value)
+        return button
+      }),
+    )
+  const scopeButtons = []
+  const scopeRow = h("div", { class: "inline-actions" },
+    ...[...lists.scopes, null].map((value) => {
+      const button = h("button", {
+        type: "button",
+        class: "chip",
+        "aria-pressed": String(chosen.scope === value),
+        title: value === null ? "the brief does not place the acting source" : titleOf(reading?.scope?.value === value ? reading.scope : undefined),
+        onClick: () => {
+          chosen.scope = value
+          for (const [option, node] of scopeButtons) node.setAttribute("aria-pressed", String(chosen.scope === option))
+        },
+      }, value ?? "not stated")
+      scopeButtons.push([value, button])
+      return button
+    }),
+  )
+  const items = [...(reading?.concepts ?? []), ...(reading?.dimensions ?? []), ...(reading?.scope === undefined ? [] : [reading.scope])]
+  const node = h("div", { class: "stack brief-reading" },
+    h("span", { class: "tile-label" }, "Brief read as"),
+    h("p", { class: "small muted" }, reading === undefined
+      ? "This plan carries no reading of its brief; the hunt reads it with the keyword table."
+      : "What the hunt searches and what a supported verdict must measure. Press differently before approving to change it."),
+    h("div", { class: "field" }, h("label", {}, "Telemetry"), toggles("concepts", lists.concepts)),
+    h("div", { class: "field" }, h("label", {}, "Stands out by"), toggles("dimensions", lists.dimensions)),
+    h("div", { class: "field" }, h("label", {}, "Acting source"), scopeRow),
+    items.length === 0 ? null : h("ul", { class: "list-clean small" },
+      ...items.map((item) => h("li", {}, h("strong", {}, item.value), ` · ${ORIGIN_LABEL[item.origin] ?? item.origin}`, item.quote ? h("span", { class: "muted" }, ` — “${item.quote}”`) : null)),
+    ),
+    ...(reading?.unsupported ?? []).map((need) => h("p", { class: "warning small" }, `Not searchable yet: ${need.need} (“${need.quote}”).`)),
+    ...(reading?.uncertainty ?? []).map((note) => h("p", { class: "small muted" }, note)),
+  )
+  return { node, changed: () => (JSON.stringify(snapshot()) === initial ? undefined : snapshot()) }
+}
+
+// ── vocabulary ──────────────────────────────────────────────────────────────
+
+/**
+ * Phrases briefs are read with: proposed by the reading model, applied to
+ * later briefs only once approved; a rejected phrase is never proposed again.
+ * Below them, what briefs needed that no telemetry concept covers.
+ */
+export async function vocabulary() {
+  let entries = []
+  let needs = []
+  let readingModel = false
+  let unavailable
+  try {
+    const [payload, needPayload] = await Promise.all([get("/api/vocabulary"), get("/api/vocabulary/needs")])
+    entries = Array.isArray(payload.data) ? payload.data : []
+    readingModel = payload.readingModel === true
+    needs = Array.isArray(needPayload.data) ? needPayload.data : []
+  } catch (error) {
+    if (error.status !== 503) throw error
+    unavailable = error.message
+  }
+  const canDecide = can("soc.manage")
+  const decide = async (entry, decision, button) => {
+    button.disabled = true
+    try {
+      await post(`/api/vocabulary/${encodeURIComponent(entry.id)}/${decision}`, {})
+      toast(decision === "approve" ? `Approved: briefs saying “${entry.phrase}” are read as ${entry.value}.` : `Rejected: “${entry.phrase}” is not applied and will not be proposed again.`)
+      window.dispatchEvent(new HashChangeEvent("hashchange"))
+    } catch (error) {
+      button.disabled = false
+      toast(error.message, "error")
+    }
+  }
+  const count = (state) => entries.filter((entry) => entry.state === state).length
+  return [
+    pageIntro("Evidence", "Brief vocabulary"),
+    metricCard("Approved", String(count("approved")), "read in every later brief", "A", "mint"),
+    metricCard("Awaiting review", String(count("proposed")), "proposed, not applied until approved", "R", "amber"),
+    metricCard("Rejected", String(count("rejected")), "never applied, never proposed again", "X", "slate"),
+    metricCard("Reading model", readingModel ? "on" : "off", readingModel ? "reads what the table and the phrases leave unread" : "briefs are read by the table and the phrases only", "M", "blue"),
+    tile({
+      span: "12",
+      label: `Phrases · ${entries.length}`,
+      body: unavailable !== undefined
+        ? h("p", { class: "small muted" }, unavailable)
+        : table(
+            ["Phrase", "Means", "State", "Used", "Seen in", "Proposed by", ""],
+            entries.map((entry) => [
+              h("span", { class: "code" }, entry.phrase),
+              `${entry.kind}: ${entry.value}`,
+              pill(entry.state, entry.state === "approved" ? "supported" : entry.state === "rejected" ? "refuted" : "info"),
+              countText(entry.hits),
+              h("span", { class: "cell-wrap small" },
+                `“${entry.exampleQuote}”`,
+                entry.exampleRun === undefined ? null : h("a", { href: `#/hunts?run=${encodeURIComponent(entry.exampleRun)}` }, " · hunt"),
+              ),
+              entry.proposedBy.startsWith("model:") ? "reading model" : entry.proposedBy,
+              !canDecide
+                ? null
+                : h("div", { class: "inline-actions" },
+                    entry.state !== "approved" ? h("button", { type: "button", onClick: (event) => void decide(entry, "approve", event.currentTarget) }, "Approve") : null,
+                    entry.state !== "rejected" ? h("button", { type: "button", class: "btn-danger", onClick: (event) => void decide(entry, "reject", event.currentTarget) }, "Reject") : null,
+                  ),
+            ]),
+            { empty: "No phrase yet. When the reading model reads a brief the keyword table could not, the words it relied on are proposed here." },
+          ),
+    }),
+    tile({
+      span: "12",
+      label: `Needed, not searchable · ${needs.length}`,
+      body: unavailable !== undefined
+        ? null
+        : table(
+            ["Need", "Briefs", "Last asked as", ""],
+            needs.map((need) => [
+              h("strong", {}, need.need),
+              countText(need.count),
+              h("span", { class: "cell-wrap small" }, `“${need.lastQuote}”`),
+              h("a", { href: `#/hunts?run=${encodeURIComponent(need.lastRun)}` }, "hunt"),
+            ]),
+            { empty: "No brief has asked for telemetry the concept list does not cover." },
+          ),
+    }),
+  ]
+}
+
+// ── exploit intel ───────────────────────────────────────────────────────────
+
+const SOURCE_KIND_LABEL = { advisory: "Advisory", writeup: "Writeup", report: "Report", patch: "Patch", poc: "Proof of concept" }
+
+/**
+ * What an advisory, writeup, report, patch or PoC says exploitation leaves in
+ * logs. The source is read as text by the reading model (masked first, never
+ * run); an analyst keeps or drops each value, approves the set, starts a hunt
+ * from it, and records whether a lab replay of the PoC was caught.
+ */
+export async function observables() {
+  let sets = []
+  let readingModel = false
+  let unavailable
+  try {
+    const payload = await get("/api/observables")
+    sets = Array.isArray(payload.data) ? payload.data : []
+    readingModel = payload.readingModel === true
+  } catch (error) {
+    if (error.status !== 503) throw error
+    unavailable = error.message
+  }
+  const canManage = can("intel.manage")
+  const canHunt = can("hunt.start")
+  const reload = () => window.dispatchEvent(new HashChangeEvent("hashchange"))
+
+  const form = h("form", { class: "stack", onSubmit: (event) => void read(event) },
+    h("div", { class: "form-row" },
+      h("div", { class: "field" }, h("label", {}, "Title"), h("input", { name: "title", type: "text", required: true, maxlength: "160", placeholder: "e.g. Joomla object injection" })),
+      h("div", { class: "field" }, h("label", {}, "Source"), h("select", { name: "sourceKind" }, ...Object.entries(SOURCE_KIND_LABEL).map(([value, label]) => h("option", { value }, label)))),
+    ),
+    h("div", { class: "field" }, h("label", {}, "Text"), h("textarea", { name: "text", rows: "10", required: true, placeholder: "Paste the advisory, writeup, report, patch or PoC. It is masked before it is read, and never run." })),
+    h("div", { class: "form-actions" }, h("button", { class: "btn-primary", type: "submit", disabled: !canManage || !readingModel }, "Read observables")),
+    readingModel ? null : h("p", { class: "small muted" }, "No reading model is configured (STRONG_MODEL_*): sets already read can still be reviewed and hunted."),
+  )
+
+  async function read(event) {
+    event.preventDefault()
+    const values = formData(event.currentTarget)
+    const button = event.currentTarget.querySelector("button[type=submit]")
+    button.disabled = true
+    button.textContent = "Reading… (up to two minutes)"
+    try {
+      const payload = await post("/api/observables", { title: text(values.title), sourceKind: values.sourceKind, text: values.text })
+      toast(payload.reused === true ? "This source was read before: its set is shown." : `${payload.data?.observables?.length ?? 0} observable(s) read. Review them before approving.`)
+      reload()
+    } catch (error) {
+      button.disabled = false
+      button.textContent = "Read observables"
+      toast(error.message, "error")
+    }
+  }
+
+  const act = async (button, path, body, done) => {
+    button.disabled = true
+    try {
+      const payload = await post(path, body)
+      toast(done(payload))
+      reload()
+    } catch (error) {
+      button.disabled = false
+      toast(error.message, "error")
+    }
+  }
+
+  function setCard(set) {
+    const proposed = set.state === "proposed"
+    const keep = new Map(set.observables.map((observable) => [observable.position, observable.kept]))
+    const rows = set.observables.map((observable) => [
+      proposed && canManage
+        ? h("input", { type: "checkbox", checked: observable.kept, "aria-label": `keep ${observable.value}`, onChange: (event) => keep.set(observable.position, event.currentTarget.checked) })
+        : observable.kept ? "kept" : h("span", { class: "muted" }, "dropped"),
+      pill(observable.stage, observable.stage === "attack" ? "open" : "info"),
+      observable.kind,
+      h("span", { class: "code" }, observable.value),
+      h("span", { class: "cell-wrap small muted" }, `“${observable.quote}”`),
+    ])
+    const source = h("div", {})
+    const showSource = async (button) => {
+      if (source.childNodes.length > 0) return replaceContent(source)
+      button.disabled = true
+      try {
+        const detail = await get(`/api/observables/${encodeURIComponent(set.id)}`)
+        replaceContent(source, h("pre", { class: "code" }, detail.data?.sourceText ?? ""))
+      } catch (error) {
+        toast(error.message, "error")
+      } finally {
+        button.disabled = false
+      }
+    }
+    const labForm = h("form", { class: "form-row", onSubmit: (event) => {
+      event.preventDefault()
+      const values = formData(event.currentTarget)
+      void act(event.currentTarget.querySelector("button"), `/api/observables/${encodeURIComponent(set.id)}/lab`,
+        { result: values.result, ...(text(values.runId) === "" ? {} : { runId: text(values.runId) }), ...(text(values.note) === "" ? {} : { note: text(values.note) }) },
+        () => "Lab replay recorded.")
+    } },
+      h("div", { class: "field" }, h("label", {}, "Lab replay"), h("select", { name: "result" }, h("option", { value: "caught" }, "caught by the hunt"), h("option", { value: "missed" }, "missed by the hunt"))),
+      h("div", { class: "field" }, h("label", {}, "Hunt run id"), h("input", { name: "runId", type: "text", value: set.huntRunId ?? "", placeholder: "the run that hunted the lab replay" })),
+      h("div", { class: "field" }, h("label", {}, "Note"), h("input", { name: "note", type: "text", placeholder: "what was replayed, where" })),
+      h("div", { class: "field" }, h("label", {}, "\u00a0"), h("div", {}, h("button", { type: "submit" }, "Record"))),
+    )
+    return tile({
+      span: "12",
+      label: `${SOURCE_KIND_LABEL[set.sourceKind] ?? set.sourceKind} · ${set.cveIds.join(", ") || "no CVE named"}`,
+      value: pill(set.state, set.state === "approved" ? "supported" : set.state === "rejected" ? "refuted" : "info"),
+      meta: `${set.title} · read ${new Date(set.createdAt).toLocaleString()} by ${set.createdBy}`,
+      body: h("div", { class: "stack" },
+        set.summary === "" ? null : h("p", {}, set.summary),
+        table(["Keep", "Stage", "Kind", "Value", "In the source"], rows, { empty: "The reading model found no value specific enough to search. Reject this set or read a fuller source." }),
+        set.note === undefined ? null : h("p", { class: "small muted" }, `${set.decidedBy}: ${set.note}`),
+        set.lab === undefined ? null : h("p", { class: "small" }, pill(`lab: ${set.lab.result}`, set.lab.result === "caught" ? "supported" : "refuted"), ` by ${set.lab.by}`, set.lab.runId ? h("a", { href: `#/hunts?run=${encodeURIComponent(set.lab.runId)}` }, " · run") : null, set.lab.note ? ` — ${set.lab.note}` : ""),
+        h("div", { class: "inline-actions" },
+          proposed && canManage ? h("button", { type: "button", class: "btn-primary", onClick: (event) => void act(event.currentTarget, `/api/observables/${encodeURIComponent(set.id)}/approve`, { kept: [...keep].filter(([, kept]) => kept).map(([position]) => position) }, () => "Approved: a hunt can start from the kept values.") }, "Approve kept") : null,
+          proposed && canManage ? h("button", { type: "button", class: "btn-danger", onClick: (event) => void act(event.currentTarget, `/api/observables/${encodeURIComponent(set.id)}/reject`, {}, () => "Rejected.") }, "Reject") : null,
+          set.state === "approved" && canHunt ? h("button", { type: "button", class: "btn-primary", onClick: (event) => void act(event.currentTarget, `/api/observables/${encodeURIComponent(set.id)}/hunt`, {}, (payload) => {
+            window.setTimeout(() => { window.location.hash = `#/hunts?run=${encodeURIComponent(payload.data.runId)}` }, 0)
+            return "Hunt created from the kept values. Review its plan."
+          }) }, "Start hunt") : null,
+          set.huntRunId === undefined ? null : h("a", { class: "btn", href: `#/hunts?run=${encodeURIComponent(set.huntRunId)}` }, "Last hunt"),
+          h("button", { type: "button", onClick: (event) => void showSource(event.currentTarget) }, "Source"),
+        ),
+        source,
+        set.state === "approved" && canManage ? labForm : null,
+      ),
+    })
+  }
+
+  const count = (state) => sets.filter((set) => set.state === state).length
+  return [
+    pageIntro("Evidence", "Exploit intel", "From an advisory, writeup, report, patch or PoC to what exploitation leaves in logs, and a hunt for it. Sources are read as text, masked first; nothing is run here. Replay a PoC only in a lab, and record whether the hunt caught it."),
+    metricCard("Awaiting review", String(count("proposed")), "read, not yet hunted", "R", "amber"),
+    metricCard("Approved", String(count("approved")), "a hunt can start from them", "A", "mint"),
+    metricCard("Caught in the lab", String(sets.filter((set) => set.lab?.result === "caught").length), "replayed by a person, caught by the hunt", "L", "blue"),
+    metricCard("Missed in the lab", String(sets.filter((set) => set.lab?.result === "missed").length), "the hunt needs other values or telemetry", "M", "slate"),
+    tile({ span: "12", label: "Read a source", body: unavailable !== undefined ? h("p", { class: "small muted" }, unavailable) : form }),
+    ...(unavailable !== undefined ? [] : sets.map(setCard)),
+    unavailable === undefined && sets.length === 0 ? tile({ span: "12", label: "Sets", body: emptyState("No source read yet", "Paste an advisory or a PoC above.") }) : null,
+  ].filter(Boolean)
 }
 
 // ── known benign ────────────────────────────────────────────────────────────

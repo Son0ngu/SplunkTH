@@ -110,3 +110,22 @@ describe("SplOptimizer — raw evidence", () => {
     )
   })
 })
+
+describe("SplOptimizer — fields the events must carry", () => {
+  const describeOne = (present: readonly string[]): QueryIntent => ({
+    ...intent(),
+    stage: "AGGREGATION",
+    aggregate: { kind: "describe", sample: 1 },
+    requiredFields: [],
+    present,
+  })
+
+  test("renders each as a presence term before the window, so one event that carries them all is read", () => {
+    const candidate = new SplOptimizer().optimize(describeOne(["process_name", "parent.process"]), MAPPING, ENVIRONMENT)
+    assert.match(candidate.spl, /^search index=endpoint sourcetype=acme:process process_name=\* parent\.process=\* earliest=\S+ latest=\S+ \| head 1 \|/, candidate.spl)
+  })
+
+  test("refuses a name that would be SPL syntax", () => {
+    assert.throws(() => new SplOptimizer().optimize(describeOne(["a OR index=*"]), MAPPING, ENVIRONMENT), /not a field name/)
+  })
+})

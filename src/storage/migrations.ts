@@ -178,4 +178,98 @@ CREATE TABLE hunt_runs (
 CREATE INDEX hunt_runs_newest ON hunt_runs(started_at DESC, run_id);
 `,
   },
+  {
+    id: 8,
+    name: "brief_vocabulary",
+    // How briefs are read. brief_vocabulary: a literal phrase that means one
+    // member of a closed list (concept, dimension, scope), proposed by a model
+    // or an analyst and applied only once approved; a rejected one stays
+    // rejected. brief_readings: what each hunt was told its brief means, reused
+    // for the same brief instead of asking the model again. unsupported_needs:
+    // briefs that needed a concept the system does not have.
+    sql: `
+CREATE TABLE brief_vocabulary (
+  id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  phrase         TEXT NOT NULL,
+  kind           TEXT NOT NULL CHECK (kind IN ('concept', 'dimension', 'scope')),
+  value          TEXT NOT NULL,
+  state          TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'rejected')),
+  proposed_by    TEXT NOT NULL,
+  example_run    TEXT,
+  example_quote  TEXT NOT NULL,
+  hits           INTEGER NOT NULL DEFAULT 0,
+  decided_by     TEXT,
+  decided_at     TEXT,
+  note           TEXT,
+  created_at     TEXT NOT NULL,
+  last_seen_at   TEXT NOT NULL,
+  UNIQUE (phrase, kind, value)
+);
+CREATE INDEX brief_vocabulary_approved ON brief_vocabulary(kind) WHERE state = 'approved';
+
+CREATE TABLE brief_readings (
+  run_id        TEXT PRIMARY KEY,
+  brief_digest  TEXT NOT NULL,
+  reading       TEXT NOT NULL,
+  model         TEXT,
+  edited_by     TEXT,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX brief_readings_by_digest ON brief_readings(brief_digest, created_at DESC);
+
+CREATE TABLE unsupported_needs (
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  need        TEXT NOT NULL,
+  quote       TEXT NOT NULL,
+  run_id      TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX unsupported_needs_by_need ON unsupported_needs(need);
+`,
+  },
+  {
+    id: 9,
+    name: "exploit_observables",
+    // What exploiting a vulnerability leaves in logs, read from an advisory,
+    // writeup, report, patch or PoC an analyst supplied. observable_sets: one
+    // per source (masked text, never run), proposed until an analyst approves
+    // it, with the last hunt started from it and a person's lab replay result.
+    // observables: the values the reading model found in that text; an analyst
+    // keeps or drops each (kept 1/0).
+    sql: `
+CREATE TABLE observable_sets (
+  id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  title          TEXT NOT NULL,
+  source_kind    TEXT NOT NULL CHECK (source_kind IN ('advisory', 'writeup', 'report', 'patch', 'poc')),
+  source_digest  TEXT NOT NULL UNIQUE,
+  source_text    TEXT NOT NULL,
+  cve_ids        TEXT NOT NULL,
+  summary        TEXT NOT NULL,
+  model          TEXT NOT NULL,
+  state          TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'rejected')),
+  created_by     TEXT NOT NULL,
+  created_at     TEXT NOT NULL,
+  decided_by     TEXT,
+  decided_at     TEXT,
+  note           TEXT,
+  hunt_run_id    TEXT,
+  lab_result     TEXT CHECK (lab_result IN ('caught', 'missed')),
+  lab_run_id     TEXT,
+  lab_by         TEXT,
+  lab_at         TEXT,
+  lab_note       TEXT
+);
+
+CREATE TABLE observables (
+  set_id    BIGINT NOT NULL REFERENCES observable_sets(id) ON DELETE CASCADE,
+  position  INTEGER NOT NULL,
+  stage     TEXT NOT NULL CHECK (stage IN ('attack', 'post-exploitation')),
+  kind      TEXT NOT NULL,
+  value     TEXT NOT NULL,
+  quote     TEXT NOT NULL,
+  kept      INTEGER NOT NULL DEFAULT 1 CHECK (kept IN (0, 1)),
+  PRIMARY KEY (set_id, position)
+);
+`,
+  },
 ]

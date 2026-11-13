@@ -24,6 +24,7 @@ Copy `.env.example` to `.env`. `.env` is git-ignored.
 | `DEEPSEEK_BASE_URL` | no | OpenAI-compatible base URL |
 | `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` | no | Any OpenAI-compatible server (vLLM, llama.cpp, Ollama, a hosted API). Each takes precedence over its `DEEPSEEK_*` counterpart; a base URL without a key is a local server. Setting the URL or the key makes the console use provider `openai-compatible` |
 | `MODEL_HEADERS` | no | Extra request headers some gateways require (a session or client id), as a JSON object of strings, for example `{"x-opencode-session":"splunkth-planner"}`. `Authorization` is refused: the key goes in `MODEL_API_KEY` |
+| `STRONG_MODEL_BASE_URL`, `STRONG_MODEL_NAME`, `STRONG_MODEL_API_KEY`, `STRONG_MODEL_HEADERS` | no | The model that reads a brief the keyword table and the approved phrases leave unread ([How a brief is read](#how-a-brief-is-read)). Any OpenAI-compatible server; `STRONG_MODEL_NAME` is required with the URL. Unset, briefs are read without a model |
 | `MODEL_STRUCTURED_OUTPUT` | no | `off` (default), `json_object` or `json_schema`: constrain the planner's reply on a server that supports it ([Limits of one hunt](#limits-of-one-hunt)) |
 | `SPLUNKTH_MAX_APPROVAL_MODE` | no | Highest approval mode allowed: `manual`, `plan` or `auto` (default `auto`). A value that is not a mode stops the server |
 | `SPLUNK_MCP_ENDPOINT` | yes | Splunk MCP URL. `http://` only for loopback; remote must be `https://` |
@@ -237,6 +238,14 @@ Each card shows the reason, indexes, lookback, remaining budget, risk flags, the
 exact guarded SPL and a request digest. Enter an operator id and a comment, then
 choose:
 
+A plan card also shows **Brief read as**: the telemetry concepts, the
+dimensions that must stand out and the side of the acting source, each pressed
+when it was read, with who read it (keyword table, approved phrase, reading
+model) and the words of the brief it came from. Press differently before
+**Approve plan** to change what the hunt searches and what a supported verdict
+must measure; only values on the lists are accepted. A need no concept covers
+(running out of memory, say) is shown as *Not searchable yet*.
+
 | Button | Effect |
 |---|---|
 | Approve plan / Allow exact query once | Authorises this one request |
@@ -246,6 +255,38 @@ choose:
 
 A decision made against an out-of-date run revision is refused and the queue
 reloads.
+
+### Exploit intel
+
+From what you already have about a vulnerability to a hunt for it. Paste an
+advisory, writeup, report, patch or public PoC, give it a title and a source
+kind, and press **Read observables**. The text is masked (addresses, emails,
+host names, accounts) and read by the reading model as text: nothing is run,
+and no exploit is written. It lists what exploitation leaves in logs:
+
+| Stage | Kinds |
+|---|---|
+| attack | `uri-path`, `query-parameter`, `http-method`, `user-agent`, `request-marker` |
+| post-exploitation | `process-name`, `parent-process`, `command-line-marker`, `file-path`, `registry-key`, `network-destination` |
+
+Every value is copied from the source and checked against it; the quote beside
+it shows where. The same source pasted again opens the set it made. Untick the
+values too generic to search (a bare `/index.php`, a common header), then
+**Approve kept**. **Start hunt** creates a hunt (it waits for plan approval as
+any other) whose brief names the kept values, whose reading searches the
+telemetry of their kinds, and which starts from each value as an entity
+`observable:<value>`: narrowing to one searches the value as a literal in
+every source. Replay the PoC only in a lab that sends logs to Splunk, hunt the
+lab's index, and record under **Lab replay** whether the hunt caught it.
+
+### Brief vocabulary
+
+Phrases briefs are read with, each meaning one concept, dimension or side. The
+reading model proposes the words it relied on; an analyst with `soc.manage`
+approves or rejects each. An approved phrase reads every later brief at once,
+without the model; a rejected one is never applied and never proposed again.
+Below the phrases, the needs briefs asked for that no concept covers, most
+asked first: what to build next.
 
 ### Proposals
 
@@ -268,6 +309,30 @@ A threat document is JSON:
 ```
 
 `kind` is one of `threat-intelligence`, `cve`, `poc`, `idea`, `existing-rule`.
+
+### How a brief is read
+
+Before its plan, a brief is read for three things: the telemetry concepts it
+needs, the dimensions it says stand out (`volume`, `breadth`, `length`,
+`linkage`) and the side of the acting source (`external`, `internal`).
+
+1. The keyword table, as built in.
+2. The approved phrases of the brief vocabulary (whole words, any language).
+3. When those leave no concept or no dimension and a reading model is
+   configured: the reading kept for the same brief, or else the model, asked
+   once with the brief masked. The hunt then waits in `queued` ("reading the
+   brief") for up to 60 seconds.
+
+The model only chooses from the lists and must quote the brief for each choice;
+anything else is dropped. Where the table and the model disagree on the side,
+no side is assumed. A model that fails leaves the table's reading, with the
+reason shown on the plan. The analyst may change the reading when approving
+the plan, and the hunt acts on the approved one.
+
+Masking replaces IPv4 and IPv6 addresses, emails, names with a dot
+(`web01.corp.local`), `DOMAIN\user` and the user in `\Users\<name>`. A host
+name without a dot (`web01`) is not recognised: keep such names out of a brief
+sent to a remote model.
 
 ### What the agent may do
 
@@ -340,12 +405,13 @@ revoked entry is marked as revoked in later hunts.
 **A look before each search.** Before a planner aggregate runs, the system
 reads the 100 latest events its filters match, in the same window
 (`| head 100 | fieldsummary`, recorded in the trace and counted as a *sample*
-in the summary). If none match, or none carries a field the aggregate groups by
-or measures, the aggregate is refused before it runs, its search is given back,
-and the planner is told which fields those events do carry. A field missing
-from the 100 latest events may still be in older ones, so the refusal says how
-many were read; narrowing to the events that carry the field (an entity or a
-value) is the way on. A sample that fails stops nothing.
+in the summary). If none match, the aggregate is refused before it runs and its
+search is given back: the window holds no such event. If they match but none
+carries a field the aggregate groups by or measures, older events may still
+carry it, so one more read looks for a single event of the window that does
+(`<field>=* | head 1`, also a sample). Found, the aggregate runs; not found, it
+is refused, its search is given back, and the planner is told which fields the
+latest events do carry. A sample or a check that fails stops nothing.
 
 **Rare values.** `measure: "rare"` ranks the values of one field fewest first,
 inside a population the planner narrowed (`candidateEntityIds`: the
@@ -591,6 +657,15 @@ JSON, capped at 1 MiB.
 | `GET /api/me` | The acting account, its roles and capabilities |
 | `GET`, `POST /api/admin/users`; `POST /api/admin/users/:id` | List, create and change accounts (`admin.platform`) |
 | `GET`, `POST /api/admin/roles`; `POST /api/admin/roles/:id/delete` | List, create or change, and delete roles (`admin.platform`) |
+| `GET /api/observables` | Observable sets, newest first, and `readingModel` (`intel.read`); `503` without a database |
+| `GET /api/observables/:id` | One set with its masked source text (`intel.read`) |
+| `POST /api/observables` | Read a source: `{ title, sourceKind: advisory \| writeup \| report \| patch \| poc, text }` (at most 40,000 characters). `201` with the new set; `200` and `reused: true` for a source read before; `502` when the reading model fails; `503` without a reading model (`intel.manage`) |
+| `POST /api/observables/:id/approve`, `…/reject` | `{ kept?: [positions], note? }`; once only, `409` after; an approved set keeps at least one value (`intel.manage`) |
+| `POST /api/observables/:id/hunt` | Start a hunt from an approved set: `{ approvalMode? }`; `202` with the run, which carries `seeds` and its `briefReading` (`hunt.start`) |
+| `POST /api/observables/:id/lab` | A person's lab replay: `{ result: caught \| missed, runId?, note? }`, approved sets only (`intel.manage`) |
+| `GET /api/vocabulary` | The brief vocabulary, proposed first, and `readingModel` (whether a reading model is configured) (`hunt.read`); `503` without a database |
+| `GET /api/vocabulary/needs` | Needs no concept covers, with how many briefs asked (`hunt.read`) |
+| `POST /api/vocabulary/:id/approve`, `…/reject` | An analyst's answer to a phrase, with an optional `note` (`soc.manage`) |
 | `GET /api/known-benign` | Known benign entries, expired ones included (`hunt.read`); `503` without a database |
 | `POST /api/known-benign/:id/approve`, `…/revoke` | An analyst's answer to an entry, with an optional `note` (`soc.manage`) |
 
@@ -638,6 +713,7 @@ Everything lives under `.splunkth/` in the project root, which is git-ignored.
 | Path | Contents |
 |---|---|
 | `runs/<runId>/run.json` | Run state and result |
+| `runs/<runId>/run.json` `seeds` | The values a hunt from an observable set started from |
 | `runs/<runId>/program-execution.json` | The program bundle of a finished hunt, read when it is added to the program |
 | `runs/<runId>/events.ndjson` | Append-only trace |
 | `runs/<runId>/checkpoint.json` | Resume point |

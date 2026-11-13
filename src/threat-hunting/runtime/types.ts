@@ -1,3 +1,5 @@
+import type { BriefReading } from "../planning/brief-reading.ts"
+import type { HuntSeed } from "../planning/exploit-observables.ts"
 import type { JsonValue } from "../../types/json.ts"
 import type { ThreatInput } from "../types/threat.ts"
 import type { HuntExecution } from "../types/program.ts"
@@ -71,6 +73,14 @@ export interface HuntRunRecord {
    * and is read only when the hunt is recorded in the program.
    */
   readonly programEligible?: boolean
+  /**
+   * What the brief was read as before its plan: concepts, dimensions, side,
+   * each with its quote and who read it. Shown at plan approval, possibly
+   * edited there, and what the hunt acts on.
+   */
+  readonly briefReading?: BriefReading
+  /** Values the hunt starts from, from an approved observable set: followed as literals into every source. */
+  readonly seeds?: readonly HuntSeed[]
   readonly programRecordedAt?: string
   readonly programRecordedBy?: string
   readonly programDisposition?: string
@@ -125,6 +135,8 @@ export function findingDecisionOf(
 
 export type HuntEventType =
   | "run.created"
+  | "brief.read"
+  | "brief.edited"
   | "phase.changed"
   | "plan.proposed"
   | "planner.action"

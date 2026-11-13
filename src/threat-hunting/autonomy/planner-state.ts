@@ -202,6 +202,12 @@ export interface PlannerCandidateEntity {
   value: string
   count: number
   /**
+   * Set on a value the hunt started from (`observable:<value>`), with where it
+   * came from: a stage and kind from an approved advisory or PoC. Count 0 until
+   * a search sees it; narrowing to it searches the value as a literal.
+   */
+  seed?: string
+  /**
    * How this entity's count compares to its field's population, when the
    * reducer computed it.
    *

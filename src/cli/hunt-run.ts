@@ -36,6 +36,8 @@
  * judgement written by a machine.
  */
 
+import type { BriefReading } from "../threat-hunting/planning/brief-reading.ts"
+import type { HuntSeed } from "../threat-hunting/planning/exploit-observables.ts"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
@@ -105,6 +107,10 @@ export interface HuntRunDependencies {
   readonly knownBenign?: KnownBenignRegistry
   /** What earlier hunts know about an entity; shown to the planner as a label. */
   readonly entityHistory?: EntityHistory
+  /** The brief as read and approved before the plan; absent, the hunt reads it with the table. */
+  readonly briefReading?: BriefReading
+  /** Values the hunt starts from (an approved observable set). */
+  readonly seeds?: readonly HuntSeed[]
   /** Field profiles kept between processes, so a hunt does not profile the estate again. */
   readonly fieldCatalogue?: FieldCatalogue
   readonly onOutcome?: (input: {
@@ -578,6 +584,8 @@ export async function runHunt(options: HuntRunOptions): Promise<number> {
       : { actionExecutor: options.dependencies.actionExecutor }),
     ...(options.dependencies?.knownBenign === undefined ? {} : { knownBenign: options.dependencies.knownBenign }),
     ...(options.dependencies?.entityHistory === undefined ? {} : { entityHistory: options.dependencies.entityHistory }),
+    ...(options.dependencies?.briefReading === undefined ? {} : { briefReading: options.dependencies.briefReading }),
+    ...(options.dependencies?.seeds === undefined ? {} : { seeds: options.dependencies.seeds }),
   })
 
   options.write(`threat        ${threat.id} (${threat.kind}) — ${threat.title}`)

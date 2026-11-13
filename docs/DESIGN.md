@@ -111,13 +111,48 @@ flowchart TD
   M --> N[Summary · findings and measured suspects · a decision per finding]
 ```
 
+**How the brief is read.** Before its plan, a brief is read for the concepts
+it needs, the dimensions it claims and the side of the acting source: by the
+keyword table, then the analyst-approved phrases (`brief_vocabulary`), then,
+only when those leave no concept or no dimension, a reading model. The model
+sees the brief masked (`planning/brief-mask.ts`), selects only from the closed
+lists and quotes the brief for each choice; `planning/brief-reading.ts` drops
+the rest. The words it relied on are proposed as phrases for an analyst to
+approve, so the model is needed less as the vocabulary grows. The reading is on
+the plan card, the analyst may change it, and the hunt acts on the approved one:
+it decides what is searched and what `supported` requires.
+
+**From an advisory or a PoC to a hunt.** An analyst pastes what they have
+(advisory, writeup, report, patch, public PoC). The reading model reads it as
+text, masked first, and lists what exploitation leaves in logs: attack-time
+values (a path, a parameter, a user agent, a payload marker) and what success
+leaves (a process, a command line, a file, a registry key, a destination). Each
+value must be found literally in the source, or it is dropped; its telemetry
+concept follows from its kind, by code (`planning/exploit-observables.ts`).
+Nothing runs the PoC and nothing writes an exploit. The analyst keeps or drops
+each value and approves the set; a hunt then starts with a brief written by
+code, a reading whose concepts come from the kept kinds (`linkage` when both
+stages are kept), and each value as a seed entity `observable:<value>`. A seed
+is no field of any source, so narrowing to it searches the value as a literal
+in every source; the hunt finds who sent it and what followed. A person replays
+the PoC in a lab and records whether the hunt caught it.
+
+```mermaid
+flowchart LR
+  A[Advisory · writeup · PoC text] --> B[Mask] --> C[Reading model:<br/>values found in the text]
+  C --> D[Proposed set] --> E{Analyst keeps values,<br/>approves}
+  E --> F[Hunt: brief + reading + seeds]
+  F --> G[Seeds followed as literals<br/>into every source]
+  E --> H[Lab replay by a person<br/>caught / missed]
+```
+
 | Mechanism | Where | What it gives the planner |
 |---|---|---|
 | Hunt plan | `REFINE_HYPOTHESIS.revisedObservables`, `questionIds` | The brief as questions; every search names the one it answers; no conclusion while one has no search |
 | Estate sources | `planning/telemetry-mapper.ts` (`estateSources`) | Every live sourcetype and its populated fields, under their own names |
 | Source disclosure | `planning/field-kinds.ts` | The sources whose names share most words with the brief, in full; the rest by name, opened on request; fields grouped by the kind of value they hold |
 | Time profile | controller, aggregate shape `timeline` | `evidence.activityPeaks`: the days far above the median day, and the window that reaches each; an empty profile is read again under the indexed sourcetype name a sample shows |
-| Preflight | controller, aggregate shape `describe` with `sample` | The 100 latest matching events before a planner aggregate: no match, or a grouped or measured field none carries, refuses it with the fields they carry |
+| Preflight | controller, aggregate shape `describe` with `sample` | The 100 latest matching events before a planner aggregate: no match refuses it; a grouped or measured field none carries is looked for once in the whole window (`<field>=* \| head 1`), and refuses it, with the fields they carry, only when no event has it |
 | Ordered aggregate | `planning/spl-optimizer.ts` | `stats … | sort - count`, so the head of the distribution survives the row cap |
 | Measures | aggregate shapes `count`, `distinct`, `profile`, `max-length`, `describe` | Volume, variety of several fields, first and last seen, longest value, every field of an entity |
 | Entity standing | `analysis/result-reducer.ts` | `ratioToMedian`, `shareOfTotal`, `distinctValues`, `isLargest` per entity |
@@ -127,6 +162,7 @@ flowchart TD
 | Observations | `analysis/observations.ts` | Outliers on volume, breadth and length, with the filter they were ranked in; a value found in a second source is a linkage |
 | Findings | `CONCLUDE_HUNT.entityId`, `measurementIds`, `findings` | The conclusion names up to five entities, each citing searches; code reads every number and lists measured suspects it did not name |
 | Rarity | aggregate shape `rare`, controller `#rarity` | Fewest-first values inside a narrowed population, absent from the window before: a lead, never a verdict |
+| Seeds | `HuntControllerOptions.seeds`, `observable:<value>` candidates | Values from an approved observable set, labelled with stage, kind and source, count 0 until a search sees them; narrowing to one searches it as a literal |
 | Summary | `autonomy/hunt-summary.ts` | Searches, events, sources, period, plan coverage, measurements, entities, evidence, open questions |
 | Source scope | `planning/threat-interpreter.ts` | An address on the wrong side of the brief's "external"/"internal" does not carry the hypothesis |
 | Routine | `analysis/recurrence.ts`, `runtime/routine-checker.ts`, `runtime/known-benign-store.ts` | On an analyst's order, one entity is read per day back to a month; present every day at its usual rate with no outside address, it is proposed as known benign; approved, it is a label in hunts for 30 days, never a filter |
@@ -254,6 +290,8 @@ outcome is uncertain is never replayed automatically.
 | PostgreSQL `known_benign` | Routines proposed by checks an analyst ordered | `proposed` until an analyst approves; approved, in force 30 days as a label |
 | PostgreSQL `analyst_verdicts` | Each analyst answer to a finding | Shown on the same entity in later hunts as a label (`history`), never a filter |
 | PostgreSQL `telemetry_catalogue` | Each sourcetype's field profile | Reused for a day instead of profiling the estate again |
+| PostgreSQL `observable_sets`, `observables` | What an advisory or PoC says exploitation leaves, the values an analyst kept, the last hunt, the lab replay | One set per source; masked text, never run; a hunt starts only from an approved set |
+| PostgreSQL `brief_vocabulary`, `brief_readings`, `unsupported_needs` | Phrases briefs are read with, each run's reading, needs no concept covers | A phrase applies only once an analyst approves it; the run file keeps its own reading |
 | Provider cache | Discovery, field profiles, identical searches, five minutes | A memory, never a source of truth; a failure is not remembered |
 
 The console serves every request on one thread, so reading the run files must
@@ -300,8 +338,8 @@ stay cheap:
 
 ## 9. Interface
 
-Style: minimalism, bento grid, dark-first, Aurora; a light theme with the same
-token names.
+Style: minimalism, bento grid, dark-first, Aurora. Dark, light and graphite
+themes share the same token names.
 
 | Principle | Implementation |
 |---|---|
@@ -310,7 +348,8 @@ token names.
 | Bento | 12-column grid: four metric cards, then an 8 + 4 split, then full-width tables |
 | Few words | A page title, the controls, the data; no explanatory paragraphs where the data speaks |
 | Tokens | Colour, spacing, radius, type and motion live in `frontend/styles/tokens.css` |
-| Contrast | Text, controls and status colours meet WCAG AA in both themes (measured) |
+| Contrast | Text, controls and status colours meet WCAG AA in all three themes (measured) |
+| Brand | The in-app mark uses theme tokens; the browser favicon switches to the matching dark, light or graphite SVG |
 | Responsive | 12 columns → two per row below 1120px → one below 680px; the rail becomes a drawer |
 
 ```text
