@@ -204,7 +204,7 @@ flowchart LR
 | Filter | `candidateEntityIds` on an aggregate | A ranking inside one method, path, event code or host; still a ranking |
 | Exclusion | `excludeEntityIds` | The same ranking without the actor that dominates it |
 | Value pivot | `QueryIntent.terms`, `RUN_EVIDENCE_SEARCH.concepts` | An entity's value followed into a source whose fields are named differently |
-| Observations | `analysis/observations.ts` | Outliers on volume, breadth and length, with the filter they were ranked in; a value found in a second source is a linkage |
+| Observations | `analysis/observations.ts` | Outliers on volume, breadth and length, with the filter they were ranked in; a value found in a second source is a linkage, a lead that carries no verdict |
 | Findings | `CONCLUDE_HUNT.entityId`, `measurementIds`, `findings` | The conclusion names up to five entities, each citing searches; code reads every number and lists measured suspects it did not name |
 | Rarity | aggregate shape `rare`, controller `#rarity` | Fewest-first values inside a narrowed population, absent from the window before: a lead, never a verdict |
 | Seeds | `HuntControllerOptions.seeds`, `observable:<value>` candidates | Values from an approved observable set, labelled with stage, kind and source, count 0 until a search sees them; narrowing to one searches it as a literal |
@@ -231,7 +231,7 @@ in a sample is a lead, not support.
 |---|---|---|
 | Verdict (`supported`, `refuted`, `inconclusive`, `insufficient-environment`) | The evidence rules | The hunt's status; the planner may disagree but not overrule |
 | Finding carried by the evidence | The rules, on an entity the planner named | Shown with its measurements; an analyst signs off |
-| Finding proposed by the planner | The planner's judgement of recorded measurements | Status stays `inconclusive`; an analyst confirms or rejects |
+| Finding proposed by the planner | The planner's judgement of recorded measurements | Status stays `inconclusive`; an analyst confirms or rejects. A claim that one stage followed another always ends here: a value found in two sources is a link, recorded and shown, and the rules do not carry it. A finding on an address on the other side of the estate than the brief places the actor is refused |
 | Measured suspect | Code: an outlier on a dimension the brief claims, or a rarity lead | Listed whether the planner named it or not; never a verdict |
 | Whitelisted | An analyst: a whitelist rule the value belongs to, or a routine approved as known benign | A label on the entity; it stays ranked and listed, and the hunt does not investigate it by itself. An analyst may order its investigation |
 

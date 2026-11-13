@@ -301,10 +301,12 @@ describe("a claim that one stage is linked to another", () => {
     return { planner, controller, outcome: controller.run(CHAIN_THREAT) }
   }
 
-  it("is carried by a value found in both sources, once its events there were read", async () => {
-    const { planner, controller, outcome } = chain([verify, byPath, follow, supported], [BY_PATH, started])
+  it("is recorded and may be proposed, and is not carried: a value in two sources shows no order of events", async () => {
+    // The file's path is requested over HTTP and its value is found in process starts, whose events are read.
+    // That is the strongest link this hunt can make, and it still does not say which came first, or on which host.
+    const proposed: HuntAction = { type: "CONCLUDE_HUNT", hypothesisId: CH, conclusion: "supported", reason: "the file is in both sources", entityId: TOOL, measurementIds: ["s1", "s2"] }
+    const { planner, controller, outcome } = chain([verify, byPath, follow, supported, proposed], [BY_PATH, started])
     const result = await outcome
-    assert.equal(result.finalStatus, "supported")
     assert.ok(planner.states[1]?.unresolvedQuestions.some((question) => question.includes("no value has been followed")))
     assert.ok(!planner.states.at(-1)?.unresolvedQuestions.some((question) => question.includes("no value has been followed")))
     // The path ranking also measured /login as the busiest path; that is another fact about another entity.
@@ -312,52 +314,16 @@ describe("a claim that one stage is linked to another", () => {
       { entityId: TOOL, dimension: "linkage", linkedTo: PROC, events: 1 },
     ])
     const entry = controller.evidenceLedger.all()[0]
-    assert.equal(entry?.confidence, 0.6)
-    assert.match(entry?.finding ?? "", /measured on linkage: linkage: the value is also present in proc:start \(1 event\(s\)\)/)
-  })
-
-  it("is not carried by a count of the value in the later stage's source and a read of the first stage's events", async () => {
-    // The value is counted in the process source, and the events read are the HTTP requests that first showed it.
-    const counted: HuntAction = { type: "RUN_AGGREGATE_SEARCH", hypothesisId: CH, objective: "is it in process starts", concepts: [PROC], candidateEntityIds: [TOOL], desiredTimeRangeSeconds: WEEK, groupBy: ["host"], reason: "follow the file into process starts" }
-    const readFirstStage: HuntAction = { type: "RUN_EVIDENCE_SEARCH", hypothesisId: CH, objective: "what was requested", candidateEntityIds: [TOOL], desiredTimeRangeSeconds: WEEK, maxSamplesRequested: 10, reason: "read the requests" }
-    const countedThere: ScriptedReply = { match: /sourcetype=proc:start "\/uploads\/tool\.exe".*\| stats count by host/, rows: [{ host: "web-01", count: 1 }] }
-    const requests: ScriptedReply = { match: /uri_path="\/uploads\/tool\.exe".*\| head/, events: [{ src_ip: "203.0.113.7", dest_ip: "10.0.0.40", uri_path: "/uploads/tool.exe", method: "POST", user_agent: "x", site: "s" }] }
-    const { planner, controller, outcome } = chain([verify, byPath, counted, readFirstStage, supported, follow, supported], [BY_PATH, countedThere, started, requests])
-    const result = await outcome
-    // After the count and the read of the requests, the link is measured and the hypothesis is not carried.
-    const afterFirstRead = controller.evidenceLedger.all()[0]
-    assert.equal(afterFirstRead?.stance, "neutral")
-    assert.match(
-      planner.states[4]?.evidence.lastVerdictReason ?? "",
-      /\/uploads\/tool\.exe is measured on linkage: its value was counted in proc:start, and its events there were not read\. Read them in that source \(RUN_EVIDENCE_SEARCH with "concepts": \["proc:start"\]\)/,
-    )
-    // Once the process events themselves are read, it is.
-    assert.equal(controller.evidenceLedger.all()[1]?.stance, "supporting")
-    assert.equal(result.finalStatus, "supported")
-    const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
-    assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
-  })
-
-  it("is not carried by the acting source's own address found in the later stage's source", async () => {
-    // The busiest client is ranked in HTTP; its address is then found in process starts and those events are read.
-    // An address is in every record of what its owner did: that is one actor seen twice, not a file that arrived and ran.
-    const ACTOR = "src_ip:203.0.113.7"
-    const bySource: HuntAction = { type: "RUN_AGGREGATE_SEARCH", hypothesisId: CH, objective: "who sends requests", concepts: ["http request"], desiredTimeRangeSeconds: WEEK, groupBy: ["source"], reason: "rank the clients" }
-    const followActor: HuntAction = { type: "RUN_EVIDENCE_SEARCH", hypothesisId: CH, objective: "is the client in process starts", concepts: [PROC], candidateEntityIds: [ACTOR], desiredTimeRangeSeconds: WEEK, maxSamplesRequested: 10, reason: "follow the client" }
-    const clients: ScriptedReply = { match: /\| stats count by src_ip/, rows: rows("src_ip", [["203.0.113.7", 900], ["10.0.0.5", 3], ["10.0.0.6", 2], ["10.0.0.7", 2], ["10.0.0.8", 2]]) }
-    const seenThere: ScriptedReply = { match: /sourcetype=proc:start "203\.0\.113\.7".*\| head/, events: [{ host: "web-01", image: "c:\\windows\\system32\\svchost.exe", parent_image: "services.exe", command_line: "netstat 203.0.113.7", md5: "0a0a" }] }
-    const { planner, controller, outcome } = chain([verify, bySource, followActor, supported, inconclusive], [clients, seenThere])
-    const result = await outcome
-    assert.notEqual(result.finalStatus, "supported")
-    // The link is recorded as what it is; it does not carry the claim.
-    assert.deepEqual(planner.states.at(-1)?.evidence.observations.filter((observation) => observation.dimension === "linkage"), [{ entityId: ACTOR, dimension: "linkage", linkedTo: PROC, events: 1 }])
-    assert.equal(controller.evidenceLedger.all()[0]?.stance, "neutral")
+    assert.equal(entry?.stance, "neutral")
     assert.match(
       planner.states.at(-1)?.evidence.lastVerdictReason ?? "",
-      /203\.0\.113\.7 is the acting source, and its address was found in proc:start: that is the same actor seen twice, not a later stage\. Follow what it touched/,
+      /\/uploads\/tool\.exe is also in proc:start \(1 event\(s\)\)\. A value found in two sources does not show that one stage followed the other, or on which host: this hunt cannot measure that order, so the evidence rules do not carry the claim\. Propose the finding/,
     )
+    // A bare `supported` is refused; the same conclusion naming the entity and its searches is a proposal a person decides.
     const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
     assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
+    assert.equal(result.finalStatus, "inconclusive")
+    assert.deepEqual(result.summary.findings?.map((finding) => [finding.entityId, finding.conclusion, finding.carriedByEvidence]), [[TOOL, "supported", false]])
   })
 
   it("is not carried when the value was followed and is not there", async () => {

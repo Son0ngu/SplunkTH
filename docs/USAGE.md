@@ -525,14 +525,16 @@ change to the code: the agent reads the field names and chooses.
   `concepts` to name that source; without it, raw events come from the source
   that surfaced the entity.
 - A value followed into another source and found there is recorded as a
-  `linkage` observation. A brief that speaks of stages ("followed by",
-  "subsequently", "correlate", "chain") claims linkage, and is supported only
-  when one entity's value was found in a second source and its events **there**
-  were read: a count of the value in that source, with a read of the first
-  source's events, does not carry it. The link has to be something the actor
-  touched (a file, a name, a destination, a process). The acting source's own
-  address found in a second source is the same actor seen twice: it is
-  recorded, and it carries no claim about stages.
+  `linkage` observation, shown in the summary (`… also present in …`). A brief
+  that speaks of stages ("followed by", "subsequently", "correlate", "chain")
+  claims linkage. **The evidence rules do not carry such a claim**: a value in
+  two sources shows it in two places, not that one stage followed the other or
+  on which host, and an address or a host is in every record of what it did.
+  The planner may conclude with the entity and the searches that measured it;
+  that is a proposed finding, the verdict stays `inconclusive`, and a person
+  decides. (Until TH8 a link plus a read of the linked events gave `supported`;
+  in a round of fifteen hunts that rule named the wrong entity three times out
+  of five.) Measuring the order of two stages on one host is on the roadmap.
 
 **Routine behaviour.** The hunt does not check routine by itself: a hunt that
 surfaces a hundred entities would read millions of events. The analyst orders

@@ -93,11 +93,13 @@ HOW TO CHOOSE
   address or a file name seen in one source is found in another, and how a
   claim that B followed A is checked: without the second source, say that the
   first stage was seen and the second was not looked at.
-- A STAGE IS LINKED BY WHAT THE ACTOR TOUCHED. Follow a file, a name, a
-  destination or a process into the next stage's source, and read its events
-  THERE. The actor's own address found in a second source is the same actor
-  seen twice: it carries no claim that one stage followed another, however
-  many events hold it.
+- A LINK IS A LEAD, NOT A VERDICT. Follow what the actor TOUCHED (a file, a
+  name, a destination, a process) into the next stage's source and read its
+  events there: that is what a person will check. A value found in two sources
+  shows it in two places, not that one stage followed the other; an address or
+  a host is in every record of what it did. The evidence rules therefore do not
+  carry a claim about stages: conclude with "entityId" and "measurementIds" on
+  the thing that links them, and the finding is proposed for a person.
 - If the threat gives no explicit time interval, use
   "environment.searchWindowMaxSeconds" as "desiredTimeRangeSeconds" (never more:
   a larger request is refused). Do not shrink an unspecified proactive hunt to
