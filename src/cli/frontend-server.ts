@@ -94,7 +94,7 @@ import { ObservableSetError, PostgresObservableStore } from "../threat-hunting/r
 import { huntFromObservables, SOURCE_KINDS, type SourceKind } from "../threat-hunting/planning/exploit-observables.ts"
 import { readExploitSource } from "../threat-hunting/planning/exploit-reader.ts"
 import { normaliseBrief } from "../threat-hunting/planning/threat-interpreter.ts"
-import { briefDigest, briefModelFromEnv, readBrief, usedVocabulary, type BriefModel } from "../threat-hunting/planning/brief-reader.ts"
+import { briefDigest, briefModelFromEnv, pocModelFromEnv, readBrief, usedVocabulary, type BriefModel } from "../threat-hunting/planning/brief-reader.ts"
 import {
   analystReading,
   BRIEF_CONCEPTS,
@@ -117,6 +117,8 @@ export interface FrontendDependencies {
   readonly now?: () => Date
   /** The model that reads briefs; absent, it comes from `STRONG_MODEL_*`. */
   readonly briefModel?: BriefModel
+  /** The model that reads advisories and PoCs; absent, it comes from `POC_MODEL_*` then `STRONG_MODEL_*`. */
+  readonly pocModel?: BriefModel
 }
 
 export interface FrontendServerOptions {
@@ -236,6 +238,8 @@ export async function startFrontendServer(
   // What advisories, writeups and PoCs say exploitation leaves in logs.
   const observableSets = databaseUrl === "" ? undefined : new PostgresObservableStore(openedStore, { now: clock })
   const briefModel = dependencies?.briefModel ?? briefModelFromEnv(env)
+  // The model that reads advisories and PoCs — its own `POC_MODEL_*`, else the brief model's `STRONG_MODEL_*`.
+  const pocModel = dependencies?.pocModel ?? pocModelFromEnv(env)
   // The approved phrases, held here so a brief they read is read at once; refreshed on each decision.
   let approvedVocabulary: readonly VocabularyEntry[] = []
   const refreshVocabulary = async (): Promise<void> => {
@@ -494,7 +498,7 @@ export async function startFrontendServer(
       }
       try {
         if (method === "GET" && path === "/api/observables") {
-          sendJson(res, 200, { ok: true, data: (await observableSets.list()) as unknown as Json, readingModel: briefModel !== undefined })
+          sendJson(res, 200, { ok: true, data: (await observableSets.list()) as unknown as Json, readingModel: pocModel !== undefined })
           return
         }
         if (method === "POST" && path === "/api/observables") {
@@ -512,11 +516,11 @@ export async function startFrontendServer(
             sendJson(res, 200, { ok: true, data: known as unknown as Json, reused: true })
             return
           }
-          if (briefModel === undefined) {
-            sendJson(res, 503, { ok: false, error: "no reading model is configured: set STRONG_MODEL_BASE_URL and STRONG_MODEL_NAME" })
+          if (pocModel === undefined) {
+            sendJson(res, 503, { ok: false, error: "no PoC reading model is configured: set POC_MODEL_BASE_URL and POC_MODEL_NAME (or STRONG_MODEL_*)" })
             return
           }
-          const read = await readExploitSource({ text: source, model: briefModel })
+          const read = await readExploitSource({ text: source, model: pocModel })
           if (!read.ok) {
             sendJson(res, 502, { ok: false, error: read.reason })
             return
@@ -528,7 +532,7 @@ export async function startFrontendServer(
             maskedSource: read.maskedSource,
             cveIds: read.cveIds,
             summary: read.summary,
-            model: briefModel.name,
+            model: pocModel.name,
             observables: read.observables,
             createdBy: principal.id,
           })

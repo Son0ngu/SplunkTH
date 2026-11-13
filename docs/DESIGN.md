@@ -123,8 +123,8 @@ the plan card, the analyst may change it, and the hunt acts on the approved one:
 it decides what is searched and what `supported` requires.
 
 **From an advisory or a PoC to a hunt.** An analyst pastes what they have
-(advisory, writeup, report, patch, public PoC). The reading model reads it as
-text, masked first, and lists what exploitation leaves in logs: attack-time
+(advisory, writeup, report, patch, public PoC). The reading model (`POC_MODEL_*`, else the brief model's `STRONG_MODEL_*`) reads it
+as text, masked first, and lists what exploitation leaves in logs: attack-time
 values (a path, a parameter, a user agent, a payload marker) and what success
 leaves (a process, a command line, a file, a registry key, a destination). Each
 value must be found literally in the source, or it is dropped; its telemetry

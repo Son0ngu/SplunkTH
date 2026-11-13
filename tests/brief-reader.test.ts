@@ -11,6 +11,7 @@ import {
   BRIEF_READER_CONTRACT,
   briefDigest,
   briefModelFromEnv,
+  pocModelFromEnv,
   ProviderBriefModel,
   readBrief,
   type BriefMemory,
@@ -136,6 +137,16 @@ describe("the reading model", () => {
     assert.throws(() => briefModelFromEnv({ STRONG_MODEL_BASE_URL: "http://127.0.0.1:8000/v1" }), /STRONG_MODEL_NAME is required/)
     assert.equal(briefModelFromEnv({ STRONG_MODEL_BASE_URL: "http://127.0.0.1:8000/v1", STRONG_MODEL_NAME: "local-strong" })?.name, "local-strong")
     assert.throws(() => briefModelFromEnv({ STRONG_MODEL_BASE_URL: "http://127.0.0.1:8000/v1", STRONG_MODEL_NAME: "m", STRONG_MODEL_HEADERS: "not json" }), /STRONG_MODEL_HEADERS/)
+  })
+
+  it("reads advisories from POC_MODEL_*, falling back to STRONG_MODEL_* when POC_* is unset", () => {
+    assert.equal(pocModelFromEnv({}), undefined)
+    assert.equal(pocModelFromEnv({ POC_MODEL_BASE_URL: "http://127.0.0.1:8000/v1", POC_MODEL_NAME: "poc-reader" })?.name, "poc-reader")
+    assert.throws(() => pocModelFromEnv({ POC_MODEL_BASE_URL: "http://127.0.0.1:8000/v1" }), /POC_MODEL_NAME is required/)
+    // POC_* unset: the brief model's server is used.
+    assert.equal(pocModelFromEnv({ STRONG_MODEL_BASE_URL: "http://127.0.0.1:8000/v1", STRONG_MODEL_NAME: "local-strong" })?.name, "local-strong")
+    // POC_* set: it wins over STRONG_*.
+    assert.equal(pocModelFromEnv({ POC_MODEL_BASE_URL: "http://127.0.0.1:8000/v1", POC_MODEL_NAME: "poc-reader", STRONG_MODEL_BASE_URL: "http://127.0.0.1:8000/v1", STRONG_MODEL_NAME: "local-strong" })?.name, "poc-reader")
   })
 
   it("sends the contract and the brief, asks for a JSON object, and gathers the text", async () => {
