@@ -118,8 +118,8 @@ The investigation ledger of a hunt and the investigation an analyst orders
 
 | Method and path | Capability | Purpose |
 |---|---|---|
-| `GET /api/hunts/:runId/ledger?page=&pageSize=&group=` | `data.unmask` | Every entity the hunt measured or aimed a search at, strongest ratio first. `group` is one of `investigated`, `whitelisted`, `outlier`, `measured`; `pageSize` is at most 200. Returns `{ rows, total, page, pageSize, counts, next, omitted }`: `counts` per group, `next` the entity ids to investigate next. `404` unknown run; `409` for a run with no ledger (it ended before ledgers were kept, or has not finished); `400` for an unknown group |
-| `POST /api/hunts/:runId/investigate` | `hunt.start` | `{ entityId, operatorId? }`: for one entity of a finished hunt, three kinds of aggregate built by code and no raw read (what its 250 latest events carry, its events per hour, its value counted in up to three other sources the hunt searched). Returns the investigation and appends an `entity.investigated` event. `404` unknown run or an entity the hunt did not measure; `409` for an unfinished hunt, a run with no ledger, or an entity no ranking measured in a source; `503` without a Splunk evidence plane |
+| `GET /api/hunts/:runId/ledger?page=&pageSize=&group=` | `data.unmask` | Every entity the hunt measured or aimed a search at: those measured among all their peers first, then those measured inside a filter (`within`), strongest ratio first in each. `group` is one of `investigated`, `whitelisted`, `outlier`, `measured`; `pageSize` is at most 200. Returns `{ rows, total, page, pageSize, counts, next, omitted }`: `counts` per group, `next` the entity ids to investigate next. `404` unknown run; `409` for a run with no ledger (it ended before ledgers were kept, or has not finished); `400` for an unknown group |
+| `POST /api/hunts/:runId/investigate` | `hunt.start` and `data.unmask` | `{ entityId, operatorId? }`: for one entity of a finished hunt, three kinds of aggregate built by code and no raw read (what its 250 latest events carry, its events per hour, its value counted in up to three other sources the hunt searched). Returns the investigation, redacted as it is stored, and appends an `entity.investigated` event. The policy table names `hunt.start`; the handler checks `data.unmask` first, before it says whether the run or the entity exists (`403` with `capability: "data.unmask"`). `404` unknown run or an entity the hunt did not measure; `409` for an unfinished hunt, a run with no ledger, an entity no ranking measured in a source, a value that held a secret (the ledger does not keep it), an investigation of the same hunt already running, or a hunt that holds 200 investigations; `503` without a Splunk evidence plane |
 
 ```ts
 export interface LedgerRow {
@@ -131,18 +131,22 @@ export interface LedgerRow {
   readonly ratioToMedian?: number
   readonly shareOfTotal?: number
   readonly population?: number
+  /** The filter that ranking ran inside (`src_ip="…"`); absent when it is measured among every entity of its field. */
+  readonly within?: string
   readonly searchId?: string
   readonly source?: string
   readonly window?: { readonly earliest: string; readonly latest: string }
   readonly outlierOn: readonly string[]
-  /** What the hunt aimed at it. */
+  /** What the hunt aimed at it: only searches that returned something. */
   readonly steps: readonly { readonly searchId: string; readonly step: "narrowed" | "described" | "raw-read" | "followed" }[]
-  /** The label it carried in the hunt, and the one in force now. */
+  /** The label it carried in the hunt, and the one in force now (the hunt's own when the rules cannot be read). */
   readonly label?: string
   readonly labelNow?: string
-  /** The first that applies: investigated, whitelisted, outlier, measured. */
+  /** Why a rule that names the value did not label it in this hunt: a search found it outside the rule's condition. */
+  readonly labelBroken?: string
+  /** The first that applies: investigated (a search answered), whitelisted, outlier, measured. */
   readonly group: "investigated" | "whitelisted" | "outlier" | "measured"
-  /** Investigations an analyst ordered after the hunt. */
+  /** Investigations an analyst ordered after the hunt, including attempts that read nothing. */
   readonly investigations: readonly EntityInvestigation[]
 }
 
@@ -152,10 +156,11 @@ export interface EntityInvestigation {
   readonly value: string
   readonly source: string
   readonly window: { readonly earliest: string; readonly latest: string }
-  /** Absent when that search did not complete. */
+  /** Absent when that search did not complete. At most 40: names and addresses before counters and clocks. */
   readonly fields?: readonly { readonly field: string; readonly events: number; readonly distinct: number; readonly top: readonly { readonly value: string; readonly count: number }[] }[]
+  /** Absent when the hourly search did not complete, or found no event while the sample shows events of the entity. */
   readonly activity?: { readonly events: number; readonly activeHours: number; readonly firstHour: string; readonly lastHour: string; readonly peakHour: string; readonly peakEvents: number }
-  /** A source whose search did not complete has no `events`; zero is a completed search that matched nothing. */
+  /** A source whose search did not complete has no `events`; zero is a search the server said matched nothing. */
   readonly presence: readonly { readonly source: string; readonly events?: number }[]
   readonly searches: readonly { readonly step: "describe" | "activity" | "presence"; readonly source?: string; readonly spl: string; readonly status: "ok" | "refused" | "failed"; readonly events?: number; readonly reason?: string }[]
   /** Set on a row of the ledger: who ordered it, and when. */

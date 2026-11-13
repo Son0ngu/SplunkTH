@@ -494,6 +494,8 @@ What an analyst says about their own network
 and the reason they are trusted. `members` is a JSON list of addresses, CIDR
 ranges (at least `/8` for IPv4, `/32` for IPv6) and exact values, 1 to 50, fixed
 when the rule is written: to change them, revoke the rule and propose another.
+An IPv6 member that reaches the IPv4-mapped block `::ffff:0:0/96` is refused,
+since it would label IPv4 addresses under an IPv6 name.
 `condition` is what a search can check about the reason: `isolated` means the
 members talk only to each other; `none` states nothing checkable. A rule is
 `proposed` until someone holding `soc.manage` approves it; approval sets
@@ -503,7 +505,11 @@ applied. A hunt reads only the rules that are `approved` and not expired.
 A value of a hunt that belongs to a rule in force carries the rule's label, as
 an approved [`known_benign`](#known_benign) entry does: the entity stays in
 every ranking and list with its measurements, and the hunt does not
-investigate it further by itself.
+investigate it further by itself. An address or range labels a value only in a
+field the estate's profile shows holding addresses, and only an address of its
+own family; an exact member labels its text in whatever field it appears. A
+rule covers its values in every source; a `known_benign` entry labels in the
+source it was approved for.
 
 ```sql
 CREATE TABLE whitelist_rules (
@@ -528,12 +534,18 @@ CREATE INDEX whitelist_rules_in_force ON whitelist_rules(state, expires_at);
 What a hunt did to reach a finding an analyst confirmed
 (`analysis/hunt-lessons.ts`, `runtime/hunt-memory-store.ts`). `steps` is a JSON
 list of `{ source, question }`: the measurements the confirmed finding cites,
-in the order the hunt made them. `entity_field` is the field the entity was in.
-No entity value is kept: a lesson says how, never who. `signature` is how the
-brief was read, `concepts|dimensions|side`, each list sorted; a later hunt
-whose brief reads the same is shown the two newest lessons of other runs as
-hints. A lesson is written only from a person's confirmation, and written
-again for the same run and field it is replaced.
+in the order the hunt made them. `question` is the search's **shape**: its
+measure, its grouping and the fields it was narrowed on, with every value left
+out (`count by uri_path, narrowed to a value of src_ip`). `entity_field` is the
+field the entity was in. No entity value is kept: a lesson says how, never
+who, and a value an attacker wrote into a log cannot ride a lesson into a later
+planner. `title` is the earlier hunt's title, shown to the analyst and not to
+the planner. `signature` is how the brief was read, `concepts|dimensions|side`,
+each list sorted; a later hunt whose brief reads the same is shown the two
+newest lessons of other runs as hints. A brief read to no concept and no
+dimension has no signature and neither gives nor takes a lesson. A lesson is
+written only from a person's confirmation of a finding proposed as
+`supported`, and written again for the same run and field it is replaced.
 
 ```sql
 CREATE TABLE hunt_lessons (
