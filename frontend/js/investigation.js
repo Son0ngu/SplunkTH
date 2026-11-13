@@ -233,13 +233,19 @@ export function whitelistRules(prefill = "") {
       replaceContent(
         list,
         table(
-          ["Rule", "Members", "Checks", "State", "Who", ""],
+          ["Rule", "Members", "State", "Who", ""],
           rules.map((rule) => {
             const state = rule.expired ? "expired" : rule.state
             return [
-              h("div", {}, h("strong", {}, rule.name), h("div", { class: "cell-wrap small muted" }, rule.reason)),
+              h(
+                "div",
+                {},
+                h("strong", {}, rule.name),
+                h("div", { class: "cell-wrap small muted" }, rule.reason),
+                // What a search can check about the reason, on a line of its own: a column of it wraps a word at a time.
+                h("div", { class: "cell-wrap small" }, rule.condition === "isolated" ? "Isolated: its members talk only to each other, and a hunt checks its addresses by a search." : "Nothing a search can check."),
+              ),
               h("span", { class: "cell-wrap small code" }, `${rule.members.slice(0, 4).join(", ")}${rule.members.length > 4 ? ` +${rule.members.length - 4} more` : ""}`),
-              rule.condition === "isolated" ? h("span", { class: "small" }, "isolated: members talk only to each other; a hunt checks its addresses by a search") : h("span", { class: "small muted" }, "nothing a search can check"),
               h("div", {}, pill(state, RULE_TONE[state] ?? "neutral"), rule.state === "approved" && rule.expiresAt ? h("div", { class: "small muted" }, `review by ${rule.expiresAt.slice(0, 10)}`) : null),
               h("span", { class: "cell-wrap small muted" }, `proposed by ${rule.createdBy}${rule.decidedBy ? ` · ${rule.state} by ${rule.decidedBy}` : ""}${rule.note ? ` · ${rule.note}` : ""}`),
               h(
