@@ -129,3 +129,26 @@ describe("SplOptimizer — fields the events must carry", () => {
     assert.throws(() => new SplOptimizer().optimize(describeOne(["a OR index=*"]), MAPPING, ENVIRONMENT), /not a field name/)
   })
 })
+
+describe("SplOptimizer — a ranking carries its whole population", () => {
+  const POPULATION = " | eventstats count as population_size median(count) as population_median sum(count) as population_total | sort - count"
+  const ranking = (extra: Partial<QueryIntent>): QueryIntent => ({ ...intent(), stage: "AGGREGATION", requiredFields: [], groupBy: ["host_name"], ...extra })
+  const spl = (extra: Partial<QueryIntent>): string => new SplOptimizer().optimize(ranking(extra), MAPPING, ENVIRONMENT).spl
+
+  test("counts the groups, their median and their sum before the sort, for every one-field ranking", () => {
+    assert.ok(spl({}).endsWith(`| stats count by host_name${POPULATION}`), spl({}))
+    assert.ok(spl({ aggregate: { kind: "distinct", field: "process_name" } }).endsWith(`| stats dc(process_name) as count by host_name${POPULATION}`))
+    assert.ok(spl({ aggregate: { kind: "max-length", field: "process_name" } }).endsWith(`| stats max(measured_length) as count by host_name${POPULATION}`))
+    assert.ok(spl({ aggregate: { kind: "profile", fields: ["process_name"] } }).endsWith(`max(_time) as last_seen by host_name${POPULATION}`))
+  })
+
+  test("adds none where there is no single population: two fields, a rare ranking, a description", () => {
+    for (const extra of [{ groupBy: ["host_name", "process_name"] }, { aggregate: { kind: "rare" } as const }, { groupBy: [], aggregate: { kind: "describe" } as const }]) {
+      assert.doesNotMatch(spl(extra), /eventstats/, JSON.stringify(extra))
+    }
+  })
+
+  test("refuses to group by a name the search itself writes", () => {
+    assert.throws(() => spl({ groupBy: ["population_size"] }), /the search writes a column of that name/)
+  })
+})

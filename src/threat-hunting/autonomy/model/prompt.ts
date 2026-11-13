@@ -114,7 +114,10 @@ HOW TO CHOOSE
 
 READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
 
-- "evidence.candidateEntities" is ordered heaviest-first and each entry carries
+- "evidence.candidateEntities" lists the values the hunt started from, then the
+  measured entities with the highest "ratioToMedian" first, then values no
+  ranking has measured yet; "evidence.omittedEntities" counts the ones not
+  shown. Each measured entry carries
   "standing": "ratioToMedian" (how many times the median of that field's
   distribution), "shareOfTotal" and "isLargest". RANK BY "ratioToMedian", NOT by
   the order of the list and NOT by "count" alone: "count" is only meaningful

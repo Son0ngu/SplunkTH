@@ -30,6 +30,11 @@ export interface Distribution {
   topValues: readonly ValueCount[]
   /** True when `topValues` does not cover `total` — i.e. the tail was cut. */
   truncated: boolean
+  /**
+   * The whole population the ranking search measured, when the search carried
+   * its statistics: every group, not only the rows that came back.
+   */
+  population?: { readonly size: number; readonly median: number; readonly total: number }
 }
 
 /**

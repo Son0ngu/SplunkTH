@@ -41,7 +41,8 @@ import type {
   SearchOutcome,
 } from "../splunk/splunk-provider.ts"
 import { accountsForEmptyResult } from "../splunk/splunk-provider.ts"
-import type { QueryBudget } from "../types/query.ts"
+import { isRankingColumn, POPULATION_MEDIAN, POPULATION_SIZE, POPULATION_TOTAL, type QueryBudget } from "../types/query.ts"
+import { OUTLIER_RATIO } from "./observations.ts"
 
 /** Fields that identify WHERE and WHO, in priority order. */
 const ENTITY_FIELDS = ["host_name", "user_name", "src_ip", "dest_host", "process_name"] as const
@@ -171,8 +172,12 @@ export class ResultReducer {
 
     // ── numeric columns become top values; categorical columns become distributions ──
     const numericFields = columnsOfType(rows, "number")
+    // What the ranking search itself says about every group, when it carried it.
+    const population = context.entityFields?.length === 1 ? populationOf(rows) : undefined
     const topValues: ValueCount[] = []
     for (const field of numericFields) {
+      // A statistic of the population repeats on every row: its sum is no total.
+      if (field === POPULATION_SIZE || field === POPULATION_MEDIAN || field === POPULATION_TOTAL) continue
       // A single summary row (`stats count`) is a total, not a distribution —
       // reporting it as a top value would present the score as a finding.
       const total = rows.reduce((sum, row) => sum + toNumber(row[field]), 0)
@@ -180,8 +185,9 @@ export class ResultReducer {
     }
 
     const distributions: Distribution[] = []
+    // A live row is all strings, so the columns a ranking's own commands write are left out by name.
     const categorical = result.columns.filter(
-      (column) => !numericFields.includes(column) && !NOISY_FIELDS.has(column),
+      (column) => !numericFields.includes(column) && !NOISY_FIELDS.has(column) && !isRankingColumn(column),
     )
     for (const field of categorical.slice(0, distributionLimit)) {
       const counts = new Map<string, number>()
@@ -212,7 +218,13 @@ export class ResultReducer {
           message: `field ${field} has ${sorted.length} distinct values, so it is a poor grouping dimension`,
         })
       }
-      distributions.push({ field, total, topValues: kept, truncated })
+      distributions.push({
+        field,
+        total,
+        topValues: kept,
+        truncated,
+        ...(population !== undefined && field === context.entityFields?.[0] && population.size >= kept.length ? { population } : {}),
+      })
     }
 
     // ── entities ────────────────────────────────────────────────────────────
@@ -229,15 +241,30 @@ export class ResultReducer {
       // Computing them off the slice would make the median a property of the
       // reporting cap rather than of the estate — and a cap that changes would
       // silently move every ratio.
-      const stats = distributionStatistics(distribution.topValues)
-      for (const entry of distribution.topValues.slice(0, 10)) {
+      const returned = distributionStatistics(distribution.topValues)
+      // The rows are at most the heaviest `maxResultRows` groups. When the search
+      // counted more groups than came back, its own median and sum are the
+      // population's; when every group came back, the local median is exact
+      // (the search's is approximate past about a thousand distinct values).
+      const whole = distribution.population
+      const stats =
+        whole !== undefined && whole.size > distribution.topValues.length
+          ? { total: whole.total, median: whole.median, largest: returned.largest, distinctValues: whole.size }
+          : returned
+      // The head of the ranking, and past it every value that still stands ten
+      // times above the median: an outlier ranked eleventh is an entity too.
+      const ranked = distribution.topValues
+      const outlier = (count: number): boolean => stats.median > 0 && stats.distinctValues >= 3 && round2(count / stats.median) >= OUTLIER_RATIO
+      let keep = Math.min(ranked.length, HEAD_ENTITIES)
+      while (keep < Math.min(ranked.length, MAX_RANKED_ENTITIES) && outlier(ranked[keep]!.count)) keep += 1
+      for (const entry of ranked.slice(0, keep)) {
         entities.push({
           field,
           value: entry.value,
           count: entry.count,
           standing: {
             shareOfTotal: stats.total === 0 ? 0 : round4(entry.count / stats.total),
-            distinctValues: distribution.topValues.length,
+            distinctValues: stats.distinctValues,
             isLargest: stats.largest !== undefined && entry.count >= stats.largest,
             ...(stats.median > 0 && stats.distinctValues >= 3
               ? { ratioToMedian: round2(entry.count / stats.median) }
@@ -425,6 +452,32 @@ function distributionStatistics(values: readonly ValueCount[]): {
     largest: sorted[sorted.length - 1],
     distinctValues: sorted.length,
   }
+}
+
+/** How many values of a field become entities whatever their standing: the head of the ranking. */
+export const HEAD_ENTITIES = 10
+/** The most entities one field of one search yields: the head, then outliers past it. The rest stay in the distribution. */
+export const MAX_RANKED_ENTITIES = 25
+
+/**
+ * The population statistics a ranking search wrote on its rows, or undefined
+ * when any row lacks them: a search that ran out of memory returns rows
+ * without the columns, and then the rows in hand are all that is known.
+ */
+function populationOf(rows: readonly Readonly<Record<string, string | number>>[]): { size: number; median: number; total: number } | undefined {
+  const read = (row: Readonly<Record<string, string | number>>, name: string): number | undefined => {
+    const raw = row[name]
+    if (raw === undefined || raw === "") return undefined
+    const value = Number(raw)
+    return Number.isFinite(value) && value >= 0 ? value : undefined
+  }
+  const first = rows[0]
+  if (first === undefined) return undefined
+  const size = read(first, POPULATION_SIZE)
+  const median = read(first, POPULATION_MEDIAN)
+  const total = read(first, POPULATION_TOTAL)
+  if (size === undefined || median === undefined || total === undefined || size < 1) return undefined
+  return rows.every((row) => read(row, POPULATION_SIZE) === size && read(row, POPULATION_MEDIAN) !== undefined && read(row, POPULATION_TOTAL) !== undefined) ? { size, median, total } : undefined
 }
 
 function columnsOfType(

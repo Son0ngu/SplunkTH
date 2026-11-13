@@ -51,7 +51,7 @@ describe("measured suspects", () => {
 
 describe("a rare aggregate", () => {
   const SOURCE = "src_ip:203.0.113.7"
-  const BY_SOURCE: ScriptedReply = { match: /\| stats count by src_ip \| sort - count$/, rows: [{ src_ip: "203.0.113.7", count: 900 }, ...[5, 6, 7, 8, 9].map((host) => ({ src_ip: `10.0.0.${host}`, count: 300 }))] }
+  const BY_SOURCE: ScriptedReply = { match: /\| stats count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/, rows: [{ src_ip: "203.0.113.7", count: 900 }, ...[5, 6, 7, 8, 9].map((host) => ({ src_ip: `10.0.0.${host}`, count: 300 }))] }
   const RARE: ScriptedReply = {
     match: /src_ip="203\.0\.113\.7".*\| stats count min\(_time\) as first_seen max\(_time\) as last_seen by dest_ip \| sort count$/,
     rows: ([["198.51.100.1", 1], ["198.51.100.2", 2], ["198.51.100.3", 40], ["198.51.100.4", 50], ["198.51.100.5", 60]] as const).map(([dest_ip, count]) => ({ dest_ip, count })),

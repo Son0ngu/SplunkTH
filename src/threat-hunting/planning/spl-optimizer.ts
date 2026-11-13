@@ -33,7 +33,7 @@
  */
 
 import type { TelemetryMapping, SplunkEnvironmentProfile, SearchGuideline } from "../types/telemetry.ts"
-import type { QueryIntent, SPLCandidate, SearchWindow } from "../types/query.ts"
+import { isRankingColumn, POPULATION_MEDIAN, POPULATION_SIZE, POPULATION_TOTAL, type QueryIntent, type SPLCandidate, type SearchWindow } from "../types/query.ts"
 import type { ReconciledEnvironment } from "../reconciliation/types.ts"
 import {
   MAX_SEARCH_WINDOW_SECONDS,
@@ -291,7 +291,7 @@ export class SplOptimizer {
       if (shape.fields.some((field) => groupBy.includes(field))) throw new Error("a profile aggregate cannot measure a field it groups by")
       // Plain column names: a field's own name may hold characters an alias cannot.
       const variety = shape.fields.map((field, index) => `dc(${field}) as dc_${index + 1}`).join(" ")
-      return `${head} | stats count ${variety} min(_time) as first_seen max(_time) as last_seen${by} | sort - count`
+      return `${head} | stats count ${variety} min(_time) as first_seen max(_time) as last_seen${by}${populationStatistics(groupBy)} | sort - count`
     }
     if (shape.kind === "rare") {
       if (groupBy.length !== 1) throw new Error("a rare aggregate needs one group-by field")
@@ -299,14 +299,14 @@ export class SplOptimizer {
     }
     if (shape.kind === "max-length") {
       if (groupBy.length === 0) throw new Error("a max-length aggregate needs a group-by field")
-      return `${head} | eval measured_length=len('${shape.field}') | stats max(measured_length) as count${by} | sort - count`
+      return `${head} | eval measured_length=len('${shape.field}') | stats max(measured_length) as count${by}${populationStatistics(groupBy)} | sort - count`
     }
     if (shape.kind === "distinct") {
       if (groupBy.length === 0) throw new Error("a distinct aggregate needs at least one group-by field")
       if (groupBy.includes(shape.field)) throw new Error("a distinct aggregate cannot measure a field it groups by")
-      return `${head} | stats dc(${shape.field}) as count${by} | sort - count`
+      return `${head} | stats dc(${shape.field}) as count${by}${populationStatistics(groupBy)} | sort - count`
     }
-    return `${head} | stats count${by} | sort - count`
+    return `${head} | stats count${by}${populationStatistics(groupBy)} | sort - count`
   }
 
   #tstatsSpl(
@@ -488,6 +488,17 @@ export function entityClauses(
     const terms = values.map((value) => `${field}="${escapeSplValue(value)}"`)
     return terms.length === 1 ? terms[0]! : `(${terms.join(" OR ")})`
   })
+}
+
+/**
+ * The size, median and sum of a one-field ranking's whole population. It comes
+ * BEFORE the sort: `sort` keeps 10,000 rows, and the statistics must see every
+ * group. A ranking by several fields has no single population and gets none.
+ */
+function populationStatistics(groupBy: readonly string[]): string {
+  if (groupBy.length !== 1) return ""
+  if (isRankingColumn(groupBy[0]!)) throw new Error(`a ranking cannot group by ${groupBy[0]}: the search writes a column of that name`)
+  return ` | eventstats count as ${POPULATION_SIZE} median(count) as ${POPULATION_MEDIAN} sum(count) as ${POPULATION_TOTAL}`
 }
 
 /** The field a sample adds: the sourcetype's name in the index summaries, which a search-time rename hides. */

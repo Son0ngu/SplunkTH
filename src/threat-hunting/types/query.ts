@@ -63,6 +63,21 @@ export type AggregateShape =
   /** Events per group, fewest first, with first and last seen: the rare values of a narrowed population. */
   | { readonly kind: "rare" }
 
+/**
+ * What a one-field ranking says about its WHOLE population, computed by the
+ * search before any row cap: how many groups there are, the median of their
+ * measure and its sum. The rows that come back are at most the heaviest
+ * `maxResultRows`; a median taken over those alone is a property of the cap.
+ */
+export const POPULATION_SIZE = "population_size"
+export const POPULATION_MEDIAN = "population_median"
+export const POPULATION_TOTAL = "population_total"
+
+/** A column a ranking's own commands write. Read by name: a live row is all strings, so its type says nothing. */
+export function isRankingColumn(name: string): boolean {
+  return name === POPULATION_SIZE || name === POPULATION_MEDIAN || name === POPULATION_TOTAL || name === "first_seen" || name === "last_seen" || /^dc_\d+$/.test(name)
+}
+
 export interface QueryIntent {
   id: string
   hypothesisId: string

@@ -123,6 +123,8 @@ export interface PlannerEvidenceSummary {
   lastVerdictReason?: string
   /** §19: entities a prior aggregate surfaced, which evidence search may narrow to. */
   candidateEntities: readonly PlannerCandidateEntity[]
+  /** How many more entities the hunt holds than `candidateEntities` shows. They remain valid ids. */
+  omittedEntities?: number
   /** Warnings from the last reduction, so truncation is visible rather than silent. */
   /** Entities already measured as outliers, and on which dimension. */
   observations: readonly {

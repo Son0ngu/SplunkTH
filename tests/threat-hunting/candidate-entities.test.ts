@@ -1,0 +1,56 @@
+/**
+ * The entities a planner turn is shown: a ranking's measurement outlasts the
+ * count a 100-event sample gave the same value, and the list is ordered by how
+ * far each entity stands out, with a bound on its length.
+ */
+
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+
+import type { HuntAction } from "../../src/threat-hunting/autonomy/actions.ts"
+import { HuntController, shownEntities } from "../../src/threat-hunting/autonomy/hunt-controller.ts"
+import type { PlannerCandidateEntity } from "../../src/threat-hunting/autonomy/planner-state.ts"
+import { DEFAULT_HUNT_BUDGET } from "../../src/threat-hunting/hunt-orchestrator.ts"
+import { RecordingPlanner } from "../support/recording-planner.ts"
+import { FakeHuntPlanner } from "../support/scripted-planner.ts"
+import { ScriptedSplunkProvider, type ScriptedReply } from "../support/scripted-splunk-provider.ts"
+import { WEB_NOW, WEB_SCAN_HYPOTHESIS_ID, WEB_SCAN_THREAT, webEstate, webKnowledge } from "../support/web-estate.ts"
+
+const LOUD = "203.0.113.7"
+const WEEK = 7 * 24 * 60 * 60
+const field = (name: string, top: [string, number][]) => ({ field: name, count: 100, distinct_count: top.length, values: JSON.stringify(top.map(([value, count]) => ({ value, count }))) })
+
+describe("the entities a planner turn is shown", () => {
+  it("replaces a sample's count with the ranking's measurement of the same value", async () => {
+    // The 100 latest events show the loud source 60 times; the ranking measures it at 21,000 among six peers.
+    const SAMPLE: ScriptedReply = { match: /head 100 .*fieldsummary/, rows: [field("src_ip", [[LOUD, 60], ["10.0.0.5", 9]]), field("uri_path", [["/", 40]])] }
+    const RANKING: ScriptedReply = { match: /\| stats count by src_ip /, rows: [{ src_ip: LOUD, count: 21_000 }, ...[320, 300, 290, 280, 270].map((count, index) => ({ src_ip: `10.0.0.${index + 5}`, count }))] }
+    const script: HuntAction[] = [
+      { type: "VERIFY_TELEMETRY", hypothesisId: WEB_SCAN_HYPOTHESIS_ID, concepts: ["http request"], reason: "confirm the telemetry" },
+      { type: "RUN_AGGREGATE_SEARCH", hypothesisId: WEB_SCAN_HYPOTHESIS_ID, objective: "rank request sources by volume", concepts: ["http request"], desiredTimeRangeSeconds: WEEK, groupBy: ["source"], reason: "who stands out" },
+      { type: "CONCLUDE_HUNT", hypothesisId: WEB_SCAN_HYPOTHESIS_ID, conclusion: "inconclusive", reason: "measured only" },
+    ]
+    const planner = new RecordingPlanner(new FakeHuntPlanner(script))
+    const controller = new HuntController({ knowledge: webKnowledge(), splunk: new ScriptedSplunkProvider(webEstate(), [SAMPLE, RANKING]), planner, queryBudget: DEFAULT_HUNT_BUDGET, fieldPreflight: true, now: WEB_NOW })
+    await controller.run(WEB_SCAN_THREAT)
+    const shown = planner.states.at(-1)!.evidence.candidateEntities
+    const loud = shown.find((entity) => entity.id === `src_ip:${LOUD}`)
+    assert.equal(loud?.count, 21_000)
+    // 21,000 against the median of the six: the mean of 290 and 300.
+    assert.equal(loud?.standing?.ratioToMedian, 71.19)
+    assert.equal(shown[0]?.id, `src_ip:${LOUD}`, "the strongest ratio leads the list")
+  })
+
+  it("lists seeds first, then measured entities by ratio, then unmeasured values, and bounds each part", () => {
+    const entity = (id: string, extra: Partial<PlannerCandidateEntity>): PlannerCandidateEntity => ({ id, field: "f", value: id, count: 1, ...extra })
+    const measured = Array.from({ length: 45 }, (_, index) => entity(`m${index}`, { count: 100 + index, standing: { ratioToMedian: index, shareOfTotal: 0, distinctValues: 50, isLargest: false } }))
+    const unmeasured = Array.from({ length: 30 }, (_, index) => entity(`u${index}`, {}))
+    const all = [...unmeasured, ...measured, entity("seed", { seed: "attack uri-path", count: 0 })]
+    const shown = shownEntities(all)
+    assert.equal(shown[0]?.id, "seed")
+    assert.deepEqual(shown.slice(1, 4).map((item) => item.id), ["m44", "m43", "m42"])
+    assert.equal(shown.filter((item) => item.id.startsWith("m")).length, 40)
+    assert.equal(shown.filter((item) => item.id.startsWith("u")).length, 20)
+    assert.equal(all.length - shown.length, 15)
+  })
+})

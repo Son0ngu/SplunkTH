@@ -138,20 +138,20 @@ describe("the estate's own sources", () => {
   it("searches a source no concept names, grouped by one of its fields", async () => {
     const { splunk, planner, outcome } = hunt([VERIFY, aggregate({ concepts: [PROC], groupBy: ["image"] }), INCONCLUSIVE], [BY_IMAGE])
     await outcome
-    assert.match(splunk.seen[0] ?? "", /^search index=web sourcetype=proc:start earliest=\d+ latest=\d+ \| stats count by image \| sort - count$/)
+    assert.match(splunk.seen[0] ?? "", /^search index=web sourcetype=proc:start earliest=\d+ latest=\d+ \| stats count by image \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
     assert.ok(planner.states[2]?.evidence.candidateEntities.some((entity) => entity.id === "image:tool.exe"))
   })
 
   it("a role keeps its field where the sourcetype has a field of the role's name", async () => {
     const { splunk, outcome } = hunt([VERIFY, aggregate({ groupBy: ["source"] }), INCONCLUSIVE], [])
     await outcome
-    assert.match(splunk.seen[0] ?? "", /\| stats count by src_ip \| sort - count$/)
+    assert.match(splunk.seen[0] ?? "", /\| stats count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
   })
 
   it("measures the different values of a field no role names", async () => {
     const { splunk, outcome } = hunt([VERIFY, aggregate({ measure: "distinct", measureField: "form_data" }), INCONCLUSIVE], [])
     await outcome
-    assert.match(splunk.seen[0] ?? "", /\| stats dc\(form_data\) as count by src_ip \| sort - count$/)
+    assert.match(splunk.seen[0] ?? "", /\| stats dc\(form_data\) as count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
   })
 })
 

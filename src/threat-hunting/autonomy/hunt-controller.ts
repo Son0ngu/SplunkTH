@@ -1992,10 +1992,23 @@ export class HuntController {
             this.#observations[index] = observation
           }
         }
+        // Ranked inside a filter, the numbers describe that filter's population, not the entity among all its peers.
+        const wholePopulation = populationFilter(intent) === ""
         for (const entity of reduced.entities) {
           const id = `${entity.field}:${entity.value}`
-          if (!context.candidateEntities.has(id)) {
+          const known = context.candidateEntities.get(id)
+          // A leading value of a 100-event sample carries that sample's count and no
+          // standing. The ranking that measures the entity among its peers replaces
+          // it, and a stronger whole-population ranking replaces a weaker one.
+          const measured = entity.standing !== undefined
+          const stronger =
+            known !== undefined &&
+            measured &&
+            (known.standing === undefined ||
+              (wholePopulation && (entity.standing?.ratioToMedian ?? 0) > (known.standing.ratioToMedian ?? 0)))
+          if (known === undefined || stronger) {
             context.candidateEntities.set(id, {
+              ...(known ?? {}),
               id,
               field: entity.field,
               value: entity.value,
@@ -2200,6 +2213,7 @@ export class HuntController {
     lastAssessment: HypothesisAssessment | undefined
   }): PlannerHuntState {
     const entries = this.evidenceLedger.forHypothesis(input.hypotheses[0]!.id)
+    const shown = shownEntities(input.candidateEntities)
     return {
       huntId: input.huntId,
       objective: `${input.input.kind}: ${input.input.title}`,
@@ -2261,7 +2275,8 @@ export class HuntController {
               lastVerdictReason: input.lastAssessment.reasoning.slice(0, 500),
             }
           : {}),
-        candidateEntities: input.candidateEntities.map((entity) => {
+        ...(input.candidateEntities.length > shown.length ? { omittedEntities: input.candidateEntities.length - shown.length } : {}),
+        candidateEntities: shown.map((entity) => {
           const known = this.#routine.get(entity.id)
           const history = this.#recall.get(entity.id) ?? ""
           return {
@@ -3652,6 +3667,24 @@ function noEventProblem(
 const MAX_SHOWN_PROFILES = 3
 const MAX_DESCRIBED_FIELDS = 30
 const MAX_DESCRIBED_ENTITIES = 30
+/** How many measured entities, and how many unmeasured ones, a planner turn is shown. Every entity stays nameable. */
+const MAX_SHOWN_MEASURED = 40
+const MAX_SHOWN_UNMEASURED = 20
+
+/**
+ * The entities one planner turn is shown: the values the hunt started from,
+ * then the measured ones, strongest ratio first, then leading values no
+ * ranking has measured yet. A long hunt surfaces hundreds; the rest are counted,
+ * stay valid ids, and are in the ledger.
+ */
+export function shownEntities<T extends { readonly seed?: string; readonly count: number; readonly standing?: { readonly ratioToMedian?: number } }>(all: readonly T[]): T[] {
+  const seeds = all.filter((entity) => entity.seed !== undefined)
+  const measured = all
+    .filter((entity) => entity.seed === undefined && entity.standing !== undefined)
+    .sort((left, right) => (right.standing?.ratioToMedian ?? -1) - (left.standing?.ratioToMedian ?? -1) || right.count - left.count)
+  const unmeasured = all.filter((entity) => entity.seed === undefined && entity.standing === undefined)
+  return [...seeds, ...measured.slice(0, MAX_SHOWN_MEASURED), ...unmeasured.slice(0, MAX_SHOWN_UNMEASURED)]
+}
 const MAX_PROFILED_ENTITIES = 25
 /** A value longer than this is shown cut, and is not offered as an entity. */
 const MAX_SHOWN_VALUE = 120

@@ -72,7 +72,7 @@ describe("aggregate shape — distinct", () => {
     await outcome
     const spl = splunk.seen.find((entry) => entry.includes("dc("))
     assert.match(spl ?? "", /^search index=web sourcetype=web:access /)
-    assert.match(spl ?? "", /\| stats dc\(uri_path\) as count by src_ip \| sort - count$/)
+    assert.match(spl ?? "", /\| stats dc\(uri_path\) as count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
   })
 
   it("a distinct result ranks entities by breadth, in the same standing the planner already reads", async () => {

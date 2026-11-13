@@ -141,7 +141,7 @@ describe("a hunt over the scripted web estate", () => {
 
     const aggregate = splunk.seen.find((spl) => spl.includes("| stats count"))
     assert.match(aggregate ?? "", /^search index=web sourcetype=web:access /)
-    assert.match(aggregate ?? "", /\| stats count by src_ip \| sort - count$/)
+    assert.match(aggregate ?? "", /\| stats count by src_ip \| eventstats count as population_size median\(count\) as population_median sum\(count\) as population_total \| sort - count$/)
 
     const evidence = splunk.seen.find((spl) => spl.includes("| head"))
     assert.match(evidence ?? "", /src_ip="203\.0\.113\.7"/)

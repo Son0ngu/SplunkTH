@@ -302,7 +302,7 @@ describe("§26 E/F — tstats is chosen only when a model justifies it", () => {
       environment(),
     )
     assert.equal(result.usesDataModel, true)
-    assert.match(result.spl, /tstats/)
+    assert.match(result.spl, /\| tstats\b/)
     assert.equal(result.dataModel, "Endpoint.Processes")
   })
 
@@ -325,7 +325,7 @@ describe("§26 E/F — tstats is chosen only when a model justifies it", () => {
       environment(),
     )
     assert.equal(result.usesDataModel, false)
-    assert.ok(!/tstats/.test(result.spl), `tstats appeared without a model: ${result.spl}`)
+    assert.ok(!/\| tstats\b/.test(result.spl), `tstats appeared without a model: ${result.spl}`)
     assert.match(result.spl, /^search /)
   })
 
@@ -341,7 +341,7 @@ describe("§26 E/F — tstats is chosen only when a model justifies it", () => {
       }),
     )
     assert.equal(result.usesDataModel, false)
-    assert.ok(!/tstats/.test(result.spl))
+    assert.ok(!/\| tstats\b/.test(result.spl))
     assert.ok(
       result.rationale.some((line) => /not accelerated/i.test(line)),
       `expected a not-accelerated rationale, got: ${result.rationale.join(" | ")}`,
@@ -357,7 +357,7 @@ describe("§26 E/F — tstats is chosen only when a model justifies it", () => {
       environment(),
     )
     assert.equal(result.usesDataModel, false)
-    assert.ok(!/tstats/.test(result.spl))
+    assert.ok(!/\| tstats\b/.test(result.spl))
     assert.ok(result.rationale.some((line) => /does not expose/.test(line)))
   })
 })
@@ -438,7 +438,7 @@ describe("TH6C §10 — only a VERIFIED live capability authorizes tstats", () =
       reconciledWith({}),
     )
     assert.equal(result.usesDataModel, false)
-    assert.ok(!/tstats/.test(result.spl), `tstats was chosen on an unverified claim: ${result.spl}`)
+    assert.ok(!/\| tstats\b/.test(result.spl), `tstats was chosen on an unverified claim: ${result.spl}`)
     assert.ok(
       result.rationale.some((line) => /no live probe can verify/i.test(line)),
       `expected an unverified-capability rationale, got: ${result.rationale.join(" | ")}`,
@@ -456,7 +456,7 @@ describe("TH6C §10 — only a VERIFIED live capability authorizes tstats", () =
       reconciledWith({ liveAccelerated: true }),
     )
     assert.equal(result.usesDataModel, true)
-    assert.match(result.spl, /tstats/)
+    assert.match(result.spl, /\| tstats\b/)
   })
 
   it("REFUSES tstats when a live probe positively found the model NOT accelerated", () => {
@@ -470,7 +470,7 @@ describe("TH6C §10 — only a VERIFIED live capability authorizes tstats", () =
       reconciledWith({ liveAccelerated: false }),
     )
     assert.equal(result.usesDataModel, false)
-    assert.ok(!/tstats/.test(result.spl))
+    assert.ok(!/\| tstats\b/.test(result.spl))
     assert.ok(
       result.rationale.some((line) => /is NOT accelerated/i.test(line)),
       `expected a verified-not-accelerated rationale, got: ${result.rationale.join(" | ")}`,
