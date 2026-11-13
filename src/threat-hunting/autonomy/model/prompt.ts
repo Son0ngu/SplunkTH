@@ -159,6 +159,15 @@ READING A DISTRIBUTION — THIS IS HOW YOU FIND THE OUTLIER
   four fields) returns, per group, the event count, how many different values
   each of those fields takes, and when the group was first and last seen: one
   search where "count" and several "distinct" searches would take four.
+- THE BUSIEST ACTOR IS NOT ALWAYS THE ANSWER. When the objective is about a
+  THING few actors use, heavily (a resource one or two clients call again and
+  again, a name one host resolves, a file one account touches), rank the THING:
+  group by its field over the whole population, with "measure": "profile" and
+  the actor's field among "measureFields". Each row then carries its event
+  count beside the number of different actors, in "measures". The lead is a
+  row with many events and one or two actors, and the actor to name is the one
+  behind it. Do this BEFORE narrowing to any actor: inside one actor's events
+  every row has exactly one actor, and the measure says nothing.
 - "measure": "describe" with "candidateEntityIds" and an empty "groupBy"
   returns every field of those entities' events with how many values it takes
   and which values lead. Use it once you hold an entity: it shows what the
