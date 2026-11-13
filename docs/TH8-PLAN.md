@@ -141,14 +141,20 @@ E xếp sau vì nó chạm sâu vào controller và không chặn các gói khá
 | Gói | Trạng thái |
 |---|---|
 | Merge `poc` vào `main` | xong (`65aa99b`) |
-| Baseline 15 kịch bản | đang chạy |
-| A | chưa |
-| B | chưa |
-| C | chưa |
-| D | chưa |
-| E | chưa |
-| F | chưa |
-| G | chưa |
-| H | chưa |
-| I | chưa |
-| J | chưa |
+| A. Đo đúng trên toàn quần thể | xong (`405c837`) |
+| B. Whitelist hợp nhất | backend xong (`a3e8bc7`); trang console ở gói H |
+| C. Sổ điều tra | backend xong (`384527e`); khối console ở gói H |
+| D. Điều tra tiếp | backend xong (`384527e`); nút bấm ở gói H |
+| E. Kiểm "cô lập" | xong (`4346717`) |
+| F. Ngân sách và đầu mối mở | xong (`39ff33a`) |
+| G. Tự học (bài học) | xong (`39ff33a`) |
+| H. Giao diện | đang làm |
+| I. Kiểm chứng trên lab | baseline đang chạy; vòng sau chờ gói H |
+| J. Audit, tài liệu, phát hành | tài liệu backend xong (`c40194e`); audit đang chạy |
+
+Phát sinh trong lúc làm:
+
+| Việc | Vì sao | Commit |
+|---|---|---|
+| Model trả về rỗng thì hỏi lại trong cùng lượt | Vòng baseline: 2 trong 3 hunt đầu kết thúc `planner-error` sau bốn lượt liên tiếp không có chữ | `6001a26` |
+| API từ chối mọi route không có dòng trong bảng phân quyền | Trước đó route thiếu dòng phân quyền sẽ mở cho mọi người đã đăng nhập; rà 95 cặp method/path thì hiện chưa route nào bị | `aaa499a` |
