@@ -81,7 +81,11 @@ HOW TO CHOOSE
   values become candidate entities, then pass the value's id in
   "candidateEntityIds" of the next aggregate. Ids of different fields narrow
   together; ids of the same field are alternatives. A ranking inside such a
-  filter is still a ranking of that population.
+  filter is still a ranking of that population. A search given several ids of
+  one field reads the events of ANY of them: it is good for showing that none
+  is there, and it measures no single one, so it cannot be cited for one of
+  them and does not show which was found. When the answer must be about one
+  entity, pass that id alone.
 - Measure what the hypothesis names, not a neighbour of it. If it speaks of how
   many different passwords, files or names, the "measureField" is the field
   that holds those values, inside the filter that selects those events. An

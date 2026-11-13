@@ -248,11 +248,17 @@ export function searchSummary(record: QueryRecord, id: string): HuntSearchSummar
   }
 }
 
-/** Whether a search was about this entity: narrowed to it, or followed its value. */
+/**
+ * Whether a search was about this entity alone: narrowed to it, or followed
+ * its value. Values of one field, and literals of one origin, are
+ * alternatives in a search: narrowed to several, its events are those of any
+ * of them, and it measured none of them alone.
+ */
 function searchedFor(record: QueryRecord, entity: { field: string; value: string }): boolean {
+  const alone = (values: readonly string[]): boolean => values.length > 0 && values.every((value) => value === entity.value)
   return (
-    (record.intent.entities ?? []).some((own) => own.field === entity.field && own.value === entity.value) ||
-    (record.intent.terms ?? []).some((term) => term.origin === entity.field && term.value === entity.value)
+    alone((record.intent.entities ?? []).filter((own) => own.field === entity.field).map((own) => own.value)) ||
+    alone((record.intent.terms ?? []).filter((term) => term.origin === entity.field).map((term) => term.value))
   )
 }
 

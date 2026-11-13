@@ -2020,10 +2020,13 @@ export class HuntController {
 
       // A value followed into this telemetry and found there is a measured
       // link between the two sources; followed and not found, the link was
-      // looked for and is not there.
+      // looked for and is not there. Values of one origin are alternatives in
+      // the search: followed together, its events are those of any of them,
+      // and which one is there is not known.
       if (followed.length > 0) {
         this.#measuredDimensions.add("linkage")
-        for (const term of reduced.totalEvents > 0 ? followed : []) {
+        const alone = followed.filter((term) => followed.every((other) => other.origin !== term.origin || other.value === term.value))
+        for (const term of reduced.totalEvents > 0 ? alone : []) {
           const known = this.#observations.some(
             (observation) =>
               observation.dimension === "linkage" &&

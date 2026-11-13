@@ -334,6 +334,23 @@ describe("a claim that one stage is linked to another", () => {
     const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
     assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
   })
+
+  it("does not say which of two values followed in one search was found: they are alternatives", async () => {
+    // Followed together, the search asks for an event with either path. One event came back, so one of the two is
+    // in process starts and the search cannot say which: neither is recorded as linked, and neither may cite it.
+    const both: HuntAction = { ...follow, candidateEntityIds: [TOOL, "uri_path:/login"] }
+    const either: ScriptedReply = { match: /sourcetype=proc:start \("[^"]+" OR "[^"]+"\).*\| head/, events: started.events ?? [] }
+    const proposed: HuntAction = { type: "CONCLUDE_HUNT", hypothesisId: CH, conclusion: "supported", reason: "the file is in both sources", entityId: TOOL, measurementIds: ["s1", "s2"] }
+    const { planner, controller, outcome } = chain([verify, byPath, both, proposed, inconclusive], [BY_PATH, either])
+    const result = await outcome
+    const read = controller.queryLedger.all().find((record) => record.stage === "EVIDENCE")
+    assert.equal(read?.resultSummary?.totalEvents, 1)
+    assert.deepEqual(planner.states.at(-1)?.evidence.observations.filter((observation) => observation.dimension === "linkage"), [])
+    const conclusions = controller.plannerLedger.all().filter((record) => record.chosenAction?.type === "CONCLUDE_HUNT")
+    assert.deepEqual(conclusions.map((record) => record.validation.accepted), [false, true])
+    assert.match(planner.states.at(-1)?.recentActions.at(-1)?.outcome ?? "", /s2 did not measure `uri_path:\/uploads\/tool\.exe`/)
+    assert.deepEqual(result.summary.findings ?? [], [])
+  })
 })
 
 describe("several entities singled out by the same measures", () => {

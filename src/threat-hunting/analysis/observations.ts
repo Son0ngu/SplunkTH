@@ -52,11 +52,25 @@ export function observationsFrom(reduced: ReducedEvidence, intent: QueryIntent):
   return observations
 }
 
-/** The filter an aggregate ranked inside, in words a reader can check against its query. */
+/**
+ * The filter an aggregate ranked inside, in words a reader can check against
+ * its query. Grouped as the query builder groups it: values of one field, and
+ * literals of one origin, are alternatives, so an event with any of them
+ * matches and "and" would say more than the search asked.
+ */
 export function populationFilter(intent: QueryIntent): string {
+  const alternatives = (parts: readonly (readonly [group: string, text: string])[]): string[] => {
+    const groups = new Map<string, string[]>()
+    for (const [group, text] of parts) {
+      const texts = groups.get(group) ?? []
+      if (!texts.includes(text)) texts.push(text)
+      groups.set(group, texts)
+    }
+    return [...groups.values()].map((texts) => (texts.length === 1 ? texts[0]! : `(${texts.join(" or ")})`))
+  }
   return [
-    ...(intent.entities ?? []).map((entity) => `${entity.field}="${entity.value}"`),
-    ...(intent.terms ?? []).map((term) => `"${term.value}"`),
+    ...alternatives((intent.entities ?? []).map((entity) => [entity.field, `${entity.field}="${entity.value}"`])),
+    ...alternatives((intent.terms ?? []).map((term) => [term.origin, `"${term.value}"`])),
     ...(intent.exclude ?? []).map((entity) => `not ${entity.field}="${entity.value}"`),
   ].join(" and ")
 }
