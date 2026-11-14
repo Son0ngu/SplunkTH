@@ -114,7 +114,7 @@ both as found from one event: that was fixed in `e856b7a`. The second hunt (`poc
 
 Taken when the bento layout and the aurora were finished, on commit `b148e28`: before the whitelist rules, the ledger block and
 the lesson card were added, so the page then called *Known Benign* is the one now called *Whitelist*. The same themes on the
-final build are in the section above.
+final build are under *The three themes* above.
 
 **dark:** [access-permissions](ui/dark-access-permissions.png) · [access](ui/dark-access.png) · [account-menu](ui/dark-account-menu.png) · [agent-hunts-evidence](ui/dark-agent-hunts-evidence.png) · [agent-hunts-finding](ui/dark-agent-hunts-finding.png) · [agent-hunts-graph](ui/dark-agent-hunts-graph.png) · [agent-hunts-history](ui/dark-agent-hunts-history.png) · [agent-hunts-summary](ui/dark-agent-hunts-summary.png) · [agent-hunts-top](ui/dark-agent-hunts-top.png) · [agent-hunts-trace](ui/dark-agent-hunts-trace.png) · [agent-hunts](ui/dark-agent-hunts.png) · [baseline](ui/dark-baseline.png) · [command-palette](ui/dark-command-palette.png) · [data-plane](ui/dark-data-plane.png) · [decision-queue](ui/dark-decision-queue.png) · [exploit-intel-lab-runs](ui/dark-exploit-intel-lab-runs.png) · [exploit-intel-sets](ui/dark-exploit-intel-sets.png) · [exploit-intel](ui/dark-exploit-intel.png) · [known-benign](ui/dark-known-benign.png) · [overview-390px](ui/dark-overview-390px.png) · [overview-900px](ui/dark-overview-900px.png) · [overview-run-summary](ui/dark-overview-run-summary.png) · [overview](ui/dark-overview.png) · [profile](ui/dark-profile.png) · [program](ui/dark-program.png) · [proposals](ui/dark-proposals.png) · [sign-in](ui/dark-sign-in.png) · [system-status](ui/dark-system-status.png) · [vocabulary](ui/dark-vocabulary.png)
 
