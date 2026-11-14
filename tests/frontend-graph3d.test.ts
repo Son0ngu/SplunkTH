@@ -164,11 +164,16 @@ describe("graph3d — layout", () => {
     const nodes = Array.from({ length: 300 }, (_, index) => ({ id: `n${index}` }))
     const edges = nodes.slice(1).map((node, index) => ({ from: `n${Math.floor(index / 4)}`, to: node.id, kind: "surfaced" }))
     const graph = { nodes, edges }
-    const layout = core.createLayout()
-    core.syncLayout(layout, graph)
-    const started = performance.now()
-    for (let frame = 0; frame < 30; frame += 1) core.stepLayout(layout, graph, 2)
-    const perFrame = (performance.now() - started) / 30
+    // The fastest of five equal batches, each on a fresh layout: another process holding the
+    // CPU slows a batch (the suite runs its files side by side), a cubic loop slows them all.
+    let perFrame = Infinity
+    for (let batch = 0; batch < 5; batch += 1) {
+      const layout = core.createLayout()
+      core.syncLayout(layout, graph)
+      const started = performance.now()
+      for (let frame = 0; frame < 30; frame += 1) core.stepLayout(layout, graph, 2)
+      perFrame = Math.min(perFrame, (performance.now() - started) / 30)
+    }
     // Generous: this guards against an accidental cubic loop, not jitter.
     assert.ok(perFrame < 12, `one frame of layout took ${perFrame.toFixed(2)} ms`)
   })
