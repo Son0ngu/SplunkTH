@@ -468,7 +468,9 @@ describe("§14 — a failed MCP call leaves an auditable record", () => {
     const failure = hunt.queryLedger.failures()[0]
     assert.ok(failure !== undefined)
     assert.equal(failure.failure?.message, "the runBoundedQuery call was refused: the Splunk credential was rejected or missing")
-    assert.ok(!serialized.includes("401"), "the raw backend response leaked into the ledger")
+    // The backend's own words, not its bare status digits: the ledger also holds each search's
+    // window in epoch seconds, and for hours at a time "401" is in one of them.
+    assert.ok(!serialized.includes("Unauthorized"), "the raw backend response leaked into the ledger")
   })
 
   it("keeps prior successes when a later query fails", async () => {
